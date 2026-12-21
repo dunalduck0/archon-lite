@@ -19,10 +19,15 @@ const pendingContent = field('pending-content');
 const recordPending = field('record-pending');
 const checkPending = field('check-pending');
 const pendingNotice = field('pending-notice');
+const checkRequestStatus = field('check-request-status');
+const requestControlNotice = field('request-control-notice');
 const pendingLifetime = new AbortController();
 let pendingDraft;
 let pendingAction = false;
 let pendingRead = 0;
+let requestControl;
+let requestControlBusy = false;
+let rowButtons = [];
 const searchForm = field('session-search');
 const searchQuery = field('search-query');
 const searchStatus = field('search-status');
@@ -210,12 +215,18 @@ function syncPendingControls() {
   pendingContent.disabled = recordPending.disabled;
   checkPending.hidden = !pendingVisible() || !pendingDraft;
   checkPending.disabled = pendingAction;
+  for (const button of rowButtons) button.disabled = !!requestControl;
+  checkRequestStatus.hidden = !pendingVisible() || !requestControl;
+  checkRequestStatus.disabled = requestControlBusy;
 }
 
 function clearPending() {
   pendingLifetime.abort();
   pendingPanel.hidden = true;
   pendingDraft = undefined;
+  requestControl = undefined;
+  rowButtons = [];
+  requestControlNotice.textContent = '';
   pendingContent.value = '';
   for (const id of ['pending-notice', 'pending-summary', 'pending-list']) field(id).textContent = '';
   syncPendingControls();
@@ -228,6 +239,13 @@ function pendingDenied(status) {
   return true;
 }
 
+const requestState = value => value === 'pending' || value === 'stopped';
+const requestLabel = state => state === 'pending' ? 'Pending — not dispatched' : 'Stopped — not dispatched';
+const requestVersion = value => typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) &&
+  (value.length < 19 || value <= '9223372036854775807');
+const requestIdValid = value => typeof value === 'string' &&
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+
 async function refreshPending() {
   if (!pendingVisible()) return;
   const revision = ++pendingRead;
@@ -235,22 +253,74 @@ async function refreshPending() {
   const list = field('pending-list');
   const summary = field('pending-summary');
   list.textContent = '';
+  rowButtons = [];
   summary.textContent = 'Checking pending requests…';
   try {
     const { status, body } = await request(pendingPath, { signal: pendingLifetime.signal });
-    if (!pendingVisible() || pendingDenied(status) || !current()) return;
+    if (!current() || pendingDenied(status)) return;
     if (status !== 200 || !Array.isArray(body?.requests) || body.requests.length > 20 ||
-        !body.requests.every(item => item?.status === 'pending' &&
-          /^github-[1-9]\d{0,15}$/.test(item.author) && typeof item.content === 'string')) throw new Error();
-    for (const { author, content } of body.requests) {
+        !body.requests.every(item => requestState(item?.status) &&
+          /^github-[1-9]\d{0,15}$/.test(item.author) && typeof item.content === 'string' &&
+          (item.author === viewerActor ? requestIdValid(item.requestId) && requestVersion(item.version) :
+            item.requestId === undefined && item.version === undefined))) throw new Error();
+    for (const row of body.requests) {
       const item = document.createElement('li');
-      item.textContent = `${author}: ${content}`;
+      const text = document.createElement('span');
+      text.textContent = `${row.author}: ${row.content}`;
+      const state = document.createElement('p');
+      state.textContent = requestLabel(row.status);
+      item.append(text, state);
+      if (row.author === viewerActor) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = row.status === 'pending' ? 'Stop' : 'Resume';
+        button.addEventListener('click', () => {
+          if (!current() || requestControl) return;
+          requestControl = { requestId: row.requestId, version: row.version };
+          return controlRequest(row.status === 'pending' ? 'stop' : 'resume');
+        });
+        rowButtons.push(button);
+        item.append(button);
+      }
       list.append(item);
     }
+    syncPendingControls();
     summary.textContent = body.requests.length ? '' : 'No pending requests recorded.';
   } catch {
     if (current()) summary.textContent = 'Pending requests unavailable.';
   }
+}
+
+async function controlRequest(action) {
+  if (!pendingVisible() || !requestControl || requestControlBusy) return;
+  requestControlBusy = true;
+  syncPendingControls();
+  const checking = action === 'status';
+  const { requestId, version } = requestControl;
+  requestControlNotice.textContent = checking ? 'Checking request status…' : 'Changing request status…';
+  try {
+    const { status, body } = await request(`${pendingPath}/${action}`, {
+      ...post, signal: pendingLifetime.signal, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(checking ? { requestId } : { requestId, version }),
+    });
+    if (!pendingVisible() || pendingDenied(status)) return;
+    if (status === 200 && requestState(body?.status) && requestVersion(body.version) &&
+        (checking || body.status === (action === 'stop' ? 'stopped' : 'pending'))) {
+      requestControl = undefined;
+      requestControlNotice.textContent = requestLabel(body.status);
+      // Discard any older shared snapshot before exposing another explicit action.
+      void refreshPending();
+      return;
+    }
+  } catch {
+    // Keep only the original row selector for protected readback, never replay.
+  } finally {
+    requestControlBusy = false;
+    syncPendingControls();
+  }
+  if (pendingVisible()) requestControlNotice.textContent = checking
+    ? 'Request status could not be verified.'
+    : 'Change not confirmed. Check request status; do not resend.';
 }
 
 async function submitPending(reconcile) {
@@ -271,7 +341,7 @@ async function submitPending(reconcile) {
       ...post, signal: pendingLifetime.signal, headers: { 'Content-Type': 'application/json' }, body: pendingDraft,
     });
     if (!pendingVisible() || pendingDenied(status)) return;
-    if (status === (reconcile ? 200 : 201) && body?.status === 'pending') {
+    if (status === (reconcile ? 200 : 201) && (body?.status === 'pending' || (reconcile && body?.status === 'stopped'))) {
       pendingDraft = undefined;
       pendingContent.value = '';
       pendingNotice.textContent = 'Pending request recorded.';
@@ -297,6 +367,7 @@ async function submitPending(reconcile) {
 
 recordPending.addEventListener('click', () => submitPending(false));
 checkPending.addEventListener('click', () => submitPending(true));
+checkRequestStatus.addEventListener('click', () => controlRequest('status'));
 field('refresh-pending').addEventListener('click', () => refreshPending());
 
 function resetSearch() {

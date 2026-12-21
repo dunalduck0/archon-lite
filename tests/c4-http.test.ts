@@ -29,9 +29,10 @@ test('real HTTP protects the browser boundary before admission and preserves ord
     assert.equal(initial.headers.get('x-frame-options'), 'DENY');
     assert.match(initial.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
     assert.deepEqual(await initial.json(), { messages: [], pending: false, error: null });
-    assert.doesNotMatch(await (await fetch(origin)).text(), /session-search|Search retained Sessions|pending-requests/);
+    assert.doesNotMatch(await (await fetch(origin)).text(), /session-search|Search retained Sessions|pending-requests|Check request status/);
     for (const [action, method] of [['oauth-claim', 'POST'], ['oauth-holder', 'GET'],
-      ['pending-requests', 'GET'], ['pending-requests', 'POST'], ['pending-requests/reconcile', 'POST']]) {
+      ['pending-requests', 'GET'], ['pending-requests', 'POST'], ['pending-requests/reconcile', 'POST'],
+      ['pending-requests/stop', 'POST'], ['pending-requests/resume', 'POST'], ['pending-requests/status', 'POST']]) {
       assert.equal((await fetch(`${origin}/api/sessions/${'z'.repeat(24)}/${action}`, {
         method, headers: { origin },
       })).status, 404);

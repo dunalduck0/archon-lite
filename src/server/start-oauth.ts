@@ -5,7 +5,7 @@ import { privateFile, readDatabaseSettings } from '../conversation/private-input
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../conversation/workspace-store.ts';
 import { oauthAdmission } from './oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from './oauth-http.ts';
-import { requireOAuthPendingSchema } from './oauth-pending-requests.ts';
+import { requireOAuthControlsSchema } from './oauth-pending-requests.ts';
 import { githubOAuth } from './oauth-provider.ts';
 import { createOAuthValidationQueue } from './oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from './oauth-validation-slot.ts';
@@ -39,7 +39,7 @@ export async function startOAuth() {
     readDatabaseSettings(), privateFile('C4_TLS_CERT_FILE'), privateFile('C4_TLS_KEY_FILE'), readOAuthGrantKey(),
   ]);
   const reads = await openOAuthWorkspaceReads(database);
-  const grants = await openOAuthGrantStore(database, grantKey, requireOAuthPendingSchema);
+  const grants = await openOAuthGrantStore(database, grantKey, requireOAuthControlsSchema);
   const { C4_OAUTH_ACCESS_DIR: runtimeDirectory, C4_OAUTH_ACCESS_CLI: cliExecutable } = process.env;
   const slot = runtimeDirectory && cliExecutable ?
     createOAuthValidationSlot(join(homedir(), 'arena/c4'), async attempt => {

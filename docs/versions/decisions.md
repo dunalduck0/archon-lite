@@ -149,3 +149,11 @@
 | Admit and execute a task in the same increment? | No. Record a pending request and show that it has not dispatched. Use an explicit additive OAuth migration; no execution slot or external effects. |
 | Who may submit and reconcile? | Require the current holder at commit. Bind original author and fixed repository server-side. Only that author can reconcile the exact request, including after handoff; members see bounded status only. |
 | Keep the design within its word ceiling? | Move the fixed validation contract verbatim to its own linked document. Approve flow 19, its plan and implementation for controlled publication only. |
+
+## v0.20
+
+| Question | Arena proxy decision |
+|---|---|
+| Does control follow the holder or browser? | Neither. Stop and Resume require current authority for the original author, including from another independently authorized browser. Peers still read shared status. |
+| What does Stop mean while there is no dispatcher? | Record a durable stopped state for the same request; Resume returns it to pending. Require matching revision and reconcile uncertainty by protected readback, not replay. |
+| Approve implementation and publication? | Yes, for undispatched requests, explicit additive migration, and controlled publication only. No cancellation or execution claim. |

@@ -1,6 +1,6 @@
 # Repository map
 
-Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with OAuth Copilot access, controlled checkpoints for queued validation, repository metadata, Session search and Claim, a v0.19 design for pending Session requests, and separate operator validation.
+Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with OAuth Copilot access, controlled checkpoints through v0.19 pending Session requests, a v0.20 design for undispatched request Stop and Resume, and separate operator validation.
 
 ## Documents
 
@@ -8,6 +8,7 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with OAuth 
 - [Fixed OAuth validation](docs/design-docs/fixed-oauth-validation.md#15-queue-fixed-copilot-validation-and-check-its-status): the full v0.15 flow 15 contract.
 - [OAuth Session Claim](docs/design-docs/design.md#18-claim-an-oauth-session): v0.18 design and [controlled implementation plan](docs/exec-plans/active/session-claim.md).
 - [Pending OAuth Session requests plan](docs/exec-plans/active/pending-requests.md): v0.19 additive installation, holder submission and controlled reconciliation proof.
+- [Stop or Resume an undispatched OAuth request](docs/design-docs/design.md#20-stop-or-resume-an-undispatched-oauth-request): v0.20 design and [controlled upgrade, author controls and readback plan](docs/exec-plans/active/request-controls.md).
 - [Plan](docs/exec-plans/active/plan.md): roadmap, execution policy and release history.
 - [Hosted chat plan](docs/exec-plans/active/hosted-chat.md): v0.2 ownership, acceptance and progress.
 - [PostgreSQL cutover plan](docs/exec-plans/active/postgres.md): v0.3 storage, import and restart acceptance.
@@ -50,8 +51,8 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with OAuth 
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/`: Loopback chat, hosted sign-in and Sessions pages; OAuth lists have explicit retained Session search and OAuth details have requester-only repository metadata, Claim, protected holder readback, and pending request admission and reconciliation. Fixture detail has synthetic status, explicit owner confirmation and manual reconciliation.
-- `src/server/`: Loopback HTTP and hosted HTTPS endpoints, explicit hosted modes, fixture and OAuth browser admission, OAuth Claim and holder authorization, pending request migration and readback without dispatch, bounded GitHub repository metadata reads, OAuth validation storage and shared execution ownership, validated synthetic evidence, process-local receipts and private startup.
+- `src/web/`: Loopback chat, hosted sign-in and Sessions pages; OAuth lists have explicit retained Session search and OAuth details have requester-only repository metadata, Claim, protected holder readback, and pending request admission, author controls and reconciliation. Fixture detail has synthetic status, explicit owner confirmation and manual reconciliation.
+- `src/server/`: Loopback HTTP and hosted HTTPS endpoints, explicit hosted modes, fixture and OAuth browser admission, OAuth Claim and holder authorization, pending request migrations and versioned author controls without dispatch, bounded GitHub repository metadata reads, OAuth validation storage and shared execution ownership, validated synthetic evidence, process-local receipts and private startup.
 - `src/conversation/`: Turn admission, deadlines, fenced hosted dispatch, durable queue and retirement recovery, PostgreSQL stores for chat, note revisions and artifacts, and offline migration.
 - `src/model/`: Model contract and restricted CLI/SDK adapter.
 - `tests/`: Deterministic conversation, HTTP, fixture admission and simulation tests; Windows Edge and restriction checks; Ubuntu PostgreSQL integration and paired restart supervision.
@@ -74,3 +75,4 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with OAuth 
 - **Round 2 queued validation:** Same Ubuntu and pinned Windows Edge environments; the preceding live consent and two-send procedure is historical, superseded here by [v0.15 Decisions](docs/design-docs/design.md#decisions) and [A-18](docs/design-docs/design.md#architecture-invariants).
 - **Round 2 repository metadata:** Use the existing Ubuntu OAuth-only setup and disposable Windows Edge profiles over direct pinned HTTPS for [flow 16](docs/design-docs/design.md#16-check-repository-metadata). Controlled evidence covers the explicit action, requester-only display, no repository I/O on ordinary pages, and failure and authority-loss handling; it does not demonstrate live GitHub behavior or satisfy the deferred v0.15 live gate. No new consent; Windows localhost and existing CI scope are unchanged.
 - **Round 2 v0.19 pending requests:** Use real private OAuth-only PostgreSQL on Ubuntu to show the explicit additive migration, durable pending state and serialization with Claim. Use two disposable Windows Edge profiles over the same pinned direct HTTPS to show holder-only submission, the member list and original-author reconciliation after handoff. Keep this controlled proof separate from earlier live gates; no new consent or external effects. Windows localhost and existing CI scope are unchanged.
+- **Round 2 v0.20 undispatched request controls:** Use disposable real Ubuntu OAuth-only PostgreSQL to demonstrate preservation of v0.19 rows, durable state across restart and conditional transitions under contention. Use disposable Windows Edge profiles over the same pinned direct HTTPS to show author-only availability after Claim, peer read-only status, lost-response readback without replay and separately authorized same-account browser access. Use controlled authority only; no provider, execution or live evidence. Windows localhost and existing CI scope stay unchanged.

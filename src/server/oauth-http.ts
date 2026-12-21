@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { Duplex } from 'node:stream';
 import { type openOAuthWorkspaceReads, sessionIdPattern } from '../conversation/workspace-store.ts';
-import { clearOAuthCookies, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
+import { clearOAuthCookies, decodePendingControl, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
   oauthSessionCookies, type oauthAdmission, type PendingAction } from './oauth-admission.ts';
 import { fixedValidationContent, type createOAuthValidationStore } from './oauth-validation-store.ts';
 
@@ -19,7 +19,7 @@ const detail = /^\/(api\/)?sessions\/([A-Za-z0-9_-]{24})$/;
 const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
 const repositoryMetadata = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/repository-metadata$/;
 const sessionClaim = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/(oauth-claim|oauth-holder)$/;
-const pendingRequests = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/pending-requests(\/reconcile)?$/;
+const pendingRequests = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/pending-requests(?:\/(reconcile|stop|resume|status))?$/;
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
 const maxValidationBytes = 256;
 const searchPath = '/api/sessions/search';
@@ -99,8 +99,8 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const queuedPost = queued && method === 'POST';
     const lengths = request['content-length'] ?? [];
     if (pendingRoute) {
-      const [exact, id, reconciliation] = pendingRoute;
-      if (exact !== path || (method !== 'POST' && (method !== 'GET' || reconciliation)))
+      const [exact, id, operation] = pendingRoute;
+      if (exact !== path || (method !== 'POST' && (method !== 'GET' || operation)))
         return fail(res, 404, 'invalid_request');
       const length = Number(lengths[0]);
       if (request['transfer-encoding'] || request['content-encoding'] || (method === 'POST'
@@ -116,9 +116,16 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       if (method === 'POST') {
         const body = await readBody(req, length);
         if (res.destroyed) return;
-        const input = body && decodePendingInput(body);
-        if (!input) return fail(res, 400, 'invalid_request');
-        action = { kind: reconciliation ? 'lookup' : 'submit', input };
+        if (!body) return fail(res, 400, 'invalid_request');
+        if (operation === 'stop' || operation === 'resume' || operation === 'status') {
+          const control = decodePendingControl(body, operation);
+          if (!control) return fail(res, 400, 'invalid_request');
+          action = control;
+        } else {
+          const input = decodePendingInput(body);
+          if (!input) return fail(res, 400, 'invalid_request');
+          action = { kind: operation === 'reconcile' ? 'lookup' : 'submit', input };
+        }
       }
       const result = await identity.pendingRequests(state.browser, state.session, state.recovery, id, signal, action);
       if (res.destroyed) return;
@@ -128,7 +135,7 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       if (value === 'conflict') return fail(res, 409, 'request_conflict');
       if (value === 'missing') return fail(res, 404, 'request_unknown');
       return Array.isArray(value) ? json(res, 200, { requests: value }) :
-        json(res, action.kind === 'submit' ? 201 : 200, { status: value });
+        json(res, action.kind === 'submit' ? 201 : 200, typeof value === 'string' ? { status: value } : value);
     }
     if (searchRoute) {
       if (method !== 'POST' || path !== searchPath) return fail(res, 404, 'invalid_request');

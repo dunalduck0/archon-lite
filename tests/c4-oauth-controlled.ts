@@ -12,7 +12,7 @@ import { privateDir, privateFile, readDatabaseSettings } from '../src/conversati
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
-import { requireOAuthPendingSchema } from '../src/server/oauth-pending-requests.ts';
+import { requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { createCopilotAccessRunner, createCopilotAccessRuntime } from '../src/model/copilot-access.ts';
@@ -52,7 +52,7 @@ async function main() {
     // Synthetic provisioning only. The one-use setup ticket is not a cookie or
     // grant. Only the pinned Alice profile receives a Set-Cookie; no cookie is exported.
     const ticket = randomBytes(32).toString('base64url');
-    const grants = await openOAuthGrantStore(settings, key, requireOAuthPendingSchema);
+    const grants = await openOAuthGrantStore(settings, key, requireOAuthControlsSchema);
     const { secret } = await grants.commit(accounts[0], marker(accounts[0])).finally(() => grants.close());
     await mark('seed-ticket', ticket);
     let available = true;
@@ -92,7 +92,7 @@ async function main() {
   let path: 'probe' | 'queue' | undefined;
   if (!liveExisting) await mkdir(runtime, { mode: 0o700 });
   const reads = await openOAuthWorkspaceReads(settings);
-  const grants = await openOAuthGrantStore(settings, key, requireOAuthPendingSchema);
+  const grants = await openOAuthGrantStore(settings, key, requireOAuthControlsSchema);
   const transport: typeof fetch = async (url, init) => {
     if (phase === 'profile-sign-in' && init?.method === 'POST' && init.redirect === 'error') {
       if (url === 'https://github.com/login/device/code') {
@@ -248,6 +248,10 @@ async function main() {
         const { secret } = await grants.commit(account, marker(account));
         await mark(i === 0 ? 'alice-fixture' : 'bob-fixture', secret);
       }
+      // Both bindings predate any browser session, so both recover against
+      // Alice's final generation rather than invalidating a signed-in browser.
+      const { secret } = await grants.commit(accounts[0], marker(accounts[0]));
+      await mark('alice-independent-fixture', secret);
     }
     const routes = oauthValidationRoutes(queue, store);
     let submitted = false;

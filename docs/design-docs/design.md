@@ -2,29 +2,19 @@
 
 ## Scope and assumptions
 
-In v0.17, an authorized arena OAuth member explicitly searches retained shared Session titles and history to find an earlier passage. They get short excerpts and protected Session links, or no results if nothing visible matches. If authority or the read cannot be confirmed, no results are disclosed. The v0.16 requester-only **Check repository metadata** action and both Copilot actions remain separate.
-
-In v0.18, a current OAuth Session member can explicitly **Claim** that Session. Members see its current holder; an uncertain claim calls for readback, not resubmission.
-
-In v0.19, the holder records a pending request for Session members to see. If acknowledgment is lost, the author reconciles explicitly.
+Alice records a pending OAuth Session request, then Bob claims the Session. In v0.20 Alice can still **Stop** or **Resume** her undispatched request; Bob can see its status but cannot control it. If the Stop response disappears, Alice checks the saved status rather than sending Stop again.
 
 ### Decisions
 
-- **Start from published v0.14 `572d146`.** Its [release evidence](../versions/report.md#v014--live-per-author-copilot-access) demonstrates two real authors, exact credential-source proof, one fixed reply per author and confirmed local retirement, not durable queued OAuth validation. Preserve the one-shot behavior, legacy hosted queue, Windows localhost, existing CI, targets and released snapshots.
-- **One new explicit action.** Add a Session-scoped same-origin submission for queued validation and redacted shared status on the existing OAuth detail. Persist before acknowledgment in the OAuth-only private PostgreSQL provision. Reuse durable admission, reconciliation and retirement principles from the [released legacy queue](../versions/design-v0.5.md#architecture-invariants), not its dispatcher or schema. The two OAuth actions share one execution slot.
-- **Keep the fixed v0.15 bindings.** Alice `51274745` maps to `dunalduck0/archon-lite-arena` (repository ID `1504639944`); Bob `371530974` maps to `dunalduck2/archon-lite-arena-bob` (repository ID `1504658988`). The supplied unauthenticated lookup confirmed identifiers only, not grant permissions. For [v0.15](../versions/decisions.md#v015) these remain attribution only: no repository I/O, content, checkout, worktree, tools, GitHub writes, new scopes, permission claim, credential fallback or browser authority bypass. No free text, raw reply or persisted entitlement. Keep SDK `2.0.13-preview.3`, CLI `1.0.129` and protocol `4`.
-- **Add only the flow 16 metadata check.** It uses the exact current grant and fixed repository, with no new scopes or consent, credential fallback, raw upstream output, persistence, SDK use, queue effects, content access, permission inference, GitHub mutation or stand-in product features.
-- **v0.17 starts from `6604219`; done means a controlled checkpoint only.** The [v0.16 record](../exec-plans/active/repository-metadata.md#progress-log) demonstrates controlled metadata behavior, not live GitHub behavior or search. Add only explicit OAuth Session search, not a home redesign or [target agent tools](../target/design-v1.0.md). No outreach, code, Git or PR work is authorized by this save; the target stays immutable.
-- **v0.18 starts from exactly `f8ab5fd`.** The [v0.17 record](../exec-plans/active/session-search.md#progress-log) demonstrates controlled search, not OAuth Claim or live acceptance. Keep separate live gates unchanged; this save authorizes no implementation, planning, Git, PR, live sign-in or outreach.
-- **v0.19 starts from `ced3e115b29705342572eae7b3a91e5de6985b9a`.** The [v0.18 record](../exec-plans/active/session-claim.md#progress-log) demonstrates controlled Claim, not pending requests or live acceptance. Add only flow 19, with a separate explicit additive OAuth-only migration.
-- **Do not promote the baseline.** The [v0.15 checkpoint record](../exec-plans/active/oauth-validation.md#progress-log) documents controlled proof for checkpoint `51bd0f6`, not live acceptance or a release. The [live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) is deferred and unaccepted. Keep [targets](../target/README.md), acceptance gates and prior behavior unchanged.
-- **Preserve browser continuity without consent churn.** The v0.14 live profiles logged out; retained grants alone cannot admit a browser. Preserve valid grants and existing browser recovery, and keep authorized browsers usable for 24 hours through valid same-browser recovery when needed, bounded by provider and recovery expiry. This is continuity, not an extension of the eight-hour app session or restoration of logged-out authority. No new consent now. A future device flow requires a real GitHub HTTP 401 or a named target scenario that explicitly needs fresh sign-in, with advance coordinator warning before any private device dialog. The [v0.14 proxy decisions](../versions/decisions.md#v014) record the consent policy, not new continuity proof.
-- **Keep the [no-PR workflow](../pr-workflow.md).** No product PRs; one eventual release commit by the contestant under that workflow. This design does not authorize implementation, publication or a v1.0 claim.
-- Released [v0.10 simulation](../versions/design-v0.10.md#decisions), [v0.11 fixed Node validation](../versions/design-v0.11.md#decisions) and [v0.12 retained worktree validation](../versions/design-v0.12.md#decisions) stay unchanged. Their release records demonstrate [fixture confirmation](../versions/report.md#v010--explicit-delivery-simulation), [fixed-workload isolation](../versions/report.md#v011--fixed-rootless-node-validation) and [retained worktree isolation](../versions/report.md#v012--retained-worktree-validation), respectively, not OAuth Copilot access.
+- **v0.20 starts from `ed2d519535a9b26f83b7a35f1628bed8f21a2c55`, as supplied by the proxy.** The [v0.19 record](../exec-plans/active/pending-requests.md#progress-log) demonstrates controlled migration, submission and author reconciliation after handoff, not Stop/Resume or live acceptance. Add only flow 20, toward the immutable [v1.0 target](../target/README.md), without dispatch or provider cancellation.
+- **Preserve prior behavior and proof boundaries.** The [v0.14 release at `572d146`](../versions/report.md#v014--live-per-author-copilot-access) demonstrates two real authors, exact credential source, fixed replies and local retirement, not queued validation. The [v0.15 checkpoint `51bd0f6`](../exec-plans/active/oauth-validation.md#progress-log), [metadata](../exec-plans/active/repository-metadata.md#progress-log), [search](../exec-plans/active/session-search.md#progress-log) and [Claim](../exec-plans/active/session-claim.md#progress-log) records demonstrate their controlled behavior only. Keep the [v0.15 live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) deferred and unaccepted.
+- **Keep fixed bindings.** Alice `51274745`: `dunalduck0/archon-lite-arena` (`1504639944`); Bob `371530974`: `dunalduck2/archon-lite-arena-bob` (`1504658988`). Lookup confirmed identifiers only. [v0.15](../versions/decisions.md#v015) uses attribution only: no repository I/O, tools, writes, scopes, permission claims, credential fallback, authority bypass, free text, raw replies or persisted entitlement. Keep SDK `2.0.13-preview.3`, CLI `1.0.129`, protocol `4`, one shared slot and separate legacy dispatch/schema.
+- **Keep browser continuity and consent rules.** The v0.14 profiles logged out. Preserve valid grants and existing same-browser recovery for 24-hour continuity, bounded by provider/recovery expiry, not a longer eight-hour app session or restored logged-out authority. No new consent now. Future device flow needs a real GitHub HTTP 401 or a named target scenario requiring fresh sign-in, with advance coordinator warning before a private device dialog. The [proxy decisions](../versions/decisions.md#v014) record policy, not new continuity proof.
+- **Design save only.** Preserve legacy modes, localhost, CI, targets, released snapshots and the [no-PR workflow](../pr-workflow.md). No planning, implementation, Git, PR, outreach or live checks. Earlier [release evidence](../versions/report.md) establishes released behavior only.
 
 ### Assumptions and boundaries
 
-Keep the [released trust and confinement boundaries](../versions/design-v0.13.md#assumptions-and-boundaries) and [v0.14 runtime safeguards](../versions/decisions.md#v014). OAuth trusts fixed GitHub HTTPS endpoints for account proof and the private provision for current roster and membership. Browser input, display names and ambient credentials are not proof. A retained grant is not browser authority. Account proof is not proof of Copilot access, repository permission or the runtime's credential source.
+Keep the [released trust boundaries](../versions/design-v0.13.md#assumptions-and-boundaries) and [runtime safeguards](../versions/decisions.md#v014). Trust fixed GitHub HTTPS for account proof and the private provision for roster and membership. Browser input, names, ambient credentials and retained grants alone do not authorize a browser. Account proof does not establish Copilot access, repository permissions or runtime credential source.
 
 ## Component dependency diagram
 
@@ -58,27 +48,27 @@ The browser edge remains same-origin. Fixtures remain injected, never imported f
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
-| C-01 | chat-ui | `src/web/` | Browser; no source importer | Keeps the one-shot action, queued validation, shared status and author reconciliation. Adds one explicit metadata button on authorized OAuth Session detail; renders the result only to the requester. Offers separate explicit OAuth Session search (flow 17). Shows the holder and Claim (flow 18). Shows the pending list and separate flow 19 actions. |
-| C-02 | local-web | `src/server/` | chat-ui (same origin) | Keeps existing gates and one-shot POST. Checks current browser authority and Session membership on submission, reconciliation and status reads. Adds a Session-scoped same-origin POST for metadata with no client-supplied repository or grant selector; rejects unauthorized requests and returns only a private, non-cacheable result. Also serves flow 17’s bounded same-origin POST and private, non-cacheable projection. Serves flow 18’s Claim and protected readback. |
+| C-01 | chat-ui | `src/web/` | Browser; no source importer | Keeps separate flows 14–19; shows flow 20 status and author-only controls on authorized OAuth detail. |
+| C-02 | local-web | `src/server/` | chat-ui (same origin) | Keeps OAuth gates; checks current authority and membership for protected actions and reads. Serves flows 14–20, with private, non-cacheable results in flows 16–20. |
 | C-03 | conversation | `src/conversation/` | local-web | Released queue, dispatch and run control; unchanged. |
 | C-04 | model-adapter | `src/model/` | conversation | Released restricted author-bound execution and retirement; unchanged. |
-| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web | Released PostgreSQL contracts; delivery uses only existing Session/member lookup. No fixture rows, evidence or receipts in storage. Search reuses the private reader snapshot for bounded, membership-scoped reads. |
+| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web | Released PostgreSQL contracts. Delivery only looks up Session/member; no fixture persistence. Search uses the bounded private snapshot. |
 | C-06 | transcript-import | `src/conversation/` | Operator only | Released offline migration; unchanged. |
 | C-07 | identity-gate | `src/server/` | local-web | Released admission, actor mapping and browser session lifecycle; unchanged. |
 | C-08 | provider-fixture | `tests/` (released proposal) | identity-gate by injection; isolated test harness (setup) | Released local synthetic sign-in stand-in; unchanged. |
 | C-09 | delivery-fixture | `tests/`; interface in `src/server/` | local-web by injection; isolated test harness | Released synthetic Session evidence and receipt inputs; unchanged. |
 | C-10 | node-validation | `tests/` | Operator only; no source importers | Released fixed workload, isolation and exact cleanup checks; unchanged. |
 | C-11 | worktree-validation | `tests/` | Operator only; no product importers | Released fixed worktree target, replacement and teardown; unchanged. |
-| C-12 | oauth-admission | `src/server/` | local-web | Keeps device authorization, app sessions, recovery and browser-bound one-shot. For flow 16 selects and verifies the exact current grant and fixed repository; rechecks authority before returning a result. Flow 17 checks existing authority read-only. Never returns credentials to the browser. |
-| C-13 | oauth-grant-store | `src/conversation/` | oauth-admission, oauth-validation-queue, oauth-pending-requests | Encrypted grants and hashed browser recovery records; queued execution can use only the recorded current grant generation, never a newer or alternative grant. Search checks the active generation and expiry without mutation. Claim and submission share the single writer. |
-| C-14 | copilot-access | `src/model/` | oauth-admission, oauth-validation-queue | Fresh isolated client, exact account and explicit credential-source proof before the fixed send. Returns completion and confirmed local retirement or redacted failure; both OAuth paths share a serial execution slot. |
-| C-15 | oauth-validation-queue | **Proposal:** `src/server/`, with OAuth-only persistence | local-web | Accepts a server-bound request and acknowledges only after durable commit. Provides read-only redacted status and original-author reconciliation. Dispatches only eligible work; blocks unsafe uncertainty. |
-| C-16 | oauth-repository-metadata | **Proposal:** `src/server/` | oauth-admission | Takes the account-verified grant token and server-selected repository binding. Makes one bounded authenticated metadata GET and returns only the flow 16 outcome, never the upstream response. |
-| C-17 | oauth-pending-requests | **Proposal:** `src/server/`, OAuth-only persistence | oauth-admission | Flow 19 only: durable submission, bounded member listing and author-only readback. Fails closed without dispatch. |
+| C-12 | oauth-admission | `src/server/` | local-web | Device authorization, app sessions, recovery and browser-bound one-shot. Selects exact grant and binding for metadata; uses existing local authority for flows 17–20. Never exposes credentials. |
+| C-13 | oauth-grant-store | `src/conversation/` | oauth-admission, oauth-validation-queue, oauth-pending-requests | Encrypted grants and hashed recovery records. Execution requires the exact recorded generation. Search checks generation/expiry read-only. Claim and request mutations share one writer. |
+| C-14 | copilot-access | `src/model/` | oauth-admission, oauth-validation-queue | Isolated client; exact account/source proof before fixed send. Redacted failure or completion with confirmed local retirement; shared serial slot. |
+| C-15 | oauth-validation-queue | **Proposal:** `src/server/`, OAuth-only persistence | local-web | Durable server-bound admission, redacted status and author reconciliation; dispatch only eligible work, block unsafe uncertainty. |
+| C-16 | oauth-repository-metadata | `src/server/` | oauth-admission | One bounded authenticated metadata GET with verified token and fixed binding; flow 16 outcome only. |
+| C-17 | oauth-pending-requests | `src/server/`, OAuth-only persistence | oauth-admission | Durable submission and author-only conditional controls, bounded member status and protected author readback. No dispatch. |
 
 ### Why these boundaries
 
-Keep the two Copilot actions outside legacy dispatch so neither inherits its credentials, tools or writes. Browser admission is separate from durable execution. The queue records bindings, not credentials; shared status excludes replies and private reconciliation data. The metadata check stays outside all dispatch and shared status.
+Browser admission, metadata and pending controls stay separate from execution. The validation queue records bindings, not credentials; shared status excludes replies and private reconciliation data. OAuth execution never inherits legacy credentials, tools or writes.
 
 ## End-to-end flows
 
@@ -108,7 +98,7 @@ Keep the [released artifacts flow](../versions/design-v0.9.md#6-share-a-session-
 
 ### 7. Upgrade released v0.6 to v0.7
 
-Keep the [historical upgrade](../versions/design-v0.9.md#7-upgrade-released-v06-to-v07); v0.10 uses the existing schema.
+[Historical upgrade](../versions/design-v0.9.md#7-upgrade-released-v06-to-v07); v0.10 uses the existing schema.
 
 ### 8. Read synthetic delivery status
 
@@ -116,27 +106,27 @@ Keep the [released status and receipt projection](../versions/design-v0.10.md#8-
 
 ### 9. Confirm simulated delivery and reconcile
 
-Keep the [full historical flow in the immutable v0.12 snapshot](../versions/design-v0.12.md#9-confirm-simulated-delivery-and-reconcile).
+[Released simulation](../versions/design-v0.12.md#9-confirm-simulated-delivery-and-reconcile).
 
 ### 10. Validate fixed Node work in a rootless container
 
-Keep the [full historical flow in the immutable v0.12 snapshot](../versions/design-v0.12.md#10-validate-fixed-node-work-in-a-rootless-container).
+[Released fixed validation](../versions/design-v0.12.md#10-validate-fixed-node-work-in-a-rootless-container).
 
 ### 11. Prepare and test a real worktree
 
-Keep the [full historical flow in the immutable v0.12 snapshot](../versions/design-v0.12.md#11-prepare-and-test-a-real-worktree). Flow 10's historical authenticated regression does not authorize `copilot-dev` chat in Round 2.
+[Released worktree flow](../versions/design-v0.12.md#11-prepare-and-test-a-real-worktree). Flow 10's regression does not authorize `copilot-dev` chat in Round 2.
 
 ### 12. Sign in with GitHub and read the shared Session
 
-Keep the [released admission and shared Session reads](../versions/design-v0.14.md#12-sign-in-with-github-and-read-the-shared-session). The authorized detail also offers flows 15 and 16. The v0.15 [controlled checkpoint](../exec-plans/active/oauth-validation.md#progress-log) retains **Copy code** on the sign-in screen; this is not live recovery proof.
+[Released admission and reads](../versions/design-v0.14.md#12-sign-in-with-github-and-read-the-shared-session). Retain **Copy code** per the [controlled checkpoint](../exec-plans/active/oauth-validation.md#progress-log), not live recovery proof.
 
 ### 13. Recover or sign out of this browser
 
-Keep the [released recovery and sign-out behavior](../versions/design-v0.14.md#13-recover-or-sign-out-of-this-browser). Use valid same-browser recovery for the 24-hour continuity window, including after app-session expiry. Do not recover a logged-out or expired browser. Follow the device-flow restrictions in Decisions.
+[Released recovery and sign-out](../versions/design-v0.14.md#13-recover-or-sign-out-of-this-browser). Apply Decisions on continuity after app-session expiry and consent; no recovery after logout or recovery expiry.
 
 ### 14. Test Copilot access for this author
 
-Keep the [released v0.14 one-shot flow](../versions/design-v0.14.md#14-test-copilot-access-for-this-author), including browser-loss handling and redacted results. It shares the serial slot with flow 15. Apply the current consent policy in Decisions rather than repeating the historical live sign-in.
+[Released one-shot](../versions/design-v0.14.md#14-test-copilot-access-for-this-author), including browser loss and redaction. Share flow 15's serial slot; apply current consent rules.
 
 ### 15. Queue fixed Copilot validation and check its status
 
@@ -144,16 +134,16 @@ Keep the [full v0.15 contract](fixed-oauth-validation.md#15-queue-fixed-copilot-
 
 ### 16. Check repository metadata
 
-1. A currently authorized OAuth Session member clicks **Check repository metadata**. The server checks browser authority, roster and membership, selects the exact current author and grant generation plus the fixed repository from Decisions, and verifies the numeric account via `GET https://api.github.com/user` using that exact grant token. If authority or account proof fails, do not call the repository endpoint.
-2. With the same token, make one authenticated `GET https://api.github.com/repos/{owner}/{name}` from the fixed binding, with bounded time and response size, no redirects and no retry. Require both the numeric repository ID and owner/name to match.
-3. Return only one redacted outcome: **Matching metadata visible**; **Matching metadata visible; GitHub reports pull permission** only for literal boolean `permissions.pull=true`; **Not verified** for not found or an identity mismatch; **Unavailable** for rate limits, lost transport, malformed repository metadata or another provider failure. Missing, false or malformed permission never makes the pull outcome affirmative; ignore write flags. Provider-reported pull is not proof of content access or write permission.
-4. Before returning any result, recheck current browser authority, roster, Session membership and the exact grant generation. If they cannot be confirmed, withhold the result. Return it only to the requester in this action response; do not save or share it.
+1. On explicit **Check repository metadata**, verify current browser, roster, membership and exact grant generation. Use that grant for fresh numeric account proof at `GET https://api.github.com/user`; no repository call without proof and current authority.
+2. With the same token and server-selected binding only, make one bounded authenticated `GET https://api.github.com/repos/{owner}/{name}`; no redirect or retry. Match numeric ID and owner/name.
+3. Return **Matching metadata visible**; **Matching metadata visible; GitHub reports pull permission** only for boolean `permissions.pull=true`; **Not verified** for not found or mismatch; **Unavailable** for transport loss, throttling, malformed metadata or other provider failure. Ignore write flags; reported pull proves neither content access nor write permission.
+4. Recheck all authority before disclosure; withhold if unconfirmed. Requester only, no raw response, persistence, SDK, queue effects, new scopes, consent, fallback, content or mutation. See [flow 16 bounds and controlled evidence](../exec-plans/active/repository-metadata.md#milestones).
 
 ### 17. Search retained Sessions
 
-1. A member explicitly submits nonempty text in a bounded same-origin body, not the URL. Before reading and again before responding, check the exact browser session and account, roster, membership, recent account proof and active grant generation read-only. Deny stale, expired, changed or unprovable authority. Never refresh with the provider or disable an expired grant for search.
-2. Use the existing [private repeatable-read snapshot](../../src/conversation/workspace-store.ts) for visible retained Session titles, prompts and replies. Deny row overflow above 32 Sessions or 512 turns total; never return partial results on overflow. Withhold fields over 8 KiB. Apply the existing [conservative secret refusal](../../src/conversation/note-store.ts) to each whole remaining field before literal, case-sensitive substring matching. Withheld fields contribute no text, hits or derived signals.
-3. Return at most 20 results ordered by Session ID, then title before turns, then turn position and prompt before reply. Each has a plain-text excerpt of at most 160 characters and a link only to its visible protected Session. Return only the projection to the requester; deny invalid input or failed reads without disclosing retained text.
+1. Explicit nonempty search text in a bounded same-origin body, not URL. Before reading and disclosure, check exact browser/session, account, roster, membership, recent proof and active grant read-only. Deny stale, expired, changed or unprovable authority; no refresh or grant disable.
+2. Use the [private repeatable-read snapshot](../../src/conversation/workspace-store.ts) of visible titles, prompts and replies. Over 32 Sessions or 512 turns total: deny without partial results. Withhold fields over 8 KiB or failing whole-field [secret refusal](../../src/conversation/note-store.ts), including all derived signals. Match literal, case-sensitive substrings.
+3. Requester only: at most 20 results with plain-text excerpts up to 160 characters and protected visible Session links, ordered by Session ID, title before turns, turn position, prompt before reply. Invalid input or read failure discloses nothing.
 
 ### 18. Claim an OAuth Session
 
@@ -165,22 +155,31 @@ Keep the [full v0.15 contract](fixed-oauth-validation.md#15-queue-fixed-copilot-
 
 1. Only the current holder explicitly submits on the addressed Session, same-origin. Require the [note UUID format and secret filter](../../src/conversation/note-store.ts) and 1–512 UTF-8 bytes of valid text. Reject invalid or refused inputs without echo.
 2. Serialize with Claim and reuse its exact current authority checks, including at lock boundaries, precommit and disclosure. Check holder under lock; derive author and fixed repository server-side. Store exact content as pending with a per-author unique request ID. Acknowledge only confirmed commit.
-3. Current members see a bounded, read-only pending list without peer request IDs. After handoff, the original author, still authorized as a member, can explicitly reconcile read-only by matching Session, ID and exact content. Conflict, absence or uncertainty never permits replay or overwrite.
+3. Current members see a bounded read-only list without peer request IDs. The authorized original author reconciles by Session, ID and exact content even after handoff or a state change. Conflict, absence or uncertainty never permits replay or overwrite.
 4. No dispatch, execution, model calls or external effects. Leave earlier modes and records unchanged.
+
+### 20. Stop or Resume an undispatched OAuth request
+
+1. On OAuth Session detail, members see **Pending — not dispatched** or **Stopped — not dispatched** in the existing order. Only the currently authorized original author gets the row's control data and **Stop** on pending or **Resume** on stopped; peers (including a new holder) see status but no request ID or version. Keep holder-only recording separate. No control for dispatched work or promise of provider cancellation.
+2. Use separate explicit same-origin actions. Derive the numeric author from current local verified authority, not a browser or holder ID. An already authorized different browser for the same account can read and act using its own current app session and recovery binding. Reuse flow 18's authority fences; no provider refresh, sign-in or transfer of authority.
+3. Conditionally update the addressed author's row only when both expected state and version match. Stop changes pending to stopped; Resume changes stopped to pending. Advance version on each committed transition. Stale, duplicate, wrong-state and unauthorized controls never mutate, even after state cycles. Acknowledge only confirmed commits. Retain row identity, author, repository, exact content and request order; Resume never enqueues.
+4. On conflict or lost response, disable controls based on the old version and offer **Check request status**. Protected, read-only author lookup by Session and request ID works independently of the shared list and returns current state/version, not which action committed. No replay or inferred success from shared status. After successful readback, any further change requires a fresh explicit action. Clear protected data on authority loss and ignore late responses.
+5. Explicit additive OAuth-only migration accepts verified v0.19 storage; preserve existing rows as pending with an initial version, without changing identity, data or order. Refuse missing or incompatible schema without runtime repair.
 
 ## Architecture invariants
 
 Keep [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) and [A-10–A-13](../versions/design-v0.12.md#architecture-invariants) for released behavior. Status GETs remain read-only; the only fixture write remains the process-local receipt.
 
-- **A-14 — OAuth authorization stays current.** Every protected browser request checks the current roster of at most ten verified numeric IDs and workspace membership, failing closed. Provider proof for admission is at most five minutes old; refresh it if older except in flows 17–19, which deny stale proof. Reject ambiguous or stale browser bindings. Structurally verify that only flows 14 and 15 send to the model, with no tool dispatch, repository access, GitHub writes, legacy queue writes or workspace writes in those flows.
+- **A-14 — OAuth authorization stays current.** Protected requests check roster (at most ten verified numeric IDs), membership and unambiguous browser binding. Admission proof is at most five minutes old; flows 17–20 deny stale proof without refresh. Only flows 14–15 send to the model; neither uses tools, repository access, GitHub writes, legacy queue or workspace writes.
 - **A-15 — Live OAuth proof is separate.** Preserve the [released v0.13 paired acceptance](../versions/design-v0.13.md#architecture-invariants) for distinct accounts, shared reads, restart recovery and local logout. Controlled negative cases and legacy fixture regressions are separate from live proof.
 - **A-16 — Preserve the released one-shot proof.** Keep the [v0.14 account, source, reply and retirement criteria](../versions/design-v0.14.md#architecture-invariants) for the one-shot; do not treat that released evidence as proof of the new queue.
 - **A-17 — Prove durable execution and shared status.** On the exact candidate, use controlled proof for both authors: admission and peer reads, fixed binding, acknowledgment loss and content conflict, logout and disconnect after acceptance, grant and membership changes, restart and uncertain sends, and no overlap with the probe. Use applicable actual Ubuntu and Windows environments in [the repository map](../../AGENTS.md#environments); keep released regressions, controlled proof and live evidence distinct.
 - **A-18 — Limit initial live proof.** At most one Alice queued prompt. Bob participates in shared read and peer checks only if already authorized; no Bob queued prompt or new consent in this round. Mark every unperformed live check outstanding, including Bob's queued execution. Controlled results do not fill live gaps or establish v1.0 readiness.
 - **A-19 — Metadata check stays explicit and private.** Verify that only flow 16 can make the repository GET; ordinary pages, recovery, status and Copilot actions do not. Verify exact binding and account proof, response classification and suppression after authority loss. No metadata result enters persistence, shared status, SDK or queue paths.
 - **A-20 — Search stays local and read-only.** No provider, model or GitHub calls, storage writes, search persistence or query/excerpt logging. Controlled proof must cover bounds, refusal before matching, protected links and suppression after authority loss.
+- **A-21 — Undispatched controls stay local and author-bound.** Demonstrate migration and restart durability, holder/author separation, same-account browser readback, authority-loss denial and stale-version refusal across a Stop/Resume cycle. Change state/version atomically; never acknowledge an uncertain commit. No provider, repository, model, execution, queue or other side effects.
 
 ## Open questions and risks
 
-- No open product decisions. Flow 19 is not yet demonstrated. Structured Query, Memory, v1.0 redaction, the target tool interface and outstanding prior live proofs remain open, including v0.16 live observation and the v0.15 live gate. No new consent or credential substitution. Unproved retirement blocks dispatch.
+- No open product decisions. Flow 20 is not demonstrated. Structured Query, Memory, target redaction and tools, v0.16 live observation and the v0.15 live gate remain outstanding. No new consent or credential substitution; unproved retirement blocks dispatch.
 - The [released simulation risks](../versions/design-v0.10.md#open-questions-and-risks) still apply: restart loses receipts, and neither the fixture nor separate live chat establishes GitHub integration or production readiness.

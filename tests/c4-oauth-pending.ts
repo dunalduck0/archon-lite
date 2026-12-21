@@ -161,6 +161,8 @@ test('explicit pending installation upgrades the frozen OAuth provision', { time
     assert.deepEqual(upgrade(), refused, 'already installed');
     assert.deepEqual((await query('SELECT * FROM public.c4_oauth_pending')).rows, []);
     assert.ok(await snapshot() === retained, 'all earlier values and validation fences are unchanged');
+    await refusedStartup();
+    assert.deepEqual(provision(process.cwd(), keyFile, '--upgrade-controls'), { status: 0, stderr: '' });
     await checkRunning();
     await db.restart();
     await checkRunning();

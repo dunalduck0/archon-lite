@@ -8,7 +8,7 @@ import { checkRepositoryMetadata, type RepositoryBinding } from './oauth-reposit
 import { createOAuthPendingRequests, type PendingAction, type PendingBinding } from './oauth-pending-requests.ts';
 import type { createOAuthValidationSlot } from './oauth-validation-slot.ts';
 
-export { decodePendingInput, maxPendingEnvelope } from './oauth-pending-requests.ts';
+export { decodePendingControl, decodePendingInput, maxPendingEnvelope } from './oauth-pending-requests.ts';
 export type { PendingAction } from './oauth-pending-requests.ts';
 
 type Grants = Omit<Awaited<ReturnType<typeof openOAuthGrantStore>>, 'close'>;

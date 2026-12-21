@@ -232,9 +232,12 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   const script = await readFile(new URL('../src/web/oauth.js', import.meta.url), 'utf8');
   const id = 'abcdefghijklmnopqrstuvwx';
   const detail = `/sessions/${id}`;
-  async function page(pathname, authorized, claimant = 'github-2') {
+  async function page(pathname, authorized, claimant = 'github-2', requests = []) {
     const fields = new Map(), calls = [];
-    const node = () => ({ hidden: true, disabled: false, textContent: '', append() {},
+    const node = () => ({ hidden: true, disabled: false, children: [],
+      get textContent() { return this.text ?? ''; },
+      set textContent(value) { this.text = value; this.children.length = 0; },
+      append(...children) { this.children.push(...children); },
       addEventListener(_name, listen) { this.click = listen; } });
     const field = id => {
       if (!fields.has(id)) fields.set(id, node());
@@ -244,16 +247,23 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     const holder = Promise.withResolvers();
     const logout = Promise.withResolvers();
     const pendingLookup = Promise.withResolvers();
+    const controlReplies = [];
     const location = { pathname, replace() {}, reload() {} };
     runInNewContext(script, {
       document: { getElementById: field, createElement: node }, location, addEventListener() {},
       AbortController, TextEncoder, crypto, setTimeout, clearTimeout,
       async fetch(path, options) {
-        if (path.endsWith('/pending-requests') && options.method !== 'POST') return Response.json({ requests: [] });
+        if (path.endsWith('/pending-requests') && options.method !== 'POST')
+          return typeof requests === 'function' ? requests() : Response.json({ requests });
         calls.push({ path, options });
         if (path === '/api/logout') return logout.promise;
         if (path.endsWith('/oauth-holder')) return holder.promise;
         if (path.endsWith('/pending-requests/reconcile')) return pendingLookup.promise;
+        if (/\/pending-requests\/(?:status|stop|resume)$/.test(path)) {
+          const next = Promise.withResolvers();
+          controlReplies.push(next);
+          return next.promise;
+        }
         if (options.method === 'POST') return reply.promise;
         return authorized ? Response.json({ viewer: 'github-1',
           data: pathname === '/' ? [] : { title: 'Session', claimant, turns: [] } })
@@ -268,7 +278,9 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       readHolder: field('read-holder'), claimStatus: field('claim-status'), holderReply: holder,
       pendingPanel: field('pending-requests'), record: field('record-pending'),
       pendingContent: field('pending-content'), pendingNotice: field('pending-notice'),
-      pendingCheck: field('check-pending'), pendingLookup,
+      pendingCheck: field('check-pending'), pendingLookup, pendingList: field('pending-list'),
+      controlStatus: field('check-request-status'), controlNotice: field('request-control-notice'),
+      refreshPending: field('refresh-pending'), controlReplies,
       metadataResult: field('metadata-result'), signOut: field('logout'), status: field('status'), calls, reply, logout };
   }
   for (const [path, authorized] of [['/', true], [detail, false]]) {
@@ -283,6 +295,65 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   const view = await page(detail, true);
   assert.equal(view.pendingPanel.hidden, false, 'authorized members see the pending list');
   assert.equal(view.record.disabled, true, 'nonholder cannot submit');
+  const nonholder = await page(detail, true, 'github-2', [
+    { author: 'github-1', content: 'literal 🐈', status: 'pending', requestId: '01234567-abcd-4567-8abc-012345678901', version: '1' },
+    { author: 'github-2', content: 'peer', status: 'stopped' },
+  ]);
+  assert.equal(nonholder.record.disabled, true);
+  assert.ok(nonholder.pendingList.children[0]?.children.some(child => child.textContent === 'Stop'),
+    'the original author can Stop after handoff');
+  assert.ok(!nonholder.pendingList.children[1]?.children.some(child => child.textContent === 'Resume'),
+    'peer status is read-only');
+  const row = { author: 'github-1', content: 'literal 🐈', status: 'pending',
+    requestId: '01234567-abcd-4567-8abc-012345678901', version: '1' };
+  let visibleRows = Response.json({ requests: [row] });
+  const controls = await page(detail, true, 'github-2', () => visibleRows);
+  const button = () => controls.pendingList.children[0]?.children.find(child => child.click);
+  const stop = button();
+  const changing = stop.click();
+  await stop.click();
+  controls.controlReplies[0].reject(new Error('committed response lost'));
+  await changing;
+  assert.equal(controls.calls.length, 2);
+  assert.equal(controls.calls[1].path, `/api${detail}/pending-requests/stop`);
+  assert.deepEqual(JSON.parse(controls.calls[1].options.body), { requestId: row.requestId, version: '1' });
+  assert.equal(stop.disabled, true);
+  assert.equal(controls.controlStatus.hidden, false);
+  visibleRows = Response.json({ requests: [{ ...row, status: 'stopped', version: '2' }] });
+  await controls.refreshPending.click();
+  assert.equal(button().textContent, 'Resume');
+  assert.equal(button().disabled, true, 'shared stopped state cannot resolve the loss');
+  await button().click();
+  assert.equal(controls.calls.length, 2);
+  const staleList = Promise.withResolvers();
+  visibleRows = staleList.promise;
+  const refreshing = controls.refreshPending.click();
+  const failed = controls.controlStatus.click();
+  controls.controlReplies[1].resolve(Response.json({}, { status: 503 }));
+  await failed;
+  assert.equal(controls.controlStatus.hidden, false);
+  assert.equal(controls.controlNotice.textContent, 'Request status could not be verified.');
+  const checked = controls.controlStatus.click();
+  assert.deepEqual(JSON.parse(controls.calls[3].options.body), { requestId: row.requestId });
+  visibleRows = Response.json({ requests: [{ ...row, status: 'stopped', version: '2' }] });
+  controls.controlReplies[2].resolve(Response.json({ status: 'stopped', version: '2' }));
+  await checked;
+  await setImmediate();
+  staleList.resolve(Response.json({ requests: [row] }));
+  await refreshing;
+  assert.equal(controls.controlStatus.hidden, true);
+  assert.equal(button().textContent, 'Resume');
+  assert.equal(button().disabled, false);
+  const resumed = button().click();
+  assert.deepEqual(JSON.parse(controls.calls[4].options.body), { requestId: row.requestId, version: '2' });
+  const leavingControls = controls.signOut.click();
+  controls.controlReplies[3].resolve(Response.json({ status: 'pending', version: '3' }));
+  await resumed;
+  assert.equal(controls.controlNotice.textContent, '');
+  assert.equal(controls.pendingList.children.length, 0);
+  assert.equal(controls.controlStatus.hidden, true);
+  controls.logout.resolve(Response.json({ ok: true }));
+  await leavingControls;
   assert.equal((await page(detail, true, 'github-1')).record.disabled, false, 'holder can submit');
   for (const outcome of [404, 409, 'logout']) {
     const draft = await page(detail, true, 'github-1');

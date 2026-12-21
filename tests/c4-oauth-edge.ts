@@ -45,7 +45,7 @@ function remote(args: string, operation = signal) {
 async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
-  'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned',
+  'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -56,7 +56,7 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
 }
 async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
-  'profile-recovery-ok' | 'claim-checked' | 'pending-checked', timeout: number) {
+  'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -502,10 +502,19 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   const pendingPath = `/api${detail}/pending-requests`;
   const pendingText = 'Pending <b>literal</b> 🐈';
   const record = (page: Page) => page.getByRole('button', { name: 'Record pending request', exact: true });
+  const controlButton = (page: Page, name: 'Stop' | 'Resume') =>
+    page.locator('#pending-list').getByRole('button', { name, exact: true });
+  const checkStatus = (page: Page) => page.getByRole('button', { name: 'Check request status', exact: true });
+  const refreshRequests = (page: Page) => page.getByRole('button', { name: 'Refresh pending requests', exact: true }).click();
+  const sharedState = (page: Page, text: string) =>
+    page.locator('#pending-list').getByText(`${text} — not dispatched`, { exact: true }).waitFor();
   const pendingPosts: string[] = [];
-  for (const [i, { page }] of people.entries()) page.on('request', request => {
-    if (request.method() === 'POST' && request.url().startsWith(`${origin}${pendingPath}`))
-      pendingPosts.push(`${i}:${new URL(request.url()).pathname === pendingPath ? 'record' : 'check'}`);
+  let requestId: string | undefined;
+  for (const [i, { context }] of people.entries()) context.on('request', request => {
+    if (request.method() !== 'POST' || !request.url().startsWith(`${origin}${pendingPath}`)) return;
+    const operation = new URL(request.url()).pathname.slice(pendingPath.length + 1);
+    pendingPosts.push(`${i}:${operation || 'record'}`);
+    if (!operation && i === 0) requestId = request.postDataJSON()?.requestId;
   });
   assert.ok(await record(b).isDisabled());
   const pendingCdp = await aContext.newCDPSession(a);
@@ -524,10 +533,13 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   } finally { await pendingCdp.detach(); }
   assert.ok(pendingResponseLost && await record(a).isDisabled());
   for (const { page } of people) {
-    await page.getByRole('button', { name: 'Refresh pending requests', exact: true }).click();
+    await refreshRequests(page);
     await page.locator('#pending-list').getByText(`${people[0].actor}: ${pendingText}`, { exact: true }).waitFor();
+    await sharedState(page, 'Pending');
     assert.equal(await page.locator('#pending-list b').count(), 0);
   }
+  assert.ok(await controlButton(a, 'Stop').isEnabled());
+  assert.equal(await controlButton(b, 'Stop').count(), 0);
   assert.deepEqual(pendingPosts, ['0:record'], 'seeing the list does not acknowledge the submission');
   const claimCdp = await bContext.newCDPSession(b);
   let claimResponseLost = false;
@@ -551,10 +563,50 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.deepEqual(claims, [{ posts: 0, reads: 1 }, { posts: 1, reads: 1 }], 'readback must not resend');
   await send('claim-transferred');
   await waitFor('claim-checked', 8_000);
+  stage = 'lost nonholder Stop acknowledgment, shared stopped status and protected readback';
+  assert.ok(requestId && /^[a-f0-9-]{36}$/.test(requestId));
+  assert.equal(await controlButton(b, 'Stop').count(), 0);
+  const stopCDP = await aContext.newCDPSession(a);
+  let stopResponseLost = false;
+  stopCDP.on('Fetch.requestPaused', async event => {
+    try {
+      stopResponseLost = event.request.method === 'POST' && event.responseStatusCode === 200 && !!event.request.hasPostData;
+      await stopCDP.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+    } catch { stopResponseLost = false; }
+  });
+  await stopCDP.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}${pendingPath}/stop`, requestStage: 'Response' }] });
+  try {
+    await controlButton(a, 'Stop').click();
+    await result(a, 'Change not confirmed. Check request status; do not resend.');
+  } finally { await stopCDP.detach(); }
+  assert.ok(stopResponseLost && await controlButton(a, 'Stop').isDisabled());
+  for (const { page } of people) {
+    await refreshRequests(page);
+    await sharedState(page, 'Stopped');
+  }
+  assert.ok(await controlButton(a, 'Resume').isDisabled());
+  assert.equal(await controlButton(b, 'Resume').count(), 0);
+  assert.ok(await checkStatus(a).isVisible() && !await checkStatus(b).isVisible());
+  assert.deepEqual(pendingPosts, ['0:record', '0:stop']);
+  await send('control-stopped');
+  await waitFor('controls-checked', 8_000);
+  const protectedCheck = async (page: Page, state: string, version: string) => {
+    const [response] = await Promise.all([
+      page.waitForResponse(item => item.url() === `${origin}${pendingPath}/status`, { timeout: 8_000 }),
+      checkStatus(page).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()['cache-control'], 'private, no-store');
+    assert.deepEqual(await response.json(), { status: state, version });
+    await checkStatus(page).waitFor({ state: 'hidden' });
+  };
+  await protectedCheck(a, 'stopped', '2');
   await a.getByRole('button', { name: 'Check my pending request', exact: true }).click();
   await result(a, 'Pending request recorded.');
   assert.ok(await record(a).isDisabled());
-  assert.deepEqual(pendingPosts, ['0:record', '0:check']);
+  await controlButton(a, 'Resume').click();
+  await sharedState(a, 'Pending');
+  assert.deepEqual(pendingPosts, ['0:record', '0:stop', '0:status', '0:reconcile', '0:resume']);
   const [returned] = await Promise.all([
     a.waitForResponse(item => item.url() === `${origin}${claimPath}`, { timeout: 8_000 }),
     claimButton(a).click(),
@@ -706,7 +758,6 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       (old.value !== cookie.value) === (cookie.name === authCookies[1]))));
     await refresh(a, ['complete', 'complete'], ['Complete', 'Complete']);
   }
-  await signOut(a, aContext);
   await signInPage(b, detail);
   assert.equal((await validation(b)).status, 401);
   assert.equal(await queueButton(b).count(), 0);
@@ -717,13 +768,43 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       (await fetch(url, { method, signal: AbortSignal.timeout(4_000) })).status, { url, method }), 401);
   }
   assert.deepEqual(claims, [{ posts: 1, reads: 1 }, { posts: 2, reads: 3 }]);
-  assert.equal(await searchBox(a).isVisible(), false);
   assert.equal(await b.evaluate(async url => (await fetch(url, {
     method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Shared passage',
     signal: AbortSignal.timeout(4_000),
   })).status, searchPath), 401);
+  stage = 'independent same-account recovery and logout isolation';
+  const { stdout: independent, stderr } = await remote('cat alice-independent-fixture');
+  assert.ok(!stderr && /^[A-Za-z0-9_-]{43}$/.test(independent));
+  assert.ok((await currentCookies(aContext)).every(cookie => cookie.value !== independent));
+  await bContext.addCookies([{ name: authCookies[2], value: independent, domain: new URL(origin).hostname,
+    path: '/', secure: true, httpOnly: true, sameSite: 'Strict' }]);
+  await recoverAs(b, people[0].actor);
+  const firstBrowser = await currentCookies(aContext);
+  assert.ok((await currentCookies(bContext)).every(cookie => firstBrowser.every(old => old.value !== cookie.value)));
+  assert.equal((await validation(a)).status, 200);
+  const statusRequest = (page: Page) => page.evaluate(async ({ path, requestId }) => {
+    const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ requestId }), signal: AbortSignal.timeout(4_000) });
+    return { status: response.status, text: await response.text() };
+  }, { path: `${pendingPath}/status`, requestId });
+  assert.deepEqual(await statusRequest(b), { status: 200, text: '{"status":"pending","version":"3"}' });
+  await controlButton(a, 'Stop').waitFor();
+  await controlButton(b, 'Stop').click();
+  await sharedState(b, 'Stopped');
+  await controlButton(a, 'Stop').click();
+  await result(a, 'Change not confirmed. Check request status; do not resend.');
+  await protectedCheck(a, 'stopped', '4');
+  await signOut(a, aContext);
+  assert.equal(await searchBox(a).isVisible(), false);
+  assert.equal((await statusRequest(a)).status, 401);
+  assert.deepEqual(await statusRequest(b), { status: 200, text: '{"status":"stopped","version":"4"}' });
+  assert.equal((await validation(b)).status, 200);
+  await signOut(b, bContext);
+  assert.equal((await validation(a)).status, 401);
+  assert.deepEqual(pendingPosts, ['0:record', '0:stop', '0:status', '0:reconcile', '0:resume',
+    '1:status', '1:stop', '0:stop', '0:status', '0:status', '1:status']);
   assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0, metadata: 2, searches: 2 },
-    { starts: 0, submits: 1, recovers: 3, external: 0, metadata: 2, searches: 2 }]);
+    { starts: 0, submits: 1, recovers: 5, external: 0, metadata: 2, searches: 2 }]);
 }
 
 async function profileReopen(fixture: Parameters<Parameters<typeof withBrowser>[1]>[0], freshContext: BrowserContext) {

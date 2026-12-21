@@ -2,22 +2,23 @@ import { installOAuthGrantSchema, readOAuthGrantKey, requireOAuthGrantSchema } f
 import { readDatabaseSettings } from '../conversation/private-input.ts';
 import { acquireWriter } from '../conversation/snapshot-store.ts';
 import { requireOAuthWorkspace, requirePristineDatabase, seedOAuthWorkspace } from '../conversation/workspace-store.ts';
-import { installOAuthPendingSchema, requireOAuthPendingSchema } from './oauth-pending-requests.ts';
+import { installOAuthControlsSchema, installOAuthPendingSchema, requireOAuthPendingSchema } from './oauth-pending-requests.ts';
 import { installOAuthValidationSchema } from './oauth-validation-store.ts';
 
 try {
   const validation = process.argv.length === 3 && process.argv[2] === '--upgrade-validation';
   const pending = process.argv.length === 3 && process.argv[2] === '--upgrade-pending';
-  if (!validation && !pending && process.argv.length !== 2) throw new Error('Unexpected operands');
+  const controls = process.argv.length === 3 && process.argv[2] === '--upgrade-controls';
+  if (!validation && !pending && !controls && process.argv.length !== 2) throw new Error('Unexpected operands');
   const key = await readOAuthGrantKey();
   const writer = await acquireWriter(await readDatabaseSettings());
   try {
     await writer.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-    if (validation || pending) {
+    if (validation || pending || controls) {
       await requireOAuthWorkspace(writer);
       await requireOAuthGrantSchema(writer, key);
       const { rows } = await writer.query<{ name: string; permanent: boolean; columns: string | null }>(`SELECT relname AS name,
-        (relkind = 'r' OR (relkind = 'S' AND relname = 'c4_oauth_validation_ordinal_seq'))
+        (relkind = 'r' OR (relkind = 'S' AND relname IN ('c4_oauth_validation_ordinal_seq', 'c4_oauth_pending_ordinal_seq')))
           AND relpersistence = 'p' AND NOT relrowsecurity AND NOT relispartition AS permanent,
         (SELECT string_agg(attname || ':' || format_type(atttypid, atttypmod) || CASE WHEN attnotnull THEN '!' ELSE '' END,
           ' ' ORDER BY attnum) FROM pg_attribute WHERE c.relkind = 'r' AND attrelid = c.oid AND attnum > 0 AND NOT attisdropped) AS columns
@@ -34,14 +35,18 @@ try {
         ['c4_turn', 'workspace_id:integer! session_id:text! position:integer! author:text! prompt:text! reply:text status:text! failure:text context_lost:boolean legacy:boolean!'],
         ['c4_workspace', 'id:integer! version:integer!'],
       ]);
-      if (pending) {
+      if (pending || controls) {
         released.set('c4_oauth_validation', 'ordinal:bigint! account_id:bigint! request_id:uuid! session_id:text! generation:uuid! repository_id:bigint! repository:text! content:text! state:text!');
         released.set('c4_oauth_validation_ordinal_seq', null);
+      }
+      if (controls) {
+        released.set('c4_oauth_pending', 'ordinal:bigint! account_id:bigint! request_id:uuid! session_id:text! repository_id:bigint! repository:text! content:text! state:text!');
+        released.set('c4_oauth_pending_ordinal_seq', null);
       }
       if (rows.length !== released.size || rows.some(row => !row.permanent || row.columns !== released.get(row.name))) {
         throw new Error('Not a released OAuth provision');
       }
-      const state = await writer.query<{ valid: boolean }>(pending ? `SELECT
+      const state = await writer.query<{ valid: boolean }>(pending || controls ? `SELECT
         current_setting('server_encoding') = 'UTF8'
         AND NOT EXISTS (SELECT FROM pg_event_trigger)
         AND NOT EXISTS (SELECT FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
@@ -80,7 +85,7 @@ try {
         (SELECT count(*) = 1 AND bool_and(workspace_id = 1) FROM public.c4_session)
         AND NOT EXISTS (SELECT FROM public.c4_cutover)
         AND NOT EXISTS (SELECT FROM public.c4_turn)
-        AND NOT EXISTS (SELECT FROM pg_event_trigger) AS valid`, pending ? [
+        AND NOT EXISTS (SELECT FROM pg_event_trigger) AS valid`, pending || controls ? [
         "CREATE UNIQUE INDEX c4_one_oauth_validation_fence ON public.c4_oauth_validation USING btree ((true)) WHERE (state = ANY (ARRAY['send_intent'::text, 'retirement_unconfirmed'::text]))",
       ] : undefined);
       if (state.rows[0]?.valid !== true) throw new Error('Incomplete OAuth workspace');
@@ -93,12 +98,13 @@ try {
     if (pending) {
       await installOAuthPendingSchema(writer.query);
       await requireOAuthPendingSchema(writer.query);
-    } else await installOAuthValidationSchema(writer);
+    } else if (controls) await installOAuthControlsSchema(writer.query);
+    else await installOAuthValidationSchema(writer);
     if ((await writer.query('COMMIT')).command !== 'COMMIT') throw new Error('Unconfirmed provision');
   } finally {
     await writer.close();
   }
-  console.log(pending ? 'Private OAuth pending upgrade confirmed.' :
+  console.log(controls ? 'Private OAuth controls upgrade confirmed.' : pending ? 'Private OAuth pending upgrade confirmed.' :
     validation ? 'Private OAuth validation upgrade confirmed.' : 'Private OAuth provision confirmed.');
 } catch {
   console.error('Private OAuth provision could not be confirmed.');
