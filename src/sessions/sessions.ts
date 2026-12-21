@@ -765,18 +765,25 @@ export function createSessions(
       record.recovery = null;
       return;
     }
-    // The restart message only into the run's own conversation: with none, or nothing of the run sent yet, its prompt (C-03).
-    // It was sent if it left anything after its prompt, or opened the conversation itself (the session holds nothing else).
-    const last = record.messages.findLast((m) => m.runId === runId);
-    const opened = record.sdkSessionId !== null && record.messages.every((m) => m.runId === runId);
-    const sent = opened || record.pendingTool !== null || Boolean(record.partial) || (last !== undefined && last !== record.messages.find((m) => m.runId === runId && m.role === "user"));
+    // The restart message only into a conversation the run has reached: it reached it if something of
+    // its current start came back (a reply, a tool call, a question or answer; notices are the server's
+    // own) or is in flight. Otherwise its start is repeated: its prompt, or after a `context-lost` block
+    // the fresh conversation with C-03's warning (C-03). A saved conversation ID alone is no evidence,
+    // as it is saved before anything is sent.
+    const own = record.messages.filter((m) => m.runId === runId);
+    const since = own.slice(own.findLastIndex((m) => m.role === "notice" && m.kind === "context-lost") + 1);
+    const lost = since.length < own.length;
+    const last = own.at(-1);
+    const sent = record.pendingTool !== null || Boolean(record.partial) || since.some((m) => m.role !== "user" && m.role !== "notice");
     const continuing = sent && record.sdkSessionId !== null;
     recovery.message = !continuing
-      ? run.prompt
+      ? lost
+        ? `${CONTEXT_LOST_MESSAGE}\n\n${run.prompt}`
+        : run.prompt
       : last?.role === "answer" && !record.partial && record.pendingTool === null
         ? answerMessage(last.text)
         : recoveryMessage(record.pendingTool?.toolName ?? null);
-    recovery.mode = continuing ? "continue" : "start";
+    recovery.mode = continuing ? "continue" : lost ? "fresh" : "start";
     const result: { outcome?: "saved" | "fenced" | "failed" } = {};
     await commit(
       record,

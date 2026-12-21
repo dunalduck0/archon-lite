@@ -239,6 +239,51 @@ test("with no conversation saved the recovery sends the prompt; one that never r
   assert.ok(!store.saved.get(unsent.id)?.messages.some((m) => m.role === "notice"), "its conversation resumed: no notice");
 });
 
+test("a saved conversation ID is no evidence of a send: with nothing back from the run, or only the server's notices, its prompt is sent again, not the restart message (C-03)", async () => {
+  const opened = savedRunning("10000000-0000-4000-8000-000000000003", runningRun(1, { prompt: "opened, then cut" }));
+  const noticed = runningRun(2, { prompt: "noticed, then cut" });
+  const withNotice = savedRunning("10000000-0000-4000-8000-000000000004", noticed, {
+    messages: [
+      { role: "user", text: noticed.prompt, runId: noticed.id },
+      { role: "notice", text: RESUME_NOTICE, kind: "resume", runId: noticed.id },
+    ],
+  });
+  const store = createMemoryStore([opened, withNotice]);
+  const { sessions, agent } = setup({ store });
+  await sessions.load();
+  await waitFor(statusIs(sessions, opened.id, runningRun(1).id, "done"), "the first recovery");
+  await waitFor(statusIs(sessions, withNotice.id, noticed.id, "done"), "the second recovery");
+  assert.deepEqual(agent.sent.map((s) => s.prompt).sort(), ["noticed, then cut", "opened, then cut"]);
+  assert.deepEqual(agent.resumeIds, [CONVERSATION, CONVERSATION], "into the saved conversation");
+});
+
+test("a fresh start after context-lost cut off before anything came back starts fresh again with C-03's warning; once it replied, the restart message goes into the fresh conversation (C-03)", async () => {
+  const cut = runningRun(1, { prompt: "the task", epoch: 3 });
+  const lostMessages = [
+    { role: "user" as const, text: "the task", runId: cut.id },
+    { role: "assistant" as const, text: "half", runId: cut.id },
+    { role: "notice" as const, text: BLOCKED_NOTICES["context-lost"], kind: "context-lost", runId: cut.id },
+  ];
+  const beforeReply = savedRunning("30000000-0000-4000-8000-000000000001", cut, { messages: lostMessages, sdkSessionId: "conversation-fresh-empty" });
+  const replied = runningRun(2, { prompt: "the other task", epoch: 3 });
+  const afterReply = savedRunning("30000000-0000-4000-8000-000000000002", replied, {
+    messages: [
+      { role: "user", text: "the other task", runId: replied.id },
+      { role: "notice", text: BLOCKED_NOTICES["context-lost"], kind: "context-lost", runId: replied.id },
+    ],
+    partial: "fresh half",
+  });
+  const store = createMemoryStore([beforeReply, afterReply]);
+  const { sessions, agent } = setup({ store });
+  await sessions.load();
+  await waitFor(statusIs(sessions, beforeReply.id, cut.id, "done"), "the fresh start again");
+  await waitFor(statusIs(sessions, afterReply.id, replied.id, "done"), "the recovery in the fresh conversation");
+  assert.deepEqual(agent.sent.map((s) => s.prompt).sort(), [`${CONTEXT_LOST_MESSAGE}\n\nthe task`, recoveryMessage(null)].sort());
+  assert.deepEqual(agent.resumeIds.map(String).sort(), [CONVERSATION, "undefined"], "a new conversation for the first, the saved fresh one resumed for the second");
+  assert.notEqual(store.saved.get(beforeReply.id)?.sdkSessionId, "conversation-fresh-empty", "the empty fresh conversation is replaced");
+  assert.equal(store.saved.get(beforeReply.id)?.messages.filter((m) => m.kind === "context-lost").length, 1, "not blocked again");
+});
+
 test("context-lost: a conversation that cannot be resumed blocks the run and re-sends nothing; it holds the session; Resume starts a fresh conversation with C-03's warning and the prompt (C-03, A-04, Flow 9)", async () => {
   const run = runningRun(1, { prompt: "the <b>task</b>" });
   const saved = savedRunning("20000000-0000-4000-8000-000000000001", run, {
@@ -333,7 +378,8 @@ test("no-progress: the third recovery in a row without a new tool entry or reply
     await next.sessions.load();
     await waitFor(() => agent.sent.length === 1 + restart, `recovery ${restart} to execute`);
     assert.equal(savedRun(store, run.id, run.runId)?.recoveries, restart);
-    assert.equal(agent.sent.at(-1)?.prompt, recoveryMessage(null));
+    // Nothing came back from the run, so each recovery repeats its prompt (a conversation ID is no evidence).
+    assert.equal(agent.sent.at(-1)?.prompt, "stuck");
   }
   const last = setup({ store, agent });
   await last.sessions.load();

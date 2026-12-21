@@ -36,15 +36,17 @@
 //     RESTART-SERVER and waits for the operator), the question and box are still there, and an
 //     answer C1-<random> typed into the page gives a real reply carrying it: two real model
 //     requests. With --data-dir it checks the saved run waited, then finished done at epoch 2.
-//   --recover (M-22, C-03, A-11/A-31, Flow 9) runs on a reused server only (Windows; needs
-//     --data-dir): a long real reply streams, Edge is closed, the saved file shows the run running
-//     with its partial, then the server is killed abruptly (taskkill /T /F of the process listening
-//     on the --url port, checked to be `node src/main.ts`) and started again by this script on the
-//     same port and data folder (its output appended to --server-log). In a fresh Edge profile the
+//   --recover (M-22, C-03, A-11/A-31, Flow 9) reuses a data folder and cookie on Windows (needs
+//     --data-dir) but no running server: --url names a free port, and the script starts its own
+//     `node src/main.ts` there on that data folder (output appended to --server-log), checking
+//     health and the cookie. A long real reply streams, Edge is closed, the saved file shows the
+//     run running with its partial, then the script kills its own server abruptly (taskkill /T /F
+//     of the PID it spawned; it never stops a process it did not start) and starts it again on the
+//     same port and data folder, checking health and the cookie again. In a fresh Edge profile the
 //     run is recovered under its author and finishes with a real reply; the saved file shows it
 //     done at epoch 2 or more with the partial kept. If the SDK cannot resume the conversation the
 //     run shows the context-lost card instead: that is reported and Resume starts it afresh. At
-//     most three real model requests. The script stops the server it started at the end.
+//     most three real model requests. The script stops its server at the end and keeps the data.
 //
 // Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
 // environment values. Uses no host GitHub login: the server's child environment drops ARCHON_*
@@ -114,7 +116,7 @@ if ([args.queue, args.controls, args.question, args.recover].filter(Boolean).len
   process.exit(2);
 }
 if (args.recover && (!reuse || args["data-dir"] === undefined || process.platform !== "win32")) {
-  console.error("usage: --recover kills and restarts a reused server on Windows: it needs --url, --cookie-file and that server's --data-dir");
+  console.error("usage: --recover starts, kills and restarts its own server on Windows: it needs --url (a free port), --cookie-file and the reused --data-dir");
   process.exit(2);
 }
 
@@ -200,7 +202,7 @@ async function startServer(previous?: Pick<Server, "url" | "dataDir" | "output">
     60_000,
     "the server's start line",
   );
-  ok(`server ${previous ? "restarted" : "started"} at ${server.url} with ${previous ? "the same" : "a disposable"} data folder`);
+  ok(`server started at ${server.url} with ${previous ? "the same" : "a disposable"} data folder`);
   return server;
 }
 
@@ -673,8 +675,8 @@ async function questionChecks(page: Page, url: string, dataDir: string | undefin
 }
 
 let server: Server | undefined;
-/** The reused server's replacement that --recover started; stopped at the end, its data folder kept. */
-let restarted: Server | undefined;
+/** The server --recover starts on the --url port with the reused data folder, kills and starts again; stopped at the end, its data folder kept. */
+let owned: Server | undefined;
 
 const RECOVER_PROMPT =
   "[device.ts --recover] Write the whole numbers from 1 to 500 in English words, one per line, with nothing else. Do not use any tools. " +
@@ -692,19 +694,16 @@ async function signedInEdge(url: string): Promise<Page> {
   return page;
 }
 
-const powershell = (command: string) =>
-  execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-
-/** Kills the reused server abruptly with its child processes: the process listening on the port, if it is `node … src/main.ts`. */
-async function killServer(url: string): Promise<void> {
-  const port = Number(new URL(url).port);
-  const pid = Number(powershell(`(Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort ${port} -State Listen | Select-Object -First 1).OwningProcess`));
-  if (!Number.isInteger(pid) || pid <= 0) throw new CheckFailed(`no process listens on port ${port}`);
-  const commandLine = powershell(`(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`);
-  if (!/node(\.exe)?"?\s.*src[\\/]main\.ts/i.test(commandLine)) throw new CheckFailed(`the process on port ${port} is not node src/main.ts; not killed`);
+/** Kills this script's own server abruptly with its child processes (taskkill /T /F of the PID it spawned); never another process. */
+async function killOwned(owner: Server): Promise<void> {
+  const pid = owner.child.pid;
+  if (pid === undefined || owner.child.exitCode !== null) throw new CheckFailed("the server this script started is not running");
+  const exited = new Promise((resolve) => owner.child.once("exit", resolve));
   execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore" });
-  await until(async () => ((await healthy(url)) || !(await portFree(port)) ? undefined : true), 30_000, "the killed server's port to close");
-  ok(`the server (pid ${pid}) was killed abruptly with its child processes (taskkill /T /F)`);
+  await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  const port = Number(new URL(owner.url).port);
+  await until(async () => ((await portFree(port)) ? true : undefined), 30_000, "the killed server's port to close");
+  ok(`the server this script started (pid ${pid}) was killed abruptly with its child processes (taskkill /T /F)`);
 }
 
 /**
@@ -739,8 +738,9 @@ async function recoverChecks(page: Page, url: string, dataDir: string, logFile: 
   );
   check(typeof before.sdkSessionId === "string", `the saved run is running at epoch ${before.epoch} with a ${before.partial.length}-character partial and its conversation ID`);
 
-  await killServer(url);
-  restarted = await startServer({ url, dataDir, output: [] }, logFile);
+  if (!owned) throw new CheckFailed("no server started by this script");
+  await killOwned(owned);
+  owned = await startServer({ url, dataDir, output: [] }, logFile);
   check(await healthy(url), "/healthz answers 200 after the restart");
   page = await signedInEdge(url);
   ok("a fresh Edge profile with the same cookie is still signed in");
@@ -790,7 +790,7 @@ async function recoverChecks(page: Page, url: string, dataDir: string, logFile: 
   check(resumed === (field(record, "sdkSessionId") === before.sdkSessionId), resumed ? "the same conversation ID is saved: the SDK resumed it" : "a new conversation ID is saved: Resume started afresh");
   const messages = field(record, "messages") as unknown[];
   check(messages.some((m) => field(m, "role") === "assistant" && String(field(m, "text")).startsWith(before.partial)), "the saved history keeps the partial reply");
-  const lines = restarted.output.filter((line) => / turn failed: | run blocked: | save failed| save fenced/.test(line));
+  const lines = owned.output.filter((line) => / turn failed: | run blocked: | save failed| save fenced/.test(line));
   check(lines.length === (resumed ? 0 : 1), `the restarted server logged ${lines.length === 0 ? "no failure" : lines.join(" | ")}`);
 }
 
@@ -799,6 +799,12 @@ let failed = false;
 try {
   const url = reuse ? (args.url ?? "").replace(/\/+$/, "") : (server = await startServer()).url;
   if (!/^https?:\/\/127\.0\.0\.1:\d+$/.test(url)) throw new CheckFailed("--url must be http(s)://127.0.0.1:<port>");
+  if (args.recover) {
+    const port = Number(new URL(url).port);
+    if (!url.startsWith("http:") || port < 4100 || port > 4199 || port === 4190) throw new CheckFailed("--recover needs --url http://127.0.0.1:<port> with a port in 4100-4199, not 4190");
+    if (!(await portFree(port))) throw new CheckFailed(`--recover starts its own server: port ${port} is in use, and this script stops no process it did not start`);
+    owned = await startServer({ url, dataDir: args["data-dir"] ?? "", output: [] }, args["server-log"]);
+  }
   check(await healthy(url), "/healthz answers 200");
   let page: Page;
   if (reuse) {
@@ -810,8 +816,8 @@ try {
     await assertSignedIn(page, url, edge, "new sign-in");
   }
   ok("headless Edge with a disposable profile");
-  await capacityCheck(page, url, server?.output);
-  scopesCheck(reuse ? (args["server-log"] === undefined ? undefined : serverLog(args["server-log"])) : server?.output);
+  await capacityCheck(page, url, server?.output ?? owned?.output);
+  scopesCheck(owned?.output ?? (reuse ? (args["server-log"] === undefined ? undefined : serverLog(args["server-log"])) : server?.output));
   if (args["signin-only"]) {
     console.log("skipped - Copilot checks (--signin-only)");
   } else if (args.queue) {
@@ -830,19 +836,19 @@ try {
 } catch (error) {
   failed = true;
   console.log(`FAIL - ${error instanceof CheckFailed ? error.message : error instanceof Error ? error.name + ": " + error.message.split("\n")[0] : "unexpected failure"}`);
-  for (const line of (server ?? restarted)?.output.slice(-20) ?? []) console.log(`server: ${line}`);
+  for (const line of (server ?? owned)?.output.slice(-20) ?? []) console.log(`server: ${line}`);
 } finally {
   await edge?.close().catch(() => {});
   if (server) await stopServer(server).catch(() => {});
-  if (restarted?.child.pid !== undefined && restarted.child.exitCode === null) {
+  if (owned?.child.pid !== undefined && owned.child.exitCode === null) {
     try {
-      execFileSync("taskkill", ["/T", "/F", "/PID", String(restarted.child.pid)], { stdio: "ignore" });
+      execFileSync("taskkill", ["/T", "/F", "/PID", String(owned.child.pid)], { stdio: "ignore" });
     } catch {
       // Already gone.
     }
   }
   if (server) console.log("cleaned up: Edge profile removed, server stopped, data folder deleted");
-  else if (restarted) console.log("cleaned up: Edge profile removed, the restarted server stopped, its data folder kept");
+  else if (owned) console.log("cleaned up: Edge profile removed, the server this script started stopped, the reused data folder kept");
   else console.log("cleaned up: Edge profile removed");
 }
 process.exit(failed ? 1 : 0);
