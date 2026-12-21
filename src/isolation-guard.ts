@@ -35,15 +35,74 @@ export interface IsolationGuard {
   readonly verifyStartupIsolation: (
     input: IsolationVerificationInput,
   ) => Promise<IsolationVerificationResult>;
+  readonly verifyRuntimeIsolation: () => Promise<IsolationVerificationResult>;
 }
 
 export function createIsolationGuard(options: { readonly redactor?: Redactor } = {}): IsolationGuard {
   const redactor = options.redactor ?? defaultRedactor;
   let suspendedReason: string | null = null;
+  let lastInput: IsolationVerificationInput | null = null;
 
   function suspend(reason: string): void {
     const safeReason = redactor.redactForLog(reason.trim() || "Unspecified isolation failure.");
     suspendedReason = safeReason;
+  }
+
+  async function verifyIsolationInternal(
+    input: IsolationVerificationInput,
+    options?: { readonly createDirs?: boolean },
+  ): Promise<IsolationVerificationResult> {
+    const checks: string[] = [];
+    const failures: string[] = [];
+
+    if (input.requireDockerRunner !== false && input.devContainerRunnerKind !== "docker") {
+      failures.push(
+        `Expected Docker dev container runner in production, got "${input.devContainerRunnerKind}".`,
+      );
+    } else {
+      checks.push(`dev_container_runner=${input.devContainerRunnerKind}`);
+    }
+
+    const resolvedHomes = path.resolve(input.copilotHomesDir);
+    const resolvedWorktrees = path.resolve(input.worktreesDir);
+    try {
+      if (options?.createDirs !== false) {
+        await fs.promises.mkdir(resolvedHomes, { recursive: true, mode: 0o700 });
+        await fs.promises.mkdir(resolvedWorktrees, { recursive: true, mode: 0o755 });
+      }
+      const homesStat = await fs.promises.lstat(resolvedHomes);
+      const worktreesStat = await fs.promises.lstat(resolvedWorktrees);
+      if (homesStat.isSymbolicLink() || !homesStat.isDirectory()) {
+        failures.push("copilotHomesDir must be a real non-symlink directory.");
+      } else {
+        checks.push(`copilot_homes_dir=${resolvedHomes}`);
+      }
+      if (worktreesStat.isSymbolicLink() || !worktreesStat.isDirectory()) {
+        failures.push("worktreesDir must be a real non-symlink directory.");
+      } else {
+        checks.push(`worktrees_dir=${resolvedWorktrees}`);
+      }
+    } catch (err) {
+      failures.push(
+        `Failed to verify isolation directories: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+
+    if (resolvedHomes === resolvedWorktrees) {
+      failures.push("copilotHomesDir must not equal worktreesDir.");
+    } else {
+      checks.push("copilot_homes_separate_from_worktree_mounts=ok");
+    }
+
+    if (failures.length > 0) {
+      suspend(failures.join("; "));
+    }
+
+    return {
+      ok: failures.length === 0,
+      checks,
+      failures,
+    };
   }
 
   return {
@@ -72,55 +131,18 @@ export function createIsolationGuard(options: { readonly redactor?: Redactor } =
     async verifyStartupIsolation(
       input: IsolationVerificationInput,
     ): Promise<IsolationVerificationResult> {
-      const checks: string[] = [];
-      const failures: string[] = [];
+      lastInput = input;
+      return verifyIsolationInternal(input, { createDirs: true });
+    },
 
-      if (input.requireDockerRunner !== false && input.devContainerRunnerKind !== "docker") {
-        failures.push(
-          `Expected Docker dev container runner in production, got "${input.devContainerRunnerKind}".`,
-        );
-      } else {
-        checks.push(`dev_container_runner=${input.devContainerRunnerKind}`);
+    async verifyRuntimeIsolation(): Promise<IsolationVerificationResult> {
+      if (suspendedReason !== null) {
+        return { ok: false, checks: [], failures: [suspendedReason] };
       }
-
-      const resolvedHomes = path.resolve(input.copilotHomesDir);
-      const resolvedWorktrees = path.resolve(input.worktreesDir);
-      try {
-        await fs.promises.mkdir(resolvedHomes, { recursive: true, mode: 0o700 });
-        await fs.promises.mkdir(resolvedWorktrees, { recursive: true, mode: 0o755 });
-        const homesStat = await fs.promises.lstat(resolvedHomes);
-        const worktreesStat = await fs.promises.lstat(resolvedWorktrees);
-        if (homesStat.isSymbolicLink() || !homesStat.isDirectory()) {
-          failures.push("copilotHomesDir must be a real non-symlink directory.");
-        } else {
-          checks.push(`copilot_homes_dir=${resolvedHomes}`);
-        }
-        if (worktreesStat.isSymbolicLink() || !worktreesStat.isDirectory()) {
-          failures.push("worktreesDir must be a real non-symlink directory.");
-        } else {
-          checks.push(`worktrees_dir=${resolvedWorktrees}`);
-        }
-      } catch (err) {
-        failures.push(
-          `Failed to verify isolation directories: ${err instanceof Error ? err.message : String(err)}`,
-        );
+      if (lastInput === null) {
+        return { ok: true, checks: [], failures: [] };
       }
-
-      if (resolvedHomes === resolvedWorktrees) {
-        failures.push("copilotHomesDir must not equal worktreesDir.");
-      } else {
-        checks.push("copilot_homes_separate_from_worktree_mounts=ok");
-      }
-
-      if (failures.length > 0) {
-        suspend(failures.join("; "));
-      }
-
-      return {
-        ok: failures.length === 0,
-        checks,
-        failures,
-      };
+      return verifyIsolationInternal(lastInput, { createDirs: false });
     },
   };
 }

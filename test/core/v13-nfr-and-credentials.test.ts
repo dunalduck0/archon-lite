@@ -105,6 +105,14 @@ test("v1.3 isolation guard: suspends admissions and writes on failure and verifi
     assert.match(failGuard.suspensionReason() ?? "", /Docker dev container runner/);
     assert.throws(() => failGuard.assertWritable(), IsolationSuspendedError);
     assert.throws(() => failGuard.assertAdmissionsAllowed(), IsolationSuspendedError);
+
+    // Runtime isolation check: removing worktreesDir at runtime trips fail-closed suspension
+    rmSync(path.join(tmpDir, "worktrees"), { recursive: true, force: true });
+    const runtimeFail = await guard.verifyRuntimeIsolation();
+    assert.equal(runtimeFail.ok, false);
+    assert.equal(guard.isSuspended(), true);
+    assert.throws(() => guard.assertWritable(), IsolationSuspendedError);
+    assert.throws(() => guard.assertAdmissionsAllowed(), IsolationSuspendedError);
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }

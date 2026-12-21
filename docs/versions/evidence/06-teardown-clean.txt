@@ -1,6 +1,5 @@
-=== 06 TEARDOWN CLEAN (PRODUCER: test/e2e/live-v15-teardown.ts) ===
-Mon Dec 21 09:55:15 AM UTC 2026
-=== RUNNING c3-* CONTAINERS ===
-(none)
-=== LISTENING SOCKETS (4300-4399) ===
-(none)
+c3-postgres
+=== c3 containers ===
+CONTAINER ID   IMAGE     COMMAND   CREATED   STATUS    PORTS     NAMES
+=== c3 ports 4300-4399 ===
+NONE

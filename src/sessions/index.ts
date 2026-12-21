@@ -1326,13 +1326,17 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     }
   }
 
+  function isTerminalPrStatus(status: PullRequestRecord["status"]): boolean {
+    return status === "merged" || status === "closed";
+  }
+
   function stopAllPrPollersForRun(sessionId: string, runId: string): void {
     const session = sessions.get(sessionId);
     if (session === undefined) {
       return;
     }
     for (const pr of session.pullRequests) {
-      if (pr.runId === runId) {
+      if (pr.runId === runId && (pr.prNumber === null || isTerminalPrStatus(pr.status))) {
         stopPrPoller(sessionId, pr.intentId);
       }
     }
@@ -1345,20 +1349,22 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
     prPollers.clear();
   }
 
-  function startPrPoller(session: InternalSession, run: InternalRun, intentId: string): void {
+  function startPrPoller(
+    session: InternalSession,
+    _run: InternalRun | undefined,
+    intentId: string,
+    options?: { readonly pollImmediately?: boolean },
+  ): void {
     if (disposed || github === undefined) {
       return;
     }
-    if (
-      run.status !== "waiting" ||
-      run.waitingReason !== "pr" ||
-      run.waitingPrIntentId !== intentId
-    ) {
+    const pr = session.pullRequests.find((p) => p.intentId === intentId);
+    if (pr === undefined || pr.prNumber === null || isTerminalPrStatus(pr.status)) {
       return;
     }
     const key = prPollerKey(session.id, intentId);
     stopPrPoller(session.id, intentId);
-    const timer = setInterval(() => {
+    const triggerPoll = (): void => {
       if (disposed) {
         stopPrPoller(session.id, intentId);
         return;
@@ -1368,9 +1374,13 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       void pollPromise.finally(() => {
         inFlightRuns.delete(pollPromise as Promise<unknown> as Promise<void>);
       });
-    }, prPollIntervalMs);
+    };
+    const timer = setInterval(triggerPoll, prPollIntervalMs);
     timer.unref?.();
     prPollers.set(key, timer);
+    if (options?.pollImmediately === true) {
+      triggerPoll();
+    }
   }
 
   async function pollPullRequestOnceInternal(
@@ -1391,26 +1401,26 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       return null;
     }
     const initialPr = session.pullRequests.find((p) => p.intentId === intentId);
-    if (initialPr === undefined || initialPr.prNumber === null) {
-      stopPrPoller(sessionId, intentId);
-      return null;
-    }
-    const initialRun = session.runs.find((r) => r.id === initialPr.runId);
     if (
-      initialRun === undefined ||
-      initialRun.status !== "waiting" ||
-      initialRun.waitingReason !== "pr" ||
-      initialRun.waitingPrIntentId !== intentId
+      initialPr === undefined ||
+      initialPr.prNumber === null ||
+      isTerminalPrStatus(initialPr.status)
     ) {
       stopPrPoller(sessionId, intentId);
       return null;
     }
+    const initialRun = session.runs.find((r) => r.id === initialPr.runId);
+    const isWaitingPrRun =
+      initialRun !== undefined &&
+      initialRun.status === "waiting" &&
+      initialRun.waitingReason === "pr" &&
+      initialRun.waitingPrIntentId === intentId;
 
-    const expectedAttemptId = initialRun.attemptId;
+    const expectedAttemptId = initialRun?.attemptId ?? 0;
     const repo = initialPr.repo;
     const prNumber = initialPr.prNumber;
-    const authorId = initialRun.authorId;
-    const authorLogin = initialRun.authorLogin;
+    const authorId = initialRun?.authorId ?? session.creatorId;
+    const authorLogin = initialRun?.authorLogin ?? session.creatorLogin;
     inFlightPrPolls.add(key);
 
     try {
@@ -1432,6 +1442,9 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
           ...(pollGithubToken !== undefined ? { githubToken: pollGithubToken } : {}),
         });
       } catch (error) {
+        if (!isWaitingPrRun) {
+          return null;
+        }
         if (error instanceof GitHubAuthError) {
           stopPrPoller(sessionId, intentId);
           const safeAuthMsg = toSafeErrorMessage(error, redactor);
@@ -1484,16 +1497,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       return await withSessionLock(session, async () => {
         const pr = session.pullRequests.find((p) => p.intentId === intentId);
         const run = pr !== undefined ? session.runs.find((r) => r.id === pr.runId) : undefined;
-        if (
-          disposed ||
-          pr === undefined ||
-          pr.prNumber === null ||
-          run === undefined ||
-          run.status !== "waiting" ||
-          run.waitingReason !== "pr" ||
-          run.waitingPrIntentId !== intentId ||
-          run.attemptId !== expectedAttemptId
-        ) {
+        if (disposed || pr === undefined || pr.prNumber === null || isTerminalPrStatus(pr.status)) {
           stopPrPoller(sessionId, intentId);
           return null;
         }
@@ -1506,6 +1510,51 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
             pr.createdByLogin = obs.createdByLogin;
           }
         };
+
+        const stillWaitingPrRun =
+          isWaitingPrRun &&
+          run !== undefined &&
+          run.status === "waiting" &&
+          run.waitingReason === "pr" &&
+          run.waitingPrIntentId === intentId &&
+          run.attemptId === expectedAttemptId;
+
+        if (!stillWaitingPrRun) {
+          // Display-only refresh for PRs whose run is stopped, blocked, failed, finished, or active:
+          // update PR status/CI/state and emit pr.updated without mutating the run lifecycle.
+          const nextPrState = derivePrState(obs.status, obs.prState);
+          const nextCiStatus = derivePrCiStatus(obs.status, obs.ciStatus);
+          if (isTerminalPrStatus(obs.status)) {
+            stopPrPoller(sessionId, intentId);
+          }
+          if (
+            pr.status !== obs.status ||
+            pr.headSha !== obs.headSha ||
+            pr.prState !== nextPrState ||
+            pr.ciStatus !== nextCiStatus
+          ) {
+            await commitMutation(session, () => {
+              pr.status = obs.status;
+              pr.headSha = obs.headSha;
+              applyObsDisplay();
+              pr.updatedAt = now;
+              session.updatedAt = now;
+              const seq = (session.lastEventSeq += 1);
+              return {
+                changedPullRequests: [pr],
+                event: {
+                  seq,
+                  type: "pr.updated",
+                  sessionId: session.id,
+                  runId: pr.runId,
+                  pullRequest: clonePullRequest(pr),
+                },
+                result: undefined,
+              };
+            });
+          }
+          return clonePullRequest(pr);
+        }
 
         if (obs.status === "open") {
           const nextPrState = derivePrState(obs.status, obs.prState);
@@ -1799,7 +1848,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         }
 
         // 4th failure (repairAttempts >= 3): transition to blocked without a 4th repair.
-        stopPrPoller(sessionId, intentId);
+        // Keep the PR poller running in display-only mode so subsequent external closes/merges stay live.
         const reasonLabel =
           obs.status === "ci_failed" ? "CI checks failed" : "review changes were requested";
         const detail = safeFeedback !== undefined ? ` (${safeFeedback})` : "";
@@ -3042,7 +3091,11 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
       sequence = loaded.nextOrder;
 
       const sessionsToDispatch: InternalSession[] = [];
-      const pollersToStart: Array<{ session: InternalSession; run: InternalRun; intentId: string }> = [];
+      const pollersToStart: Array<{
+        session: InternalSession;
+        run: InternalRun | undefined;
+        intentId: string;
+      }> = [];
 
       for (const record of loaded.sessions) {
         const runs: InternalRun[] = record.runs.map((r) => ({
@@ -3248,13 +3301,26 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         if (session.queue.length > 0) {
           sessionsToDispatch.push(session);
         }
+        const seenIntents = new Set<string>();
         for (const run of session.runs) {
           if (
             run.status === "waiting" &&
             run.waitingReason === "pr" &&
             run.waitingPrIntentId !== undefined
           ) {
+            seenIntents.add(run.waitingPrIntentId);
             pollersToStart.push({ session, run, intentId: run.waitingPrIntentId });
+          }
+        }
+        for (const pr of session.pullRequests) {
+          if (
+            pr.prNumber !== null &&
+            !isTerminalPrStatus(pr.status) &&
+            !seenIntents.has(pr.intentId)
+          ) {
+            seenIntents.add(pr.intentId);
+            const prRun = session.runs.find((r) => r.id === pr.runId);
+            pollersToStart.push({ session, run: prRun, intentId: pr.intentId });
           }
         }
       }
@@ -3263,7 +3329,7 @@ export function createSessionStore(options: SessionStoreOptions): DurableSession
         scheduleDispatch(session);
       }
       for (const entry of pollersToStart) {
-        startPrPoller(entry.session, entry.run, entry.intentId);
+        startPrPoller(entry.session, entry.run, entry.intentId, { pollImmediately: true });
       }
     },
 

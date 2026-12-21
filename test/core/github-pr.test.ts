@@ -769,8 +769,21 @@ test("createApp end-to-end: [fixture:pr-workflow] emits live pr.updated SSE even
     assert.ok(sseBuffer.includes('"prNumber":1'));
     assert.ok(sseBuffer.includes('"createdByGithubId":"1001"'));
 
-    // Stop run cleanly so no background poller remains
+    // Stop run cleanly; non-terminal PR #1 must KEEP refreshing live to closed when closed on GitHub
     await app.sessions.stopRun(created.id, run.run.id, sseAlice);
+
+    // Close PR #1 on GitHub while run is stopped
+    await app.github.setPullRequestState({
+      repo: "acme/sse-pr",
+      prNumber: 1,
+      status: "closed",
+    });
+
+    await waitFor(async () => {
+      const prs = await app.sessions.listSessionPullRequests(created.id);
+      return prs[0]?.status === "closed" ? prs[0] : undefined;
+    });
+    await waitFor(() => (sseBuffer.includes('"status":"closed"') ? true : undefined));
 
     sseController.abort();
     await readLoop;

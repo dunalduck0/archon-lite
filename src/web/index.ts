@@ -118,6 +118,7 @@ export interface WebServerOptions {
   readonly tls?: WebServerTlsConfig;
   readonly sseAuthCheckIntervalMs?: number;
   readonly redactor?: Redactor;
+  readonly verifyIsolation?: () => Promise<void>;
 }
 
 export interface WebServerAddress {
@@ -853,6 +854,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
     // POST /api/admin/members — Owner-only CSRF-protected admission & cap management
     if (method === "POST" && pathname === "/api/admin/members") {
+      await options.verifyIsolation?.();
       const rawBody = await readBody(req);
       let parsed: Record<string, unknown>;
       const contentType =
@@ -965,6 +967,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
     // POST /sessions — Create session with authenticated creator as initial turn holder (303)
     if (method === "POST" && pathname === "/sessions") {
+      await options.verifyIsolation?.();
       const body = await parseFormOrJson(req);
       const createInput: { title?: string; repository?: string } = {};
       if (body.title !== undefined) {
@@ -1270,6 +1273,7 @@ export function createWebServer(options: WebServerOptions): WebServer {
 
       // POST /sessions/:id/prompts — Submit prompt (turn holder only, authenticated actor)
       if (method === "POST" && subRoute === "/prompts") {
+        await options.verifyIsolation?.();
         const body = await parseFormOrJson(req);
         const prompt = body.prompt ?? "";
         const requestId = body.requestId;
@@ -1541,6 +1545,30 @@ export function createWebServer(options: WebServerOptions): WebServer {
               renderErrorPage({
                 status: 403,
                 title: "Forbidden",
+                message: error.message,
+                nonce,
+              }),
+              nonce,
+            );
+            return;
+          }
+
+          if (
+            error instanceof Error &&
+            "statusCode" in error &&
+            (error as { statusCode?: unknown }).statusCode === 503
+          ) {
+            if (acceptsJson(req)) {
+              sendJson(res, 503, { error: error.message });
+              return;
+            }
+            const nonce = createNonce();
+            sendHtml(
+              res,
+              503,
+              renderErrorPage({
+                status: 503,
+                title: "Service Unavailable",
                 message: error.message,
                 nonce,
               }),

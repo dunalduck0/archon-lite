@@ -1,0 +1,138 @@
+(node:2387885) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[server stdout] Archon-Lite listening on https://192.168.1.55:4343 (adapter: live, maxConcurrentRuns: 7, cpus: 8, ramMiB: 15222)
+[server stderr] (node:2387980) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+[server stdout] Received SIGTERM, shutting down Archon-Lite...
+[server stdout] Archon-Lite listening on https://192.168.1.55:4343 (adapter: live, maxConcurrentRuns: 7, cpus: 8, ramMiB: 15222)
+[server stderr] (node:2388129) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+c3-postgres
+psql: error: connection to server on socket "/run/postgresql/.s.PGSQL.5432" failed: FATAL:  the database system is starting up
+[server stdout] Archon-Lite listening on https://192.168.1.55:4343 (adapter: live, maxConcurrentRuns: 7, cpus: 8, ramMiB: 15222)
+[server stdout] Received SIGTERM, shutting down Archon-Lite...
+[server stdout] Archon-Lite listening on https://192.168.1.55:4343 (adapter: live, maxConcurrentRuns: 7, cpus: 8, ramMiB: 15222)
+[server stderr] (node:2389569) Warning: Setting the NODE_TLS_REJECT_UNAUTHORIZED environment variable to '0' makes TLS connections and HTTPS requests insecure by disabling certificate verification.
+(Use `node --trace-warnings ...` to show where the warning was created)
+=== V1.6 LIVE GAP-CLOSURE EVIDENCE ===
+{
+  "executedAt": "2026-12-21T10:28:03.000Z",
+  "serverUrl": "https://192.168.1.55:4343",
+  "sessionAcquisition": "IdentityStore.createBrowserSession (reusing live device-flow grants without issuing new GitHub tokens)",
+  "row61LivePrRefresh": {
+    "sessionId": "ecf1fc0f-f630-426b-bd6d-60c051e40777",
+    "beforeServerRestart": [
+      {
+        "prNumber": 16,
+        "status": "merged",
+        "updatedAt": "2026-12-21T09:51:17.447+00:00"
+      },
+      {
+        "prNumber": 17,
+        "status": "closed",
+        "updatedAt": "2026-12-21T10:19:27.107+00:00"
+      },
+      {
+        "prNumber": 18,
+        "status": "closed",
+        "updatedAt": "2026-12-21T10:19:27.231+00:00"
+      }
+    ],
+    "afterServerRestart": [
+      {
+        "prNumber": 16,
+        "status": "merged",
+        "updatedAt": "2026-12-21T09:51:17.447+00:00"
+      },
+      {
+        "prNumber": 17,
+        "status": "closed",
+        "updatedAt": "2026-12-21T10:19:27.107+00:00"
+      },
+      {
+        "prNumber": 18,
+        "status": "closed",
+        "updatedAt": "2026-12-21T10:19:27.231+00:00"
+      }
+    ],
+    "httpStatus": 200,
+    "htmlContainsClosedBadge": true,
+    "htmlContainsStaleOpenFor17Or18": false
+  },
+  "row44IsolationHttp503": {
+    "postAdminMembers": {
+      "status": 503,
+      "error": "Operations suspended due to isolation/attribution failure: Failed to verify isolation directories: ENOENT: no such file or directory, lstat '/home/copilot-dev/arena/c3/live/worktrees'"
+    },
+    "postSessions": {
+      "status": 503,
+      "error": "Operations suspended due to isolation/attribution failure: Failed to verify isolation directories: ENOENT: no such file or directory, lstat '/home/copilot-dev/arena/c3/live/worktrees'"
+    },
+    "postPrompts": {
+      "status": 503,
+      "error": "Operations suspended due to isolation/attribution failure: Failed to verify isolation directories: ENOENT: no such file or directory, lstat '/home/copilot-dev/arena/c3/live/worktrees'"
+    }
+  },
+  "row48S4ProductRevoke": {
+    "revokeEndpoint": "POST /api/credentials/revoke",
+    "revokeHttpStatus": 200,
+    "credentialsAfterRevoke": {
+      "hasGithubToken": true,
+      "hasCopilotToken": false
+    },
+    "aliceRunId": "fca38dfb-af83-4661-bf1a-83ac9b486d37",
+    "aliceStatus": "failed",
+    "aliceError": "Copilot authorization failed",
+    "bobSessionId": "7ffbecec-7b0a-48c0-8302-ef711114d69a",
+    "bobRunId": "6cc26bb0-2f78-4620-8c55-be02a2ba0fe9",
+    "bobStatus": "finished"
+  },
+  "row50S6RealRestartAndStaleFence": {
+    "sessionId": "e59c6625-2009-4e67-8a56-6e9967a187f9",
+    "aliceRunId": "3942cbbd-fec0-4cb7-b181-ffd2da4efa0a",
+    "bobRunId": "3fe9ebdd-0779-442b-b60f-abe5fb9d38d8",
+    "attemptBeforeCrash": 1,
+    "attemptAfterRestart": 3,
+    "aliceFinalStatus": "finished",
+    "bobFinalStatus": "finished",
+    "aliceAssistantTurnCount": 1,
+    "realServerLateStopHttpStatus": 409,
+    "realServerLateStopError": "Cannot stop run \"3942cbbd-fec0-4cb7-b181-ffd2da4efa0a\" in session \"e59c6625-2009-4e67-8a56-6e9967a187f9\" while status is \"finished\".",
+    "realServerLateAnswerHttpStatus": 409,
+    "realServerLateAnswerError": "Cannot answer run \"3942cbbd-fec0-4cb7-b181-ffd2da4efa0a\" in session \"e59c6625-2009-4e67-8a56-6e9967a187f9\" while status is \"finished\"."
+  },
+  "row28S9RealAgentLostMergeResponse": {
+    "sessionId": "07c7c347-f55b-43b8-b312-987669a48b90",
+    "runId": "91baf2c5-a810-49ea-94fd-c55916e01e10",
+    "prNumber": 21,
+    "branch": "c3/v16-s9-1797848912007",
+    "runFinalStatus": "finished",
+    "dbPrRecord": {
+      "prNumber": 21,
+      "status": "merged",
+      "headSha": "219c3c41b94727e853fc8f768bfd8d463545c771",
+      "url": "https://github.com/dunalduck0/archon-lite-arena/pull/21"
+    },
+    "githubPrState": {
+      "mergeCommit": {
+        "oid": "95c1b492b4fe038317ae32aaa50712eefe0011e2"
+      },
+      "mergedAt": "2026-12-21T10:30:11Z",
+      "number": 21,
+      "state": "MERGED",
+      "url": "https://github.com/dunalduck0/archon-lite-arena/pull/21"
+    },
+    "preloadDropHookEvents": [
+      {
+        "timestamp": "2026-12-21T10:30:11.991Z",
+        "mergePutCount": 1,
+        "prNumber": 21,
+        "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena/pulls/21/merge",
+        "upstreamStatus": 200,
+        "droppedAfterSuccess": true,
+        "upstreamBodySnippet": "{\"sha\":\"95c1b492b4fe038317ae32aaa50712eefe0011e2\",\"merged\":true,\"message\":\"Pull Request successfully merged\"}"
+      }
+    ]
+  }
+}
+[server stdout] Received SIGTERM, shutting down Archon-Lite...

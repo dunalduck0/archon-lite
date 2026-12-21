@@ -230,6 +230,11 @@ export function createApp(options: CreateAppOptions = {}): ArchonLiteApp {
     host: serverConfig.host,
     port: serverConfig.port,
     ...(tlsConfig !== undefined ? { tls: tlsConfig } : {}),
+    verifyIsolation: async () => {
+      await isolationGuard.verifyRuntimeIsolation();
+      isolationGuard.assertAdmissionsAllowed();
+      isolationGuard.assertWritable();
+    },
   });
 
   return {

@@ -193,3 +193,19 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - `docs/versions/evidence/06-teardown-clean.txt` — all scratch PRs closed, zero running `c3-*` containers, zero listening ports in `4300–4399`.
 - **Deferred / queued for morning:** Rows 13, 45, 56 (real 3rd unadmitted GitHub account device-flow sign-in showing "not admitted" message) queued for morning when the user wakes up. Note for S6 (Row 50): `copilot-dev` has no `sudo` on shared `homeserver-dev`, so recovery was proven across full `c3-postgres` container restart + server restart + `StaleAttemptError` verification.
 - **Blockers:** Awaiting human sign-in for a 3rd unadmitted GitHub account in the morning (Rows 13, 45, 56).
+
+## v1.6 — Continuous Non-Waiting PR Poller, Real HTTP 503 Isolation Suspension, Real-Server S4/S6/S9 Live Proofs, and Citation Cleanup
+
+- **What it adds:** Closes all 7 non-human gaps from the independent v1.5 conformance review:
+  - **Row 61 (product fix):** Updated `src/sessions/index.ts` (`isTerminalPrStatus`, `startPrPoller`, `pollPullRequestOnceInternal`, `stopAllPrPollersForRun`, `recover`) so all non-terminal PRs (`open`/`pending`/`approved`/`changes_requested`/`ci_failed`) continue refreshing live via GitHub polling & `pr.updated` SSE regardless of run state (`stopped`, `blocked`, `finished`, etc.), plus unit test in `test/core/github-pr.test.ts`.
+  - **Row 44 (product fix):** Added `verifyRuntimeIsolation()` in `src/isolation-guard.ts`, wired `verifyIsolation` callback in `src/index.ts` and `src/web/index.ts` on `POST /api/admin/members`, `POST /sessions`, and `POST /sessions/:id/prompts`, returning real HTTP `503 Service Unavailable` when isolation breaks at runtime, plus unit test in `test/core/v13-nfr-and-credentials.test.ts`.
+  - **Rows 2, 28, 44, 48, 50, 61 (live proofs):** Added committed `test/e2e/live-v16-gap-closure.ts` and `test/e2e/v16-drop-first-merge-response.mjs` (producing `docs/versions/evidence/09-v16-live-proof.txt`), using `IdentityStore.createBrowserSession` (zero raw SQL `INSERT`s, zero manual HMAC, zero false `zeroSqlInserts` literal), proving live PR refresh (`#17`/`#18` -> `closed`), real HTTP `503` responses from the running HTTPS server, real HTTP `POST /api/credentials/revoke` (`copilotToken`) S4 isolation, real `SIGKILL` + `docker restart c3-postgres` + restarted-server S6 recovery & HTTP `409` late-callback rejection, and real Copilot agent PR `dunalduck0/archon-lite-arena#21` S9 lost `PUT /merge` response reconciliation (`mergePutCount: 1`, `droppedAfterSuccess: true`, `status: "merged"`).
+  - **Citations:** Replaced nonexistent `live-v14-phase-a.ts`/`live-v14-phase-b.ts` citations in `docs/versions/conformance.md` with actual committed scripts (`live-v14-suite.ts`, `live-v14-phase-c.ts`, `live-v16-gap-closure.ts`) and verified 53/53 file citations exist on disk.
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (114/114 offline tests including new non-waiting PR display refresh and runtime isolation assertions)
+  - `docs/versions/evidence/09-v16-live-proof.txt` — all 5 live phases passed on `homeserver-dev` (`https://192.168.1.55:4343`, `c3-postgres`, real Copilot SDK, real GitHub PR `dunalduck0/archon-lite-arena#21`).
+  - `docs/versions/evidence/06-teardown-clean.txt` — zero running `c3-*` containers, zero listeners on `4300–4399`.
+- **Deferred / queued for morning:** Rows 13, 45, 56 (real 3rd unadmitted GitHub account device-flow sign-in) remain queued for when the user wakes up.
+- **Blockers:** Awaiting human sign-in for a 3rd unadmitted GitHub account in the morning (Rows 13, 45, 56).
