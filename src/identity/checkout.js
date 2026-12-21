@@ -1,9 +1,7 @@
 import { spawn as nodeSpawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
-import net from 'node:net';
+import { lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, dirname, relative, resolve } from 'node:path';
+import { bindAskpass, gitEnv, runGit } from './askpass.js';
 import { grantFailure, scratchAuthors, scratchRepositories } from './index.js';
 
 function outcome(fields) {
@@ -37,52 +35,6 @@ function confined(destination) {
   return real;
 }
 
-function gitEnv(extra) {
-  const env = {};
-  for (const key of ['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'LANG', 'LC_ALL', 'LC_CTYPE']) {
-    if (process.env[key]) env[key] = process.env[key];
-  }
-  env.GIT_TERMINAL_PROMPT = '0';
-  env.GIT_CONFIG_NOSYSTEM = '1';
-  env.GIT_CONFIG_COUNT = '0';
-  return { ...env, ...extra };
-}
-
-function runGit(spawnImpl, args, env, capture) {
-  return new Promise(resolveRun => {
-    let child;
-    let settled = false;
-    const finish = result => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolveRun(result);
-    };
-    try {
-      child = spawnImpl('git', args, { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    } catch {
-      finish({ error: 'spawn' });
-      return;
-    }
-    if (!child || typeof child.on !== 'function') {
-      finish({ error: 'spawn' });
-      return;
-    }
-    const out = [];
-    const timer = setTimeout(() => {
-      try { child.kill(); } catch { /* process already gone */ }
-      finish({ error: 'timeout' });
-    }, 180000);
-    child.stdout?.on?.('data', chunk => { if (capture) out.push(Buffer.from(chunk)); });
-    if (!capture) child.stdout?.resume?.();
-    child.stderr?.resume?.();
-    child.on('error', () => finish({ error: 'spawn' }));
-    child.on('exit', code => finish({
-      code: Number.isInteger(code) ? code : 1,
-      stdout: capture ? Buffer.concat(out).toString('utf8') : ''
-    }));
-  });
-}
 
 function safeBranch(value, token) {
   const branch = String(value ?? '').replace(/\r/g, '').trim();
@@ -127,36 +79,6 @@ async function readTip(fetchImpl, api, repository, branch, token) {
   }
 }
 
-function writeHelper(dir, socketPath) {
-  const scriptPath = join(dir, 'askpass.mjs');
-  const launcherPath = join(dir, process.platform === 'win32' ? 'askpass.cmd' : 'askpass');
-  const script = [
-    "import net from 'node:net';",
-    'const prompt = process.argv[2] ?? "";',
-    'const kind = /^username\\b/i.test(prompt) ? "U" : /^password\\b/i.test(prompt) ? "P" : "";',
-    'if (!kind) process.exit(1);',
-    'const socket = net.connect(process.env.C2_ASKPASS_SOCK);',
-    "socket.setEncoding('utf8');",
-    "let data = '';",
-    "socket.on('connect', () => socket.write(kind));",
-    "socket.on('data', chunk => { data += chunk; socket.end(); });",
-    "socket.on('error', () => process.exit(1));",
-    "socket.on('end', () => {",
-    '  if (!data) process.exit(1);',
-    "  process.stdout.write(data.endsWith('\\n') ? data : data + '\\n');",
-    '});',
-    ''
-  ].join('\n');
-  writeFileSync(scriptPath, script, { mode: 0o700 });
-  if (process.platform === 'win32') {
-    writeFileSync(launcherPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, { mode: 0o700 });
-  } else {
-    writeFileSync(launcherPath, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(scriptPath)} "$1"\n`, { mode: 0o700 });
-    chmodSync(launcherPath, 0o700);
-  }
-  return { scriptPath, launcherPath, socketPath };
-}
-
 export async function authorCheckout(row, repository, options = {}) {
   if (grantDenied(row, repository)) return outcome({ denial: 'Repository denied' });
   const destination = confined(options.destination);
@@ -164,71 +86,23 @@ export async function authorCheckout(row, repository, options = {}) {
   const parts = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repository);
   if (!parts) return outcome({ denial: 'Repository denied' });
   const token = row.token;
-  const helperDir = mkdtempSync(join(tmpdir(), 'c2-askpass-'));
-  const socketPath = process.platform === 'win32'
-    ? `\\\\.\\pipe\\c2-askpass-${randomUUID()}`
-    : join(helperDir, 'sock');
-  const used = { username: 0, password: 0, extra: false };
-  const server = net.createServer(socket => {
-    let buf = '';
-    socket.setEncoding('utf8');
-    socket.on('data', chunk => {
-      buf += chunk;
-      if (buf === 'U') {
-        used.username += 1;
-        socket.end('x-access-token\n');
-      } else if (buf === 'P' && used.password === 0) {
-        used.password = 1;
-        socket.end(`${token}\n`);
-      } else if (buf === 'P') {
-        used.extra = true;
-        socket.destroy();
-      } else if (buf.length > 1) socket.destroy();
-    });
-    socket.on('error', () => socket.destroy());
-  });
   let git = 0;
-  let channelClosed = false;
-  let helperRemoved = false;
-  const closeChannel = async () => {
-    if (channelClosed) return;
-    channelClosed = true;
-    await new Promise(resolveClose => {
-      try { server.close(() => resolveClose()); }
-      catch { resolveClose(); }
-    });
-  };
-  const removeHelper = () => {
-    if (helperRemoved) return;
-    helperRemoved = true;
-    rmSync(helperDir, { recursive: true, force: true });
-  };
+  let channel;
   try {
-    await new Promise((resolveListen, rejectListen) => {
-      server.once('error', rejectListen);
-      server.listen(socketPath, () => resolveListen());
-    });
-    if (process.platform !== 'win32') chmodSync(socketPath, 0o600);
-    const helper = writeHelper(helperDir, socketPath);
-    writeFileSync(join(helperDir, 'gitconfig'), '', { mode: 0o600 });
+    channel = await bindAskpass(token);
+    const { used } = channel;
     const spawnImpl = typeof options.spawn === 'function' ? options.spawn : nodeSpawn;
-    const cloneEnv = gitEnv({
-      GIT_ASKPASS: helper.launcherPath,
-      GIT_CONFIG_GLOBAL: join(helperDir, 'gitconfig'),
-      C2_ASKPASS_SOCK: socketPath,
-      C2_ASKPASS_SCRIPT: helper.scriptPath,
-      C2_ASKPASS_DIR: helperDir
-    });
+    const cloneEnv = gitEnv(channel.env);
     git += 1;
     const cloned = await runGit(spawnImpl, [
-      '-c', 'credential.helper=', '-c', `core.askPass=${helper.launcherPath}`,
+      '-c', 'credential.helper=', '-c', `core.askPass=${channel.launcherPath}`,
       'clone', '--depth', '1', `https://x-access-token@github.com/${parts[1]}/${parts[2]}.git`, destination
     ], cloneEnv, false);
-    await closeChannel();
+    await channel.close();
     if (cloned.error === 'spawn') return outcome({ stopped: 'spawn', git });
     if (used.extra || (cloned.code === 0 && used.password !== 1)) return outcome({ stopped: 'askpass', git });
     if (cloned.error || cloned.code !== 0) return outcome({ stopped: 'auth', git });
-    const localEnv = gitEnv({ GIT_CONFIG_GLOBAL: join(helperDir, 'gitconfig') });
+    const localEnv = gitEnv({ GIT_CONFIG_GLOBAL: channel.gitconfig });
     git += 1;
     const branchRun = await runGit(spawnImpl, ['-C', destination, 'rev-parse', '--abbrev-ref', 'HEAD'], localEnv, true);
     git += 1;
@@ -247,8 +121,8 @@ export async function authorCheckout(row, repository, options = {}) {
   } catch {
     return outcome({ stopped: 'spawn', git });
   } finally {
-    await closeChannel();
-    removeHelper();
+    await channel?.close();
+    channel?.remove();
   }
 }
 

@@ -149,3 +149,11 @@ Continued from v1.11 at `d13c02c`. Identity wrote the recorded v1.11 result once
 Windows Node 24 `node test/remote.js stored-test` passed Ubuntu `npm test` 43/43 and disposable PostgreSQL. The one live prompt ran once: `npm exec --offline --package=node@24 -- node test/remote.js stored`. Exit 0. Line: `51274745 0 0 1 none match main 95c1b492b4fe038317ae32aaa50712eefe0011e2 README.md`. Invocations 1. Permission none. No second prompt. No device flow. The grant was not copied. `c2-grants-db` stayed up.
 
 Simplification review stayed with the contestant. The Edge proof, authenticated git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.13 | 05:50:12–06:43:30 | Askpass branch push | 2992 design / 12202 plan words
+
+Continued from v1.12 at `c4ad887`. Identity created one local commit and pushed `c2/v113-probe` to `dunalduck0/archon-lite-arena` through the existing askpass helper. There was no clone and no token in the URL. The push prompted once.
+
+Windows Node 24 `npm test` passed 44/44. `node test/remote.js offline` and `node test/remote.js push-test` passed on Ubuntu. The one live push ran once: `npm exec --offline --package=node@24 -- node test/remote.js push`. Exit 0. Line: `51274745 c2/v113-probe a51560c77551d02f0d93816a937599da1b2da8c9 askpass 1`. A public read returned the same SHA, message `c2 v1.13 probe`, and file `c2-v113-probe.txt`. No second push. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+The stopped clones were not retried. No pull request was opened. Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.

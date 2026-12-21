@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, presentStored, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
+import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, presentStored, pushGate, pushRepository, pushVerifiedAuthor, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -473,6 +473,56 @@ export async function sessions(config, onLoss = () => {}) {
         return { ...evidence, ok: false, stopped: 'withheld', branch: null, sha: null };
       }
       return evidence;
+    },
+    async provePush(input) {
+      if (!config.github || !config.exclusive || config.clientFactory) throw Error('Repository denied');
+      const author = admit(input?.author);
+      const allowed = ['author', 'login', 'repository', 'spawn', 'removeDirectory'];
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !allowed.includes(key))) throw Error('Repository denied');
+      if (input.spawn !== undefined && typeof input.spawn !== 'function') throw Error('Repository denied');
+      if (input.removeDirectory !== undefined && typeof input.removeDirectory !== 'function') throw Error('Repository denied');
+      const evidence = result => {
+        const checked = {
+          ok: result?.ok === true,
+          denial: result?.denial ?? null,
+          stopped: result?.stopped ?? null,
+          status: Number.isInteger(result?.status) ? result.status : null,
+          calls: 0,
+          signIn: result?.signIn === true,
+          git: Number.isInteger(result?.git) ? result.git : 0,
+          pushes: Number.isInteger(result?.pushes) ? result.pushes : 0,
+          askpass: result?.askpass === true,
+          branch: typeof result?.branch === 'string' ? result.branch : null,
+          sha: typeof result?.sha === 'string' ? result.sha : null
+        };
+        if (checked.branch && check(checked.branch) !== checked.branch) checked.branch = null;
+        if (checked.sha && check(checked.sha) !== checked.sha) checked.sha = null;
+        if (!checked.ok || !checked.branch || !checked.sha || !checked.askpass || checked.pushes !== 1) {
+          return { ...checked, ok: false, branch: null, sha: null, askpass: false, stopped: checked.denial ? null : (checked.stopped ?? 'withheld') };
+        }
+        return checked;
+      };
+      if (input.repository !== pushRepository) return evidence({ denial: 'Repository denied', git: 0, pushes: 0 });
+      if (await store.occupied()) throw Error('Repository denied');
+      const gate = await store.pushGate(author, input.repository, { login: input.login }, pushGate);
+      if (!gate?.ok) return evidence(gate);
+      const claim = await store.claimPush(author);
+      if (!claim?.claimed) throw Error('Repository denied');
+      let result;
+      try {
+        result = evidence(await store.pushAuthor(author, input.repository, {
+          login: input.login,
+          spawn: input.spawn,
+          removeDirectory: input.removeDirectory
+        }, pushVerifiedAuthor));
+        return result;
+      } catch (error) {
+        if (error?.message === 'Repository denied') throw error;
+        result = evidence({ stopped: 'unavailable' });
+        return result;
+      } finally {
+        await store.finishPush(author, result?.ok ? 'accepted' : 'stopped').catch(() => {});
+      }
     },
     async proveRead(input) {
       if (!config.github || !config.exclusive || config.clientFactory) throw Error('Repository denied');

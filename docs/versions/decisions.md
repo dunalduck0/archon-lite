@@ -155,3 +155,10 @@
 - Live proof? One Alice prompt on Ubuntu. If the tool is not called, or the values differ, stop. Do not send a second prompt. Do not prompt Bob.
 - Evidence-row source? The already-recorded v1.11 result. Identity writes that result once into the evidence row before the prompt. That write is not a second GitHub read. The tool reads only that row. A missing row stops with zero GitHub calls. The named SHA is the expected comparison, not a hardcoded tool return. Approve the three repeated-sentence cuts that keep the design under 3,000 words.
 - Approve M-32, M-33 and M-34 as written? Yes. Offline and synthetic proof first. The parent runs the one live Alice prompt. Do not push. Do not start a device flow.
+
+## v1.13
+
+- Approve the askpass push, AGENTS.md scope, and the workflow sentence? Yes. One push of new branch `c2/v113-probe` to `dunalduck0/archon-lite-arena` only. Do not clone, fetch, push `main`, open a pull request, request review, comment, or merge.
+- Local commit? Yes. Create it in a fresh local repository. Do not clone. File `c2-v113-probe.txt`, body `archon-lite c2 v1.13 probe` plus a newline. Remove that directory after. Do not rewrite existing probe commits.
+- Evidence? One password prompt answered by the existing askpass helper. A prompt-free push is not proof: stop and do not retry. A lost response stops and is not pushed again. A 401 stops that author. Do not start a device flow.
+- Approve M-35, M-36 and M-37 as written? Yes. Offline and synthetic proof first. The parent runs the one live push. Do not clone. Do not start a device flow.

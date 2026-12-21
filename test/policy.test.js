@@ -1870,3 +1870,213 @@ test('author repository read accepts README by entry name and stops without retr
     await new Promise(resolve => download.close(resolve));
   }
 });
+
+test('author push creates one branch through askpass and withholds the grant', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { EventEmitter } = await import('node:events');
+  const { existsSync, readFileSync } = await import('node:fs');
+  const { authorBranchPush, pushBody, pushFile, pushRemote, protectedHead } = await import('../src/identity/push.js');
+  const { bareTip, receivePack, routeGit } = await import('./push.js');
+  const token = `gho_${randomUUID()}`;
+  const row = { login: 'dunalduck0', token, revoked: false };
+  const source = readFileSync(new URL('../src/identity/push.js', import.meta.url), 'utf8');
+  const helperSource = readFileSync(new URL('../src/identity/askpass.js', import.meta.url), 'utf8');
+  assert.equal(source.includes('CopilotClient'), false);
+  assert.equal(source.includes('git config'), false);
+  assert.equal(source.includes('--force'), false);
+  assert.equal(helperSource.includes(token), false);
+  assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('authorBranchPush'), false);
+  assert.equal(readFileSync(new URL('../src/model/index.js', import.meta.url), 'utf8').includes('authorBranchPush'), false);
+  const saved = { GH_TOKEN: process.env.GH_TOKEN, GITHUB_TOKEN: process.env.GITHUB_TOKEN };
+  process.env.GH_TOKEN = token;
+  process.env.GITHUB_TOKEN = token;
+  function child(code, stdout = '', stderr = '') {
+    const proc = new EventEmitter();
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.kill = () => {};
+    queueMicrotask(() => {
+      if (stdout) proc.stdout.emit('data', Buffer.from(stdout));
+      if (stderr) proc.stderr.emit('data', Buffer.from(stderr));
+      proc.emit('exit', code, null);
+    });
+    return proc;
+  }
+  function scripted(state) {
+    return (command, args, options) => {
+      state.git += 1;
+      state.commands.push({ command, args, env: options.env });
+      if (args.includes('push')) {
+        state.pushes += 1;
+        if (state.onPush) return state.onPush(options);
+        return child(state.pushCode ?? 0, state.stdout ?? '', state.stderr ?? '');
+      }
+      if (args.includes('rev-parse')) return child(0, `${state.sha ?? 'a'.repeat(40)}\n`);
+      if (args.includes('cat-file')) return child(0, pushBody);
+      if (args.includes('ls-tree')) return child(0, `${pushFile}\n`);
+      return child(0);
+    };
+  }
+  const receiver = await receivePack({ token, challenge: true });
+  const opened = [receiver];
+  const state = { commands: [], pushes: 0 };
+  try {
+    const pushed = await authorBranchPush(row, { spawn: routeGit(receiver, state) });
+    assert.equal(pushed.ok, true, pushed.stopped);
+    assert.equal(pushed.askpass, true);
+    assert.equal(pushed.branch, 'c2/v113-probe');
+    assert.equal(pushed.pushes, 1);
+    assert.equal(pushed.signIn, false);
+    assert.equal(state.pushes, 1);
+    assert.equal(receiver.state.challenges > 0, true);
+    assert.equal(receiver.state.matched > 0, true);
+    assert.equal(JSON.stringify(pushed).includes(token), false);
+    const tip = bareTip(receiver.bare);
+    assert.equal(tip.sha, pushed.sha);
+    assert.equal(tip.blob, pushBody);
+    assert.equal(tip.files, pushFile);
+    assert.equal(tip.commit.includes(token), false);
+    assert.equal(tip.heads.includes('refs/heads/main'), false);
+    assert.equal(tip.sha === protectedHead, false);
+    const pushArgs = state.commands.find(item => item.args.includes('push')).args;
+    assert.equal(pushArgs.includes(pushRemote), true);
+    assert.equal(pushArgs.includes('--force'), false);
+    assert.equal(pushArgs.includes('--amend'), false);
+    assert.equal(pushArgs.some(arg => arg.includes(token)), false);
+    const pushEnv = state.commands.find(item => item.args.includes('push')).env;
+    assert.equal(Object.values(pushEnv).some(value => String(value).includes(token)), false);
+    assert.equal(pushEnv.GH_TOKEN, undefined);
+    assert.equal(pushEnv.GITHUB_TOKEN, undefined);
+    assert.equal(existsSync(pushEnv.C2_ASKPASS_DIR), false);
+    const denied = await authorBranchPush({ login: 'dunalduck2', token, revoked: false }, {
+      spawn: () => { throw Error('must not spawn'); }
+    });
+    assert.equal(denied.denial, 'Repository denied');
+    assert.equal(denied.git, 0);
+    assert.equal(denied.pushes, 0);
+    const quiet = { commands: [], pushes: 0 };
+    quiet.receiver = await receivePack({ token, challenge: false });
+    opened.push(quiet.receiver);
+    const unnamed = await authorBranchPush(row, {
+      spawn: routeGit(quiet.receiver, quiet)
+    });
+    assert.equal(unnamed.ok, false);
+    assert.equal(unnamed.stopped, 'askpass');
+    assert.equal(unnamed.pushes, 1);
+    assert.equal(quiet.pushes, 1);
+    await quiet.receiver.close();
+    const rejected = await receivePack({ token, challenge: true, reject: '401' });
+    opened.push(rejected);
+    const rejectedState = { commands: [], pushes: 0 };
+    const terminal = await authorBranchPush(row, { spawn: routeGit(rejected, rejectedState) });
+    assert.equal(terminal.ok, false);
+    assert.equal(terminal.signIn, true);
+    assert.equal(terminal.status, 401);
+    assert.equal(terminal.pushes, 1);
+    assert.equal(rejectedState.pushes, 1);
+    assert.equal(JSON.stringify(terminal).includes(token), false);
+    await rejected.close();
+    const ambiguous = await receivePack({ token, challenge: true, reject: 'ambiguous' });
+    opened.push(ambiguous);
+    const ambiguousState = { commands: [], pushes: 0 };
+    const unclear = await authorBranchPush(row, { spawn: routeGit(ambiguous, ambiguousState) });
+    assert.equal(unclear.ok, false);
+    assert.equal(unclear.signIn, false);
+    assert.equal(unclear.status, null);
+    assert.equal(ambiguousState.pushes, 1);
+    await ambiguous.close();
+    const existing = await receivePack({ token, challenge: true, existing: true });
+    opened.push(existing);
+    const before = bareTip(existing.bare).sha;
+    const existingState = { commands: [], pushes: 0 };
+    const occupied = await authorBranchPush(row, { spawn: routeGit(existing, existingState) });
+    assert.equal(occupied.ok, false);
+    assert.equal(existingState.pushes, 1);
+    assert.equal(bareTip(existing.bare).sha, before);
+    await existing.close();
+    const redirected = await receivePack({ token, redirect: true });
+    opened.push(redirected);
+    const redirectState = { commands: [], pushes: 0 };
+    const redirect = await authorBranchPush(row, { spawn: routeGit(redirected, redirectState) });
+    assert.equal(redirect.ok, false);
+    assert.equal(redirect.stopped, 'redirect');
+    assert.equal(redirectState.pushes, 1);
+    await redirected.close();
+    const dropped = await receivePack({ token, challenge: true, drop: true });
+    opened.push(dropped);
+    const dropState = { commands: [], pushes: 0 };
+    const lost = await authorBranchPush(row, { spawn: routeGit(dropped, dropState) });
+    assert.equal(lost.ok, false);
+    assert.equal(lost.stopped, 'response-lost');
+    assert.equal(dropState.pushes, 1);
+    await dropped.close();
+    const alone = { git: 0, pushes: 0, commands: [] };
+    const quietPush = await authorBranchPush(row, { spawn: scripted(alone) });
+    assert.equal(quietPush.ok, false);
+    assert.equal(quietPush.stopped, 'askpass');
+    assert.equal(alone.pushes, 1);
+    const named = { git: 0, pushes: 0, commands: [], onPush(options) {
+      const proc = child(0, `*\tHEAD:refs/heads/c2/v113-probe\t[new branch]\nDone\n`);
+      import('node:child_process').then(({ spawn }) => spawn(process.execPath, [options.env.C2_ASKPASS_SCRIPT, "Username for 'https://github.com':"], { env: options.env }))
+        .then(procUser => {
+          procUser.stdout.resume();
+          procUser.on('exit', () => proc.emit('exit', 0, null));
+        }).catch(() => proc.emit('exit', 1, null));
+      return proc;
+    } };
+    const userOnly = await authorBranchPush(row, { spawn: scripted(named) });
+    assert.equal(userOnly.ok, false);
+    assert.equal(userOnly.stopped, 'askpass');
+    const repeated = { git: 0, pushes: 0, commands: [], onPush(options) {
+      const proc = new EventEmitter();
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      proc.kill = () => {};
+      const ask = prompt => new Promise(resolve => {
+        import('node:child_process').then(({ spawn }) => {
+          const helper = spawn(process.execPath, [options.env.C2_ASKPASS_SCRIPT, prompt], { env: options.env });
+          let stdout = '';
+          helper.stdout.on('data', chunk => { stdout += chunk; });
+          helper.on('exit', () => resolve(stdout));
+        }).catch(() => resolve(''));
+      });
+      ask("Password for 'https://github.com':").then(async first => {
+        const second = await ask("Password for 'https://github.com':");
+        repeated.first = first.includes(token);
+        repeated.second = second.includes(token);
+        proc.emit('exit', 0, null);
+      });
+      return proc;
+    } };
+    const extra = await authorBranchPush(row, { spawn: scripted(repeated) });
+    assert.equal(extra.stopped, 'askpass');
+    assert.equal(repeated.first, true);
+    assert.equal(repeated.second, false);
+    const shielded = { git: 0, pushes: 0, commands: [], sha: protectedHead };
+    const kept = await authorBranchPush(row, { spawn: scripted(shielded) });
+    assert.equal(kept.stopped, 'protected');
+    assert.equal(shielded.pushes, 0);
+    const broken = { git: 0, pushes: 0, commands: [], onPush() { throw Error(token); } };
+    const spawned = await authorBranchPush(row, { spawn: scripted(broken) });
+    assert.equal(spawned.stopped, 'spawn');
+    assert.equal(JSON.stringify(spawned).includes(token), false);
+    const cleaned = await authorBranchPush(row, {
+      spawn: scripted({ git: 0, pushes: 0, commands: [], stdout: `*\tHEAD:refs/heads/c2/v113-probe\t[new branch]\n`, onPush(options) {
+        const proc = child(0, `*\tHEAD:refs/heads/c2/v113-probe\t[new branch]\nDone\n`);
+        import('node:child_process').then(({ spawn }) => spawn(process.execPath, [options.env.C2_ASKPASS_SCRIPT, "Password for 'https://github.com':"], { env: options.env }))
+          .then(helper => { helper.stdout.resume(); helper.on('exit', () => proc.emit('exit', 0, null)); })
+          .catch(() => proc.emit('exit', 1, null));
+        return proc;
+      } }),
+      removeDirectory() { throw Error('cleanup'); }
+    });
+    assert.equal(cleaned.ok, false);
+    assert.equal(cleaned.stopped, 'cleanup');
+  } finally {
+    for (const item of opened) await item.close().catch(() => {});
+    if (saved.GH_TOKEN === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = saved.GH_TOKEN;
+    if (saved.GITHUB_TOKEN === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = saved.GITHUB_TOKEN;
+  }
+});

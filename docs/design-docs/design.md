@@ -1,10 +1,10 @@
 # Archon-Lite design
 
-**v1.12 · Stored repository tool · retains [v1.11](../versions/design-v1.11.md), [v1.10](../versions/design-v1.10.md), [v1.9](../versions/design-v1.9.md), [v1.8](../versions/design-v1.8.md), [v1.7](../versions/design-v1.7.md), [v1.6](../versions/design-v1.6.md), [v1.5](../versions/design-v1.5.md), [v1.4](../versions/design-v1.4.md), [v1.3](../versions/design-v1.3.md), [v1.2](../versions/design-v1.2.md) and [v1.1](../versions/design-v1.1.md)**
+**v1.13 · Askpass branch push · retains [v1.12](../versions/design-v1.12.md), [v1.11](../versions/design-v1.11.md), [v1.10](../versions/design-v1.10.md), [v1.9](../versions/design-v1.9.md), [v1.8](../versions/design-v1.8.md), [v1.7](../versions/design-v1.7.md), [v1.6](../versions/design-v1.6.md), [v1.5](../versions/design-v1.5.md), [v1.4](../versions/design-v1.4.md), [v1.3](../versions/design-v1.3.md), [v1.2](../versions/design-v1.2.md) and [v1.1](../versions/design-v1.1.md)**
 
 ## 1. Purpose and scope
 
-Send text, close Edge and return after a restart to see what finished, what is pending and what needs action without silently repeating work. The immutable [design](../target/design-v1.0.md) and [UI](../target/ui-v1.0.md) remain incorporated in full, including proposal status. Preserve v1.1–v1.11 behavior and tests. Earlier simulations remain regression evidence only. No conformance claim.
+Send text, close Edge and return after a restart to see what finished, what is pending and what needs action without silently repeating work. The immutable [design](../target/design-v1.0.md) and [UI](../target/ui-v1.0.md) remain incorporated in full, including proposal status. Preserve v1.1–v1.12 behavior and tests. Earlier simulations remain regression evidence only. No conformance claim.
 
 **Decision:** v1.5–v1.8 stay as recorded. Probe commits, one pull request per author, merges of #8 and #2, and the repair of [dunalduck0/archon-lite-arena#19](https://github.com/dunalduck0/archon-lite-arena/pull/19) are done. Do not rewrite those commits, reopen those pull requests, merge #19, or spend another live repair. Hosts and ports stay in [Environments](../../AGENTS.md#environments).
 
@@ -12,35 +12,35 @@ Send text, close Edge and return after a restart to see what finished, what is p
 
 **Decision:** v1.10's checkout is stopped. [The live attempt](../exec-plans/active/plan.md#progress-log) demonstrated the bare-URL clone and the revised clone both stopped without a password prompt. Do not retry either. That is not this proof.
 
-**Decision:** v1.11 withdraws the headless Edge proof and queues it for morning. A fresh browser profile has no Alice session. The product issues that session only after device authorization. v1.11's repository read is done. Do not repeat it. v1.12 is one Alice prompt and `read_stored_repository`, §3. No merge, push, pull request, clone retry, or Bob prompt.
+**Decision:** v1.11 withdraws the headless Edge proof and queues it for morning. A fresh browser profile has no Alice session. The product issues that session only after device authorization. v1.11's repository read is done. Do not repeat it. v1.12's prompt is done. v1.13 is one askpass push, §3.
 
 ## 2. Architecture
 
 ### 2.1 Component diagram
 
-Retain the [five-module diagram](../target/design-v1.0.md#21-component-diagram) and single application server. No new component. Identity → GitHub remains device-flow sign-in and the author-bound API client. This version does not clone or repeat the read. Model may create Alice's client for one prompt. Sessions fails closed before that call when the binding is missing. No GitHub write.
+Retain the [five-module diagram](../target/design-v1.0.md#21-component-diagram) and single application server. No new component. Identity → GitHub remains device-flow sign-in and the author-bound API client. This version does not clone, prompt, or repeat the read. Identity pushes through the existing askpass helper. Sessions fails closed before git when the binding is missing.
 
 ### 2.2 Component responsibilities
 
-Keep the [component table](../target/design-v1.0.md#22-component-responsibilities). Web never sees the access token. Identity owns admission, device flow, the one grant per admitted user, and the author-bound GitHub client. The one-shot askpass clone remains Identity's and is not run. Sessions may ask Identity to probe, open, merge, repair, check out, or read, and fails closed before Model, git, or GitHub when that author's grant is missing. Model runs one Alice prompt. `read_stored_repository` makes zero GitHub calls. No new browser control and no new token channel.
+Keep the [component table](../target/design-v1.0.md#22-component-responsibilities). Web never sees the access token. Identity owns admission, device flow, the one grant per admitted user, and the author-bound GitHub client. The one-shot askpass clone remains Identity's and is not run. Sessions may ask Identity to probe, open, merge, repair, check out, read, or push, and fails closed before Model, git, or GitHub when that author's grant is missing. This version asks only for that push. Model is not called. No new browser control and no new token channel.
 
 ### 2.3 Component interactions
 
 Keep [all contracts](../target/design-v1.0.md#23-component-interactions). Web never queries PostgreSQL directly. Identity persists grants in its own PostgreSQL tables and is the only module that presents a grant to the GitHub API or to git. Model may pass that same grant to the SDK as `gitHubToken` on a model call only. The browser receives only the existing opaque session token. Pass credentials explicitly. Never set `useLoggedInUser: true`, use host login, or `COPILOT_GH_ACCOUNT_*`.
 
-**Decision:** Sessions asks Identity for the original author's stored grant and fails closed when it is missing or revoked. Checkout and read rules are §3. A 401 does not fall back to host login or start a device flow.
+**Decision:** Sessions asks Identity for the original author's stored grant and fails closed when it is missing or revoked. Checkout, read, and push rules are §3. A 401 does not fall back to host login or start a device flow.
 
-**Decision:** Model creates that author's `CopilotClient` only for a model call. This version creates Alice's client once. A missing author binding makes zero client calls and zero GitHub calls. Alice cannot be served by Bob's client. Do not prompt Bob.
+**Decision:** Model creates that author's `CopilotClient` only for a model call. This version creates no client. A missing author binding makes zero client calls and zero GitHub calls. Alice cannot be served by Bob's client. Do not prompt Bob.
 
 **Decision:** Sessions records the repair count; Identity performs the GitHub repair. A running check or an out-of-scope comment does not spend an attempt. Approved in [v1.8 decisions](../versions/decisions.md#v18). v1.10 does not spend one.
 
-**Decision:** On a model call, Sessions holds the grant only in memory long enough to pass it to Model. Model does not read Identity's tables. Approved in [v1.9 decisions](../versions/decisions.md#v19). This version uses that handoff once.
+**Decision:** On a model call, Sessions holds the grant only in memory long enough to pass it to Model. Model does not read Identity's tables. Approved in [v1.9 decisions](../versions/decisions.md#v19). This version does not use that handoff.
 
-**Decision:** On the checkout path and on the completed read, Identity looks up the grant itself and is the only module that sees the token. Sessions does not receive or hold it. No new token channel.
+**Decision:** On the checkout path, the completed read, and the push, Identity looks up the grant itself and is the only module that sees the token. Sessions does not receive or hold it. No new token channel.
 
 ## 3. Functional design
 
-Retain [shared sessions and memory, run lifecycle and recovery, and PR lifecycle](../target/design-v1.0.md#3-functional-design). Keep the rules below. The v1.5–v1.8 GitHub writes stay done. v1.9's prompt stays done. v1.10's checkout stays stopped. v1.11's read stays done. v1.12 does not repeat them or run the withdrawn Edge proof.
+Retain [shared sessions and memory, run lifecycle and recovery, and PR lifecycle](../target/design-v1.0.md#3-functional-design). Keep the rules below. The v1.5–v1.8 GitHub writes stay done. v1.9's prompt stays done. v1.10's checkout stays stopped. v1.11's read stays done. v1.12's prompt stays done. v1.13 does not repeat them.
 
 ### GitHub device flow
 
@@ -50,18 +50,18 @@ Retain [shared sessions and memory, run lifecycle and recovery, and PR lifecycle
 - **Decision:** Store one grant per admitted user in Identity-owned PostgreSQL. The browser receives only the opaque session token. Sign-out does not delete the grant. Revoke persists the denial before any client is retired. Reuse the stored grant. A completed sign-in replaces the previous grant. A local clock does not spend another code. A new device code is only for GitHub HTTP 401, and only after the coordinator says the user is present. GitHub keeps at most ten tokens per user, app, and scope.
 - **Decision:** Sign-in, Copilot access, and repository write permission stay distinct checks on that same grant. Missing, revoked, or rejected authorization fails that operation only. No fallback. Do not refresh.
 - **Decision:** Identity records the numeric GitHub account ID from the authenticated user response. Do not invent IDs. Alice is `dunalduck0`, id `51274745`, scratch `dunalduck0/archon-lite-arena`. Bob is `dunalduck2`, id `371530974`, scratch `dunalduck2/archon-lite-arena-bob`. Those IDs were demonstrated by the public read in [v1.5](../versions/plan-v1.5.md#progress-log), not re-measured here. Alice may approve expansion to ten verified IDs; a racing last place still admits at most ten. An unadmitted account sees a denial and gets no session and no grant. Check admission at sign-in and on protected requests, including live updates.
-- **Decision:** Each run binds to its author. Bob's Copilot is Free tier; keep his live prompts few. This version's one Alice prompt and its stops are §1. Those paths do not start a device flow.
+- **Decision:** Each run binds to its author. Bob's Copilot is Free tier; keep his live prompts few. This version's one push and its stops are §3. That path does not start a device flow.
 - **Proposal:** Show the issued user code only to the browser that started that flow, and discard the pending device record on expiry or completion. Reason: another tab must not reuse a code it did not request.
 
 ### Author-bound GitHub history
 
-- **Decision:** A GitHub client uses only that author's stored grant and scratch repository above. Alice cannot write Bob's repository. Do not use `meiyang_microsoft/archon-lite-arena-bob`. A mismatch, a missing grant, or a revoked grant denies the operation before any GitHub request. Product calls `https://api.github.com`. Tests inject a base URL only. The double is not a product option. No device code from these paths. HTTP 403 or 404 is not a fresh sign-in. A local clock does not deny a stored grant.
+- **Decision:** A GitHub client uses only that author's stored grant and scratch repository above. Alice cannot write Bob's repository. Do not use `meiyang_microsoft/archon-lite-arena-bob`. A mismatch, a missing grant, or a revoked grant denies the operation before any GitHub request. Product calls `https://api.github.com` only on an existing path. Tests may inject a base URL and a loopback double. That double is not a product fake-GitHub option. No device code from these paths. HTTP 403 or 404 is not a fresh sign-in. A local clock does not deny a stored grant.
 - **Decision:** v1.5 committed `c2/v15-probe.txt` on `c2/v15-probe` for both authors and proved Alice's denial. v1.6 opened one pull request per author. v1.7 merged #8 and #2. Do not rewrite those commits or heads, reopen those pull requests, or merge them again. Stop rules stay in [v1.5](../versions/design-v1.5.md), [v1.6](../versions/design-v1.6.md) and [v1.7](../versions/design-v1.7.md). A rename comment cannot change the task.
 - **Decision:** The shared repair budget remains [at most three attempts](../versions/design-v1.8.md#failed-check-repair), with no reset on poll, wait, restart, or push, and no push on a fourth needed fix. Do not repair #8 or #2. [The version report](../versions/report.md) demonstrated the one repair of [dunalduck0/archon-lite-arena#19](https://github.com/dunalduck0/archon-lite-arena/pull/19). Do not merge #19 or spend another repair. Bob was not the live subject.
 
 ### Author-bound Copilot client
 
-- **Decision:** The grant request, fail-closed rule, and separate clients are §2.3. Model creates the client only after Identity returns that author's grant, and only for a model call. This version makes one Alice model call. The Edge proof is withdrawn.
+- **Decision:** The grant request, fail-closed rule, and separate clients are §2.3. Model creates the client only after Identity returns that author's grant, and only for a model call. This version makes no model call. The Edge proof is withdrawn.
 - **Decision:** SDK option names, `useLoggedInUser: false`, no product fake-client switch, the 401 stop, and client-only `gitHubToken` stay in [v1.9](../versions/design-v1.9.md) and were approved in [v1.9 decisions](../versions/decisions.md#v19). A missing grant must not construct a client. Do not copy tokens between machines.
 
 ### Confined file tool
@@ -77,22 +77,28 @@ Retain [shared sessions and memory, run lifecycle and recovery, and PR lifecycle
 
 - **Decision:** Identity used Alice's already stored grant (`dunalduck0`, `51274745`) and the existing API client. No new token channel. Sessions does not hold the token. Read `dunalduck0/archon-lite-arena` only. [The v1.5 public read](../versions/plan-v1.5.md#progress-log) demonstrated the account ID, not this read. [The version report](../versions/report.md) and [the v1.11 log](../versions/plan-v1.11.md#progress-log) demonstrated this read. Do not repeat it.
 - **Decision:** That sequence already ran once. Do not download the zipball again. Recorded branch `main`, full SHA `95c1b492b4fe038317ae32aaa50712eefe0011e2`, and `README.md` accepted by entry name. A lost response, mismatch, or 401 is not retried. A 401 stops that author. No device code.
-- **Decision:** Alice targeting Bob makes zero calls. Bob is not read live. No git clone, no askpass retry, no push, no pull request, no merge, no second read, and no device code. This is not a git checkout. The stopped clones remain not proof.
+- **Decision:** Alice targeting Bob makes zero calls. Bob is not read live. No git clone, no askpass retry, no push from that read, no pull request, no merge, no second read, and no device code. This is not a git checkout. The stopped clones remain not proof.
 - **Decision:** Do not unpack the archive over an existing directory. Remove the archive after the check. Do not log a redirect URL. The record contains no secret, credential, or token.
 - **Decision:** It ran only on the Ubuntu host in [Environments](../../AGENTS.md#environments) that already holds the grant. Do not copy the grant to Windows.
 - **Decision:** Those calls were `GET /repos/dunalduck0/archon-lite-arena`, then `GET /repos/dunalduck0/archon-lite-arena/commits/{default_branch}`, then one `GET /repos/dunalduck0/archon-lite-arena/zipball/{default_branch}`. Do not run them again. The commits response supplied the full SHA. An entry name `README.md` or ending in `/README.md` was enough. Do not unpack.
 
 ### Stored repository tool
 
-- **Decision:** The authoritative source of the evidence row is the already-recorded v1.11 result, not a new GitHub call and not a constant the tool returns. [The v1.11 log](../versions/plan-v1.11.md#progress-log) and [the version report](../versions/report.md) demonstrated branch `main`, full SHA `95c1b492b4fe038317ae32aaa50712eefe0011e2`, README accepted by entry name `README.md`. Identity writes that recorded result once into the evidence row before the prompt. That write is not a second repository read, zipball download, or device flow. Alice's `read_stored_repository` reads only that row and makes zero GitHub calls. A missing row stops with zero GitHub calls. The named SHA is the expected comparison, not a hardcoded tool return. It does not receive the grant.
-- **Decision:** One prompt: `Use only read_stored_repository and return its stored result.` If the tool is not called, or the returned values differ from the recorded result, stop and send no second prompt. A 401 stops that author.
-- **Proposal:** Offer only this tool and approve it once. Reason: another tool spends the only prompt.
+- **Decision:** Done. [The version report](../versions/report.md) demonstrated one Alice call to `read_stored_repository`: branch `main`, SHA `95c1b492b4fe038317ae32aaa50712eefe0011e2`, README `README.md`, zero GitHub calls. Do not repeat that prompt. The tool reads only that stored row, not a constant, and does not receive the grant. A missing row stops with zero GitHub calls. Do not write that row again.
 
 ### Author-bound git checkout
 
 - **Decision:** The checkout uses only that author's scratch repository. Alice's is `dunalduck0/archon-lite-arena`. Bob's is `dunalduck2/archon-lite-arena-bob`. Alice targeting Bob makes zero git calls and zero GitHub calls. A login, id, or repository mismatch does the same. Do not hard-code `main`. Do not use `meiyang_microsoft/archon-lite-arena-bob`.
 - **Decision:** [The live attempt](../exec-plans/active/plan.md#progress-log) demonstrated both stops. The bare URL `https://github.com/dunalduck0/archon-lite-arena.git` exited 0 with no username or password prompt. The revised askpass clone also stopped: the password prompt did not happen. No branch, SHA, or commits read was recorded. Both are preserved as author `51274745` stopped. Neither is proof. Do not retry either. No askpass retry. The completed read is not a git checkout. Bob is not cloned. Offline tests prove Bob's separate binding and Alice's zero-call denial.
-- **Decision:** Retained checkout rule, not this run. Full askpass channel, clone URL, and removal rule stay in [v1.10](../versions/design-v1.10.md). Required evidence remains one password prompt answered by the helper. A prompt-free clone is not proof. No token in the URL, argv, config, logs, or evidence, and no second token channel. HTTP 401 stops that author. The user is absent, so no device flow. Do not retry.
+- **Decision:** Retained checkout rule, not this run. Full askpass channel, clone URL, removal, and the no-token rule stay in [v1.10](../versions/design-v1.10.md). Do not retry either stopped clone. A prompt-free clone is not proof.
+
+### Author-bound branch push
+
+- **Decision:** One push, not a clone retry. Identity uses Alice's stored grant only through the existing askpass helper. No token in the URL, argv, config, logs, or evidence, and no second token channel. Do not replay `51274745 bare stopped` or `51274745 revised stopped`.
+- **Decision:** Push new branch `c2/v113-probe` to `dunalduck0/archon-lite-arena` only. Do not push `main`, open a pull request, request review, comment, or merge. Alice targeting Bob makes zero git calls and zero GitHub calls.
+- **Decision:** The commit is secret-free and does not rewrite Alice `fd15aeb796cd86d3d15f318c400e66f5e8c3f569` or any existing probe commit. Do not amend, rebase, or force-update.
+- **Proposal:** Create it locally. Do not clone.
+- **Decision:** Required evidence is one password prompt answered by the helper during that push. A prompt-free push is not proof: stop and do not retry. If the push response is lost, stop and do not push again.
 
 ### Live text redaction
 
@@ -115,9 +121,9 @@ Apply [UI §§3–5](../target/ui-v1.0.md#3-layout-and-navigation) within §1:
 
 Retain [INV-1–INV-8](../target/design-v1.0.md#4-system-invariants). Filters change visibility, never authority.
 
-**INV-3 / INV-7 (this version):** Separate grants and, on a model call, separate clients with `useLoggedInUser: false`. Alice cannot use Bob's client or repository. A missing binding or grant, or a repository mismatch, makes zero SDK, git, and GitHub calls. Admission never exceeds ten verified IDs, including a racing last place. One Alice prompt only. Do not repeat §1.
+**INV-3 / INV-7 (this version):** Separate grants and, on a model call, separate clients with `useLoggedInUser: false`. Alice cannot use Bob's client or repository. A missing binding or grant, or a repository mismatch, makes zero SDK, git, and GitHub calls. Admission never exceeds ten verified IDs, including a racing last place. One askpass push only. Do not repeat §1.
 
-**INV-8:** No unredacted protected value in conversation content, logs, browser history, results, retry state, git, evidence, tool files, remote URLs, git config, credential stores, archive names, or SDK input, including errors. The stored grant remains in Identity-owned PostgreSQL and is not copied between machines. §3 does not run the checkout. A bare-URL or prompt-free clone is not success. No `ask_user`, token copy, device code, GitHub write, minted browser session, or second token channel. Leave targets and archives unchanged. Withhold unsafe content without override.
+**INV-8:** No unredacted protected value in conversation content, logs, browser history, results, retry state, git, evidence, tool files, remote URLs, git config, credential stores, archive names, or SDK input, including errors. The stored grant remains in Identity-owned PostgreSQL and is not copied between machines. §3 does not run the checkout. A bare-URL or prompt-free clone, or a prompt-free push, is not success. No `ask_user`, token copy, device code, pull request, minted browser session, or second token channel. Leave targets and archives unchanged. Withhold unsafe content without override.
 
 ## 5. Non-functional requirements
 
@@ -129,11 +135,11 @@ Retain [design §6](../target/design-v1.0.md#6-user-scenarios) and [UI §9](../t
 
 **Decision:** An unauthenticated visitor cannot read sessions. Sign-in, denial, grant, sign-out, revoke, and HTTP 401 follow §3. Do not issue a device code while the user is absent.
 
-**Decision:** Completed writes in §1 are not repeated. Alice makes no Bob call and no new GitHub write.
+**Decision:** Completed writes in §1 are not repeated. Alice makes no Bob call.
 
-**Decision:** The live proof is the §3 stored tool.
+**Decision:** The live proof is the §3 push.
 
-Required earlier proof remains the offline protocol tests and the v1.4 Edge sign-in page against the test double. Do not issue another code. [M-15](../versions/plan-v1.3.md#progress-log), [the version report](../versions/report.md), and [the v1.9 log](../versions/plan-v1.9.md#milestones) demonstrated their recorded scopes, not this prompt.
+Required earlier proof remains the offline protocol tests and the v1.4 Edge sign-in page against the test double. Do not issue another code. [M-15](../versions/plan-v1.3.md#progress-log), [the version report](../versions/report.md), and [the v1.9 log](../versions/plan-v1.9.md#milestones) demonstrated their recorded scopes, not this push.
 
 Lose the response after acceptance, close Edge, and return to the original run. Across restarts, distinguish a queued follower from an interrupted head. Stop, drain, and explicit Resume follow §3. Recall an earlier success without repeating it.
 
@@ -143,12 +149,12 @@ Lose the response after acceptance, close Edge, and return to the original run. 
 
 ## 7. Design decisions
 
-Retain [decisions, proposals and Archon comparison](../target/design-v1.0.md#7-design-decisions). [v1.5](../versions/plan-v1.5.md#progress-log) demonstrated the account IDs by a public read. [The v1.9 log](../versions/plan-v1.9.md#milestones) demonstrated the earlier file write and the missing callback. [The live attempt](../exec-plans/active/plan.md#progress-log) demonstrated both checkout stops. The repository read is demonstrated. The prompt is not. The Edge proof is withdrawn, not demonstrated.
+Retain [decisions, proposals and Archon comparison](../target/design-v1.0.md#7-design-decisions). [v1.5](../versions/plan-v1.5.md#progress-log) demonstrated the account IDs by a public read. [The v1.9 log](../versions/plan-v1.9.md#milestones) demonstrated the earlier file write and the missing callback. [The live attempt](../exec-plans/active/plan.md#progress-log) demonstrated both checkout stops. The repository read and the v1.12 prompt are demonstrated. The push is not. The Edge proof is withdrawn, not demonstrated.
 
-Retained user decisions stay in §3 and the linked earlier versions. v1.12's prompt is not yet demonstrated. Device-flow behavior is still assumed. SDK option names were verified in the installed 1.0.34 types. Askpass authentication was not demonstrated. User-code visibility remains a proposal. The `runs` comparison is queued with the Edge proof. The Ubuntu host and the read calls stay decisions. The Model handoff, client-only `gitHubToken`, and the tool were approved in [v1.9 decisions](../versions/decisions.md#v19). Sessions owning the repair count was approved in [v1.8 decisions](../versions/decisions.md#v18).
+Retained user decisions stay in §3 and the linked earlier versions. Device-flow behavior is still assumed. SDK option names were verified in the installed 1.0.34 types. Askpass authentication was not demonstrated. User-code visibility remains a proposal. The `runs` comparison is queued with the Edge proof. The Ubuntu host and the read calls stay decisions. The Model handoff, client-only `gitHubToken`, and the tool were approved in [v1.9 decisions](../versions/decisions.md#v19). Sessions owning the repair count was approved in [v1.8 decisions](../versions/decisions.md#v18).
 
 **Proposal:** An in-memory SDK output canary at `sendAndWait` remains a proposal and is not added. A missing match would be missing evidence, not success.
 
 ## 8. Deferred decisions
 
-Keep [member removal and repository disclosure](../target/design-v1.0.md#8-deferred-decisions) open. The headless Edge proof, including its `runs` comparison, is queued for morning and is out of this version. Merging #19, a second live repair, GitHub tools, any tool besides `write_workspace_file` and `read_stored_repository`, a product fake-client switch, a push, a new branch, a commit, a pull request, a merge, an askpass retry, and retrying either stopped checkout are out of this version.
+Keep [member removal and repository disclosure](../target/design-v1.0.md#8-deferred-decisions) open. The headless Edge proof, including its `runs` comparison, is queued for morning and is out of this version. Merging #19, a second live repair, GitHub tools, any tool besides `write_workspace_file` and `read_stored_repository`, a product fake-client switch, a second push, a pull request, a merge, an askpass retry, and retrying either stopped checkout are out of this version.
