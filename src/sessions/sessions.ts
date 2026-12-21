@@ -785,6 +785,8 @@ export function createSessions(
       return current();
     };
     try {
+      // Nothing is prepared or opened with the author's token while a Stop of the run is being saved.
+      if (!(await live())) return;
       const conversation = await startConversation(record, run, execution, current, live);
       if (!conversation || !(await live())) return;
       const final = await conversation.send(message, (text) =>
@@ -933,12 +935,15 @@ export function createSessions(
    * only then cancels its execution, whose slot is released once that has ended (A-31, Flow 7).
    */
   async function stopRun(id: string, runId: string, by: number): Promise<ControlResult> {
-    const found = await controlled(id, runId, by);
+    let found = await controlled(id, runId, by);
+    // Another Stop may have taken the session while this one woke: wait for it too.
+    while (typeof found !== "string" && found.record.stopping !== null) found = await controlled(id, runId, by);
     if (typeof found === "string") return found;
     const { record, run } = found;
     if (run.state === "stopped") return "ok";
     let release = () => {};
-    record.stopping = { runId, done: new Promise<void>((resolve) => (release = resolve)) };
+    const stopping = { runId, done: new Promise<void>((resolve) => (release = resolve)) };
+    record.stopping = stopping;
     const at = new Date();
     /** The run's state when the Stop was drafted, and its partial reply; the record gets the same change. */
     let prior: StoredRun["state"] | undefined;
@@ -970,7 +975,7 @@ export function createSessions(
         return fence;
       });
     } finally {
-      record.stopping = null;
+      if (record.stopping === stopping) record.stopping = null;
       release();
     }
     if (!saved) return "unavailable";

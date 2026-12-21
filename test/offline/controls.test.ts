@@ -231,6 +231,22 @@ test("a run withdrawn while its start is being saved never acts: the Stop follow
   await waitFor(() => statuses(sessions, run.id)?.[1] === "done", "the next run to finish");
 });
 
+test("a repository run withdrawn while its start is being saved prepares no working copy (A-31)", async () => {
+  const store = createMemoryStore();
+  let prepares = 0;
+  const workspaces: Workspaces = { ...inertWorkspaces(), prepare: async () => (prepares++, { worktree: "/data/worktrees/fixed" }) };
+  const tools = createTools({ workspaces, container: createFakeRunner([]), log: () => {} });
+  const { sessions, agent } = setup({}, { workspaces, tools }, store);
+  store.delayMs = 20;
+  const run = await createRun(sessions, "racing", OWNER_ID, "c1-fixture/demo");
+  assert.equal(await sessions.stop(run.id, run.runId, OWNER_ID), "ok");
+  store.delayMs = 0;
+  await sleep(30);
+  assert.equal(prepares, 0, "no clone with the author's token while the Stop was being saved");
+  assert.equal(agent.opens, 0);
+  assert.deepEqual(statuses(sessions, run.id), ["stopped"]);
+});
+
 test("Resume waits for a free session: refused while a run runs or is queued; a free Resume starts once on the same conversation with the continuation message (C-03, Flow 7)", async () => {
   const first = createGate();
   const second = createGate();
@@ -340,6 +356,32 @@ test("a Stop whose save fails keeps what the reply did meanwhile: its deltas, th
   );
   assert.equal(runner.requests.length, 2, "the call made while the Stop was being saved ran once it was refused");
   assert.deepEqual(sessions.get(run.id)?.messages.slice(1).map((m) => `${m.role}${"status" in m ? `:${m.status}` : ""}: ${m.text}`), ["tool:ok: Exit code 0\nbuilt", "tool:ok: Exit code 0\n", "assistant: one two"]);
+});
+
+test("Stops of the running and the queued run made together are saved one after the other: the running reply acts on nothing until its Stop is known (A-31, C-03)", async () => {
+  const gate = createGate();
+  const { sessions, agent, store } = setup(gated({ long: gate }));
+  const run = await createRun(sessions, "long", OWNER_ID);
+  const queued = await sendRun(sessions, run.id, "queued", OWNER_ID);
+  await waitFor(() => sessions.get(run.id)?.partial === "long: first", "the reply to stream");
+  store.delayMs = 30;
+  const both = Promise.all([sessions.stop(run.id, run.runId, OWNER_ID), sessions.stop(run.id, queued.runId, OWNER_ID)]);
+  await waitFor(() => store.maxOverlap > 0, "the first Stop's save to begin");
+  // The reply completes while its Stop is being saved: that completion must count for nothing.
+  gate.release();
+  assert.deepEqual(await both, ["ok", "ok"]);
+  store.delayMs = 0;
+  assert.deepEqual(agent.cancelled, [1], "the running reply was cancelled");
+  assert.deepEqual(statuses(sessions, run.id), ["stopped", "stopped"]);
+  const saved = savedRun(store, run.id, run.runId);
+  assert.equal(saved?.state, "stopped");
+  assert.equal(saved?.outcome, undefined);
+  assert.equal(savedRun(store, run.id, queued.runId)?.state, "stopped");
+  assert.deepEqual(store.saved.get(run.id)?.messages.map((m) => m.text), ["long", "long: first", STOPPED_NOTICE]);
+  await waitFor(() => sessions.get(run.id)?.state === "idle", "the stopped execution to end");
+  const after = await sendRun(sessions, run.id, "after", OWNER_ID);
+  await waitFor(() => statuses(sessions, run.id)?.[2] === "done", "a later run to finish");
+  assert.equal(savedRun(store, run.id, after.runId)?.outcome, "done");
 });
 
 test("a Stop by an instance behind a newer saved epoch is fenced: nothing is saved or cancelled (A-31)", async () => {
