@@ -130,8 +130,8 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 
 - **Depends on:** M-03.
 - **Owns:** Sessions, DB, Shared.
-- **Work:** Bind Identity principal and repository to a durable run. Serialize creation, turn takeover and submission; commit message, ordered queued run and retry identity together. Reuse event sequence and fail-closed redaction for history, metadata and logs.
-- **Done when:** Bob claims, Edge closes (INV-1, INV-3, INV-4, INV-8), Ubuntu `npm run test:integration -- sessions`: Alice loses the acknowledgement, Bob claims, then Alice's exact retry returns her original receipt with no new work. Changed content and a separate new submission by Alice fail. Rollback leaves neither half; unsafe content is withheld.
+- **Work:** Bind Identity principal and repository to a durable run. Serialize creation, turn takeover and submission; commit message, ordered queued run and retry identity together. Reuse event sequence and fail-closed redaction for history, metadata and logs, first fixing the acronym-prefix masking gap tracked in [issue #31](https://github.com/dunalduck0/archon-lite/issues/31).
+- **Done when:** Bob claims, Edge closes (INV-1, INV-3, INV-4, INV-8), Ubuntu `npm run test:integration -- sessions`: Alice loses the acknowledgement, Bob claims, then Alice's exact retry returns her original receipt with no new work. Changed content and a separate new submission by Alice fail. Rollback leaves neither half; unsafe content is withheld. With issue #31's synthetic fixture, opaque values under `HTTPAuthorizationHeader`, `HTTPPrivateKeyPem` and `APIAccessTokenValue` become `[REDACTED]` in stored event metadata, audit details and cached payloads, including nested objects and arrays, while field names and numeric `tokenCount` stay intact.
 
 #### M-07 · Create, find and open a shared session
 
@@ -313,3 +313,4 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - 2026-12-21 PLAN UPDATED IN PLACE — Applied round-8 S1 and D4 for 6e82b31: M-26 encrypts the off-host backup to the escrowed key and allowlists its destination; M-16 checks the raw HTML response's headers.
 - 2026-12-21 PLAN UPDATED IN PLACE — Applied round-9 D4 and D5 for eeb583e: the backup key is escrowed off the host, the restore drill uses only the off-host copy and that key, and failed checks stop the transfer.
 - 2026-12-21 PLAN UPDATED IN PLACE — Applied round-10 S1 for 27ab086: the escrowed key is the passphrase-wrapped bundle, owner-only and kept apart from its passphrase, the backup and the Windows agent machine; the drill runs in the isolated restore.
+- 2026-12-21 PLAN UPDATED IN PLACE — Applied the native review finding for 722949a: M-06 fixes the acronym-prefix masking gap in issue #31 and checks the three affected fields in stored metadata, audit details and cached payloads.
