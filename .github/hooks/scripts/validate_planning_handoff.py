@@ -7,6 +7,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,7 @@ WRITE_TOOLS = frozenset(
     }
 )
 MAX_CONSECUTIVE_BLOCKS = 2
+EVAL_DEADLINE_SECONDS = 10
 PLAN_NO_WRITE_MARKER = "<!-- plan-feature:no-write -->"
 _FENCE_OPEN_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})([^\r\n]*)$")
 _FENCE_CLOSE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
@@ -51,17 +53,19 @@ _MILESTONE_ID_RE = re.compile(r"(?<![A-Za-z0-9_-])[MT]-\d{2}(?![A-Za-z0-9_-])")
 _HANDOFF_JSON_RE = re.compile(
     r"(?:^|\r?\n)```planning-handoff-json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?=\r?\n|\Z)", re.DOTALL
 )
-_ID_FIELDS = (
-    ("contracts", re.compile(r"^C-\d{2}$"), "C-XX"),
-    ("invariants", re.compile(r"^A-\d{2}$"), "A-XX"),
-    ("milestones", re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX"),
-)
+_CONTRACT_RE = re.compile(r"^C-\d{2}$")
+_LEGACY_INVARIANT_RE = re.compile(r"^A-\d{2}$")
+_INVARIANT_RE = re.compile(r"^INV-\d+$")
+_TABLE_RULE_RE = re.compile(r"^(?:\|[ \t]*)?:?-+:?(?:[ \t]*\|[ \t]*:?-+:?)+(?:[ \t]*\|)?$")
+_LEGACY_HEADERS = ("contract id", "component", "owning file", "callers")
 _SCHEMA_HINT = (
     "Expected trailing fenced block:\n```planning-handoff-json\n"
     '{"agent": "plan-feature", "status": "designed_not_enforced", '
     '"artifacts": {"agents": "<abs>", "design": "<abs>", '
     '"plan": "<abs>", "verification": "<abs>", "feature_plans": []}, '
-    '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```'
+    '"contracts": ["C-01"], "invariants": ["A-01"], "milestones": ["M-01", "T-01"]}\n```\n'
+    "For a design without C-XX/A-XX IDs, list exact plain-text names from its Component table in "
+    '"contracts" and its INV-N IDs in "invariants".'
 )
 
 
@@ -202,13 +206,92 @@ def _strip_code_fences(text: str) -> str:
     return "".join(out)
 
 
+def _plain(cell: str) -> str:
+    parts = re.sub(r"\[([^\[\]\n]*)\]\([^()\n]*\)", r"\1", cell).split("`")
+    # Odd segments are inline code; keep their characters literal.
+    cell = " ".join("".join(p if i % 2 else p.replace("*", "") for i, p in enumerate(parts)).split())
+    return cell if len(parts) > 1 else re.sub(r"^(__?)(.+)\1$", r"\2", cell)
+
+
+def _tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    def cells(line: str) -> list[str]:
+        s = line.strip()
+        return [c.strip() for c in s[s.startswith("|"): len(s) - s.endswith("|")].split("|")]
+
+    lines, tables, i = _strip_code_fences(text).splitlines(), [], 0
+    while i < len(lines) - 1:
+        if (
+            "|" in lines[i]
+            and not _TABLE_RULE_RE.match(lines[i].strip())
+            and _TABLE_RULE_RE.match(lines[i + 1].strip())
+        ):
+            rows, j = [], i + 2
+            while j < len(lines) and "|" in lines[j] and not _TABLE_RULE_RE.match(lines[j].strip()):
+                rows.append(cells(lines[j]))
+                j += 1
+            tables.append(([_plain(c).lower() for c in cells(lines[i])], rows))
+            i = j
+        else:
+            i += 1
+    return tables
+
+
+def _declared(prose: str, id_pattern: str) -> set[str]:
+    """IDs that open a line, list item, heading or table row, not passing mentions."""
+    return set(re.findall(
+        rf"^[ \t]*(?:[-*+][ \t]+|\d+\.[ \t]+|#{{1,6}}[ \t]+(?:[Ii]nvariant[ \t]+)?|\|[ \t]*)?[*_`]*({id_pattern})(?![\w-])",
+        "\n".join(_plain(line) for line in prose.splitlines()), re.M,
+    ))
+
+
+def _design_refs(text: str) -> tuple[str | None, set[str], set[str]]:
+    """Return the design format with its contract references and declared invariant IDs."""
+    text = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\n" * m[0].count("\n"), text, flags=re.S)
+    prose, tables = _strip_code_fences(text), _tables(text)
+    for header, rows in tables:
+        if all(any(h in c for c in header) for h in _LEGACY_HEADERS):
+            col = next(i for i, c in enumerate(header) if "contract id" in c)
+            contracts = {
+                _plain(r[col]) for r in rows
+                if col < len(r) and re.fullmatch(r"C-\d{2}", _plain(r[col]))
+            }
+            return "legacy", contracts, _declared(prose, r"A-\d{2}")
+    for header, rows in tables:
+        if len(header) >= 2 and header[0] == "component":
+            names = {_plain(r[0]).casefold() for r in rows if r and _plain(r[0])}
+            return "behavioral", names, _declared(prose, r"INV-\d+")
+    return None, set(), set()
+
+
+def _design_issue(text: str) -> str | None:
+    fmt, contracts, invariants = _design_refs(text)
+    if fmt is None:
+        return (
+            "docs/design-docs/design.md is missing component contracts: add the unified "
+            "Components and contracts table (Contract ID, Component, Owning file, Callers) or a "
+            "Component responsibilities table with INV-N system invariants."
+        )
+    if fmt == "behavioral" and not (contracts and invariants):
+        return (
+            "docs/design-docs/design.md needs at least one Component table row and one "
+            "INV-N system invariant."
+        )
+    return None
+
+
 def validate_planning_artifacts(root: Path) -> list[str]:
     issues, contents = [], {}
     for rel in ARTIFACT_KEY_MAP.values():
         p = root / rel
         if not p.is_file():
             issues.append(f"Missing required planning artifact: {rel}")
-        elif not (text := p.read_text(encoding="utf-8", errors="replace")).strip():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            issues.append(f"Cannot read planning artifact {rel}: {exc}")
+            continue
+        if not text.strip():
             issues.append(f"Empty planning artifact: {rel}")
         else:
             contents[rel] = text
@@ -230,11 +313,6 @@ def validate_planning_artifacts(root: Path) -> list[str]:
             "docs/design-docs/design.md is missing a Mermaid diagram block (```mermaid).",
         ),
         (
-            "docs/design-docs/design.md",
-            lambda t: has_tbl(t, ("contract id", "component", "owning file", "callers")),
-            "docs/design-docs/design.md is missing the unified Components and contracts table.",
-        ),
-        (
             "docs/exec-plans/active/plan.md",
             lambda t: bool(re.search(r"^#{1,3}\s+Milestones\b", t, re.I | re.M)),
             "docs/exec-plans/active/plan.md is missing a '## Milestones' section.",
@@ -253,6 +331,8 @@ def validate_planning_artifacts(root: Path) -> list[str]:
         ),
     )
     issues.extend(msg for rel, pred, msg in checks if rel in contents and not pred(contents[rel]))
+    if (design := contents.get(ARTIFACT_KEY_MAP["design"])) and (issue := _design_issue(design)):
+        issues.append(issue)
     for rel in TIMELESS_SPECS:
         if rel not in contents:
             continue
@@ -355,14 +435,38 @@ def validate_handoff_message(final_msg: str, raw_cwd: str, root: Path) -> list[s
                             f"('{fp}') does not exist."
                         )
 
-    for field, pat, label in _ID_FIELDS:
+    try:
+        design = (root / ARTIFACT_KEY_MAP["design"]).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        design = ""
+    fmt, contracts, invariants = _design_refs(design)
+    behavioral = fmt == "behavioral"
+    fields = (
+        ("contracts", None if behavioral else _CONTRACT_RE,
+         "component name" if behavioral else "C-XX", contracts),
+        ("invariants", _INVARIANT_RE if behavioral else _LEGACY_INVARIANT_RE,
+         "INV-N" if behavioral else "A-XX", invariants),
+        ("milestones", re.compile(r"^[MT]-\d{2}$"), "M-XX or T-XX", None),
+    )
+    for field, pat, label, known in fields:
         if not isinstance(val := parsed.get(field), list) or not val:
             issues.append(
                 f"`planning-handoff-json.{field}` must be a non-empty list of {label} strings."
             )
-        elif bad := [repr(x) for x in val if not isinstance(x, str) or not pat.match(x)]:
+        elif bad := [
+            repr(x) for x in val
+            if not isinstance(x, str) or not x.strip() or (pat and not pat.match(x))
+        ]:
             issues.append(
                 f"`planning-handoff-json.{field}` has invalid {label} entries: {', '.join(bad)}."
+            )
+        elif known is not None and (
+            missing := [repr(x) for x in val
+                        if (" ".join(x.split()).casefold() if pat is None else x) not in known]
+        ):
+            issues.append(
+                f"`planning-handoff-json.{field}` entries not found in "
+                f"docs/design-docs/design.md: {', '.join(missing)}."
             )
     return issues
 
@@ -453,8 +557,10 @@ def _check_design(
     }
 
 
-def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
-    """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
+def _hook_context(
+    payload: dict[str, Any], agent: str | None
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """Return the checked author and its turn, or None when the stop needs no check."""
     if isinstance(agent, str) and agent.strip():
         target = agent.strip() if agent.strip() in TARGET_AGENTS else None
     else:
@@ -467,16 +573,7 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
             None,
         )
     if target is None:
-        return {}
-
-    direct = next(
-        (
-            payload[k].strip()
-            for k in ("last_assistant_message", "response")
-            if isinstance(payload.get(k), str)
-        ),
-        None,
-    )
+        return None
     turn = _load_turn_events(
         payload.get("transcriptPath") or payload.get("transcript_path"),
         author_id=payload.get("agent_id") or payload.get("agentId") or "",
@@ -488,8 +585,27 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
                 break
             blocks += 1
     if blocks >= MAX_CONSECUTIVE_BLOCKS or (not turn and payload.get("stop_hook_active") is True):
-        return {}
+        return None
+    return target, turn
 
+
+def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[str, Any]:
+    """Evaluate a Stop / SubagentStop hook payload and return `{}` or a block decision."""
+    ctx = _hook_context(payload, agent)
+    return {} if ctx is None else _evaluate_context(payload, *ctx)
+
+
+def _evaluate_context(
+    payload: dict[str, Any], target: str, turn: list[dict[str, Any]]
+) -> dict[str, Any]:
+    direct = next(
+        (
+            payload[k].strip()
+            for k in ("last_assistant_message", "response")
+            if isinstance(payload.get(k), str)
+        ),
+        None,
+    )
     final_msg = direct if direct is not None else _extract_final_message(turn)
     raw_cwd = str(payload.get("cwd") or os.getcwd())
     root = Path(_clean(raw_cwd)).resolve()
@@ -541,16 +657,71 @@ def evaluate_hook(payload: dict[str, Any], *, agent: str | None = None) -> dict[
     }
 
 
+def _json_object(text: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _evaluate_isolated(payload: dict[str, Any], agent: str | None) -> dict[str, Any]:
+    """Run the checks in a child with a deadline so a slow or crashing check blocks the stop.
+
+    The child reports its retry bookkeeping before checking, so the parent does no unbounded
+    work. Without that report the retry limit is unknown, and the stop is allowed.
+    """
+    cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "--evaluate"]
+    try:
+        proc = subprocess.run(
+            cmd + (["--agent", agent] if agent else []), input=json.dumps(payload),
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            timeout=EVAL_DEADLINE_SECONDS,
+        )
+        out, failure = proc.stdout, "" if proc.returncode == 0 else "did not complete"
+    except subprocess.TimeoutExpired as exc:
+        out, failure = exc.stdout, f"did not finish within {EVAL_DEADLINE_SECONDS} seconds"
+    except (OSError, ValueError):
+        out, failure = "", "did not complete"
+    if isinstance(out, bytes):
+        out = out.decode("utf-8", errors="replace")
+    lines = [_json_object(x) for x in (out or "").splitlines()[:2]]
+    checked = lines[0].get("checked") if lines and lines[0] is not None else None
+    if not failure and len(lines) == 2 and isinstance(lines[1], dict):
+        return lines[1]
+    if checked is not True:
+        return {}
+    return {
+        "decision": "block",
+        "reason": (
+            f"Handoff verification {failure or 'did not complete'}, so this handoff is unchecked. "
+            "Check that the saved documents are concise and well formed, then retry. Report a "
+            "repeated failure as a tool failure, not a design blocker."
+        ),
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--agent", default=None)
+    parser.add_argument("--evaluate", action="store_true")
     try:
-        cli_agent = parser.parse_known_args(argv)[0].agent
-        raw = sys.stdin.read()
+        args = parser.parse_known_args(argv)[0]
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         payload = json.loads(raw) if raw.strip() else {}
-        result = evaluate_hook(payload, agent=cli_agent) if isinstance(payload, dict) else {}
     except (Exception, SystemExit):
+        if "--evaluate" in (sys.argv[1:] if argv is None else argv):
+            return 1
+        args, payload = None, None
+    if not isinstance(payload, dict):
         result = {}
+    elif args.evaluate:
+        ctx = _hook_context(payload, args.agent)
+        sys.stdout.write(json.dumps({"checked": ctx is not None}) + "\n")
+        sys.stdout.flush()
+        result = {} if ctx is None else _evaluate_context(payload, *ctx)
+    else:
+        result = _evaluate_isolated(payload, args.agent)
     sys.stdout.write(json.dumps(result) + "\n")
     return 0
 

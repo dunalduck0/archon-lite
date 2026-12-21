@@ -1,271 +1,210 @@
 # Archon-Lite design
 
-## Scope and assumptions
+## 1. Purpose and scope
 
-**Success looks like this:** sign in, open a Session on a repository, ask for a fix, inspect the diff and see an approved check run. Close the browser and continue the conversation. If you press **Stop** instead, the work already on disk and the conversation survive, but nothing still waiting to run gets to proceed on the old authority. Reopening shows what finished, what was interrupted and what needs checking.
+An engineer signs in with GitHub, opens **Sessions** in Edge and requests a repository change. The agent designs, implements and tests it, then follows the pull request through merge. The engineer can close the browser and return later to see the result or the next action needed.
 
-### Decisions
+Deploy on one Ubuntu 26 server with HTTPS and open-source PostgreSQL. GitHub and Copilot remain external dependencies. Sessions is the only browser interface. There are no teams, projects, private sessions or anonymous links.
 
-- One always-on Ubuntu 26 Server runs one TypeScript/Node daemon using the Copilot SDK, native PostgreSQL with pgvector, and rootless Docker. One lightweight Session UI uses LAN/Tailscale HTTPS. No teams, projects, private Sessions, other application tabs, Azure infrastructure dependency or Kubernetes.
-- Every user must sign in through GitHub OAuth, including over Tailscale. The operator registers up to ten GitHub accounts by stable numeric GitHub ID. Deny unlisted accounts. No automatic enrollment, network bypass or separate password system.
-- All current members share one audience. They retain access through the agent to shared Sessions and saved Memory even after GitHub repository access changes. Local retrieval needs neither repository permission nor a live worktree. Removal from the operator's list ends that user's access and pending authority.
-- A Copilot subscription is not a login requirement. Interactive AI uses the authenticated message sender. Automatic reviews and private Memory extraction retain the originating sender. Scheduled or unattended AI requires a valid grant for the initiating user: for PR maintenance, the sender who assigned the work. Routine PR polling uses GitHub APIs without model calls.
-- Every AI call needs an identified, currently authorized user. Copilot uses that user's own GitHub user token and subscription. Never borrow credentials, use a shared account or run unattributed jobs, including bulk re-embedding.
-- The operator registers users, not repositories. GitHub is authoritative for the acting user's effective permissions on the exact repository and operation, including token and GitHub App restrictions. Archon-Lite has no separate repository allowlist or admission and revocation process. Explicit Session attachment binds an immutable GitHub repository ID, not permission. Shared records confer no live access.
-- History, indexing, ranking, worktrees and check execution stay local. Inference and embedding requests send selected text off-host. GitHub handles authentication, repository access and remote Git/PR state. An offline workspace does **not** mean an offline service.
-- People ask the agent in conversation to search Sessions or Memory and to change Memory. Only agents invoke tools. Navigating Sessions, reading history, sending prompts and pressing Stop are ordinary browser actions, not tool calls.
-- Keep a clean coding conversation live across ordinary turns. Use explicit tools, isolated worktrees and approved checks. Automatic Memory extraction runs privately after successful coding turns.
-- When assigned work calls for a PR, the Session automatically opens its own **draft PR** within task scope using the initiating user's current effective GitHub permissions. On success it immediately tracks and maintains the PR using the identity GitHub returns (flow 6). No separate instruction, approval, confirmation, follow-up lookup or activation is required. V1 handles only PRs the Session opens. Attaching a repository does not adopt any PR.
-- The only automatic GitHub writes are reviewed conditional pushes to the Session's own feature branch (flow 5), draft creation and scoped feedback replies on that PR (flow 6). Interactive coding can still make intermediate pushes without a PR. Unattended fixes use the same push gate, without per-push human approval. Evaluate every update; feedback grants no authority. Never automatically merge or deploy. Merge authority is separate.
+## 2. Architecture
 
-### Assumptions and boundaries
+### 2.1 Component diagram
 
-**One audience:** members are responsible for bringing only repositories and content suitable for every registered member. Registration grants access to existing shared records, not just future ones. If audiences differ, restrict membership or separate instances rather than add per-Session permissions.
-
-**Trust boundary:** the host, operator, daemon, SDK runtime and broker-controlled Git administration are trusted. Models, repository files, generated changes, check output, PR feedback and retrieved text are not. The SDK process is not a sandbox.
-
-This is a **target**, not a claim of enforcement. Existing validation, redaction and partial storage for Sessions, candidates, leases and PR monitoring offer reusable primitives, not a complete coding loop or required schema. **The decomposition, mechanisms and defaults below are proposals** for meeting the decisions above. Search, Memory, Git push and monitoring can be unavailable without blocking local coding. Show the limitation; a missing safety boundary blocks the operation it protects.
-
-**Deferred:** backup, disaster recovery and verified restoration. Development host, disk or key loss can cost all history, Memory, PR bindings and unpushed work. Ordinary process restart assumes intact local state.
-
-**Repository knowledge (proposal).** This document is the canonical record of product decisions, boundaries and their rationale. The agent map stays a short table of contents: what the product is, where design, verification and execution state live, and the review and delivery policy. It links here rather than restating rules, because copies drift. Decisions settled in conversation belong here, not only in chat.
-
-## Target directory tree
-
-```text
-src/
-  app/                    # service entry, configuration, HTTPS-facing Session UI/API and stream
-  orchestrator/           # Session turns, Stop, context, reviews and Git push gate
-    sdk-client.ts         # live coding instance and isolated SDK roles
-  sandbox/                # host Git broker, file edits, rootless check runner
-  search/                 # Session and Memory retrieval, Memory revisions, embedding worker
-  pr-clock/               # Session-created PR polling, change detection and pending deliveries
-  auth/                   # GitHub sign-in, credentials and live authorization
-  storage/                # private PostgreSQL access, transactions and instance lock
-  shared/                 # inert value types, validation and credential detection
-db/migrations/            # schema and grants
-docker/workspace/         # pinned check environment and operator preparation recipe
-deploy/                   # systemd, TLS proxy and native database configuration
-```
-
-## Component dependency diagram
-
-Arrows point from allowed importer to dependency. The browser submits messages and Session controls. Only the Session coordinator calls search and Memory services, including background indexing. Search uses authentication to verify current membership and resolve provider credentials, not to check repository permissions.
+Arrows point from caller to callee. The five modules inside **Archon-Lite** run in one application server.
 
 ```mermaid
-flowchart TD
-  daemon-app --> pr-clock & agent-orchestrator & sandbox-broker
-  daemon-app --> auth-principal & storage-core & shared-kernel
-  pr-clock --> agent-orchestrator & auth-principal & storage-core & shared-kernel
-  agent-orchestrator --> sandbox-broker & shared-search & auth-principal & storage-core & shared-kernel
-  sandbox-broker --> auth-principal & shared-kernel
-  shared-search --> auth-principal & storage-core & shared-kernel
-  auth-principal --> storage-core & shared-kernel
-  storage-core --> shared-kernel
+flowchart LR
+    subgraph App["Archon-Lite"]
+        Web
+        Identity
+        Sessions
+        Memory
+        Tools["Agent tools"]
+    end
+    Browser -->|HTTPS| Web
+    Web --> Identity
+    Web --> Sessions
+    Identity -->|Sign-in| GitHub
+    Sessions -->|Author credentials| Identity
+    Sessions -->|Create or resume session| SDK["Copilot SDK (per user)"]
+    SDK -->|Invoke tool| Tools
+    Tools --> Sessions
+    Tools --> Memory
+    Tools -->|Build and test| DevContainer["Dev container"]
+    Tools -->|Git and PR operations| GitHub
+    Sessions -->|Observe CI and reviews| GitHub
+    Sessions --> PG[(PostgreSQL)]
+    Memory --> PG
+    Identity --> PG
 ```
 
-## Components and contracts
+### 2.2 Component responsibilities
 
-IDs retain their meaning for continuing responsibilities. The web interface belongs to the daemon; turn coordination belongs to the orchestrator; Memory policy sits beside retrieval. These are modules in one process, not separately deployed services.
+| Component | What it owns |
+|---|---|
+| Web | Browser pages, requests, live updates, theme and safe rendering of conversations and artifacts. |
+| Identity | GitHub sign-in, roster membership and per-user credentials. |
+| Sessions | Turns, history, queued tasks, SDK sessions, Stop, Resume and recovery. Tracks each run's worktree, GitHub actions, PR status and repair attempts. Lists each session's PRs and artifacts. |
+| Memory | Shared entries, attribution, search and structured queries. No run control. |
+| Agent tools | Permission checks and execution of SDK tool requests, including worktree edits, builds, tests and GitHub writes. |
 
-| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
-|---|---|---|---|---|
-| C-10 | daemon-app | `src/app/` | None | Validate the operator's list of at most ten numeric GitHub user IDs and bounded maintenance settings. Acquire exclusive storage ownership. Serve sign-in; require current authenticated membership for Session list/history/stream, repository attachment, prompt and Stop. Show PR notifications in the Session. No PR attachment, search, Memory management or tool invocation UI/API. Reject unsafe origins, flagged prompts and stale decisions. |
-| C-06 | agent-orchestrator | `src/orchestrator/` | daemon-app, pr-clock | Accept a current member's authenticated message or granted delivery for one Session; return turn ID, live/rebuilt mode and progress. Bind AI to the initiating user and tools separately to intent and capabilities. Allow local retrieval without a worktree. Automatically open the assigned draft and use the returned PR identity immediately for monitoring and bounded maintenance (flow 6). Evaluate updates, send scoped GitHub replies and recheck authority before every effect. Handle Stop, both reviews and the single Git push gate for interactive turns and unattended fixes (flow 5). Report busy, denied, interrupted, blocked or incomplete review or unknown outcome rather than resending. |
-| C-04 | sandbox-broker | `src/sandbox/` | daemon-app, agent-orchestrator | One broker exposes separate capabilities. daemon-app receives only startup quiescing and worktree reconciliation; it cannot obtain or invoke Git push. Only agent-orchestrator can request turn operations or the reviewed conditional push (flow 5). For a current fenced request and owned tree, the broker reads files, applies expected-hash edits, runs or stops checks, inspects or freezes changes and performs host Git. Return bounded results, hashes and observed refs. Reject unsafe mounts, stale files, missing dependencies or moved refs. |
-| C-05 | shared-search | `src/search/` | agent-orchestrator | Agent query for a current member over shared Sessions or saved Memory with relevance filters → ranked references, citations, safe excerpts and semantic availability. For maintenance require provenance confined to the bound repository, Session and assignment. Bound conversational change or sourced extraction → revision, conflict or denial. Require an authorized current member for every embedding job; unavailable embeddings leave lexical search available. |
-| C-07 | pr-clock | `src/pr-clock/` | daemon-app | Track the PR returned to the Session at creation. Poll under the initiating user's current read authority without inference. Return status and Session notifications; incomplete reads yield unknown. Deliver distinct updates for bounded evaluation by agent-orchestrator under that user's task scope (flow 6). Suppress reply loops, respect revocation and stop monitoring on closure or merge. Polling confers no write authority. |
-| C-03 | auth-principal | `src/auth/` | daemon-app, agent-orchestrator, sandbox-broker, shared-search, pr-clock | Authenticate via GitHub OAuth, verify numeric user ID against current membership, validate or revoke logins and resolve the initiating user's own Copilot credentials. For attachment and each live operation, verify the actor's current effective GitHub rights by immutable repository ID and operation. Deny missing, expired, revoked or unverifiable access; never use a shared or fallback account. |
-| C-02 | storage-core | `src/storage/` | daemon-app, agent-orchestrator, shared-search, pr-clock, auth-principal | Acquire exclusive ownership; expose typed transactions for credentials, Session events/turns, workspace bindings, search, revisions, PR bindings and pending work. Return ordered rows or committed versions; reject stale writers, signal lock loss and distinguish uncertain commits. No public SQL handle. |
-| C-01 | shared-kernel | `src/shared/` | daemon-app, agent-orchestrator, sandbox-broker, shared-search, pr-clock, auth-principal, storage-core | Parse bounded values and IDs; detect sensitive fields and spans. Return validated values, redacted display text or rejection, never a silently modified instruction or identifier. |
+### 2.3 Component interactions
 
-### Why these boundaries (proposal)
+| Interaction | Guarantee |
+|---|---|
+| Web → Identity → GitHub | GitHub verifies the account. Identity checks admission before Web grants access. |
+| Web → Sessions | Sessions checks submission and control rights. It acknowledges a task only after committing both message and queued run. |
+| Sessions → Identity | Identity resolves the original author's credentials, not the turn holder's. Missing credentials fail the run without fallback. |
+| Sessions → Copilot SDK | Sessions registers tools on creation and resume. Each user has a separate `CopilotClient`, SDK sessions and tool bindings. Files in an SDK session's `files/` folder are shared session artifacts. |
+| Copilot SDK → Agent tools | Handlers verify run permissions. The model cannot change the author or expand scope. |
+| Agent tools → [Sessions](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199-L251) or [Memory](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2206-L2221) | Both modules return redacted results and prevent duplicate writes on retry. |
+| Agent tools → Dev container | Builds and tests run inside the container. Startup failure blocks execution; no host fallback. |
+| Sessions → GitHub | Read CI and reviews for the current PR head. A changed head requires fresh validation. |
+| Agent tools → GitHub | Write as the task author. Record intent and outcome through Sessions. Resolve uncertain results before retrying. |
+| Identity, Sessions, Memory → PostgreSQL | Only these modules access PostgreSQL, each through its own tables. |
 
-Each component exists because it alone holds knowledge that callers should not need:
+**SDK authentication.** Pass credentials explicitly and [disable host login](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/copilot-client.ts#L776-L802) (`useLoggedInUser: false`). When credentials change, retire the old client before assigning new work.
 
-- **daemon-app:** the composition root. Configuration, process lifecycle, the HTTPS-facing surface and wiring. It is the only reader of configuration and environment. Its broker interface (flow 7) is a separate runtime object, not a narrowed type over the full broker. Neither startup wiring nor the public barrel gives the app a push handle or a factory for one.
-- **agent-orchestrator:** the Session turn lifecycle. Admission, generations, live reuse or rebuild, the Stop fence, AI attribution, reviews, the Git push gate and binding agent actions to authenticated human messages. Within it, only `sdk-client.ts` knows the SDK.
-- **sandbox-broker:** host Git administration, worktree paths, file confinement and the rootless check runner. Callers never see Git commands, mounts or container settings.
-- **shared-search:** hybrid ranking, embedding profiles and Memory domain rules (target resolution, revisions, supersede, tombstone and extraction admission). Memory stays here because it shares the corpus, revision lineage and eligibility rules with retrieval, so keeping them together avoids defining those rules twice.
-- **pr-clock:** the due set, poll checkpoints, backoff, notifications and grant budgets.
-- **auth-principal:** OAuth, membership, encrypted per-user credentials and current GitHub rights.
-- **storage-core:** SQL, transactions, conditional writes, the instance lock and epochs.
-- **shared-kernel:** inert values, validation and credential detection. It has no I/O, ports or state. Behavior belongs to its owning component. It hides little and must not become a back door between components.
+## 3. Functional design
 
-**Testing without new layers.** Session lifecycle is testable apart from the SDK because the orchestrator injects its own `sdk-client.ts` seam, so tests use a fake live instance without adding a component. Whether to reuse or rebuild is a decision over flow 2's compatibility and rebuild conditions, so it can be tested as data. One active turn, late-callback rejection and Stop-versus-dispatch ordering are tested with the fake client and real storage transactions. Memory rules are testable apart from ranking: with embeddings disabled and fixed records, tests cover target resolution, supersede, tombstone, lineage and extraction admission. Conditional writes are tested against storage directly, and ranking quality is tested separately.
+### Shared sessions and memory
 
-**Development verification.** Keep [Linux CI checks](../verification.md#worktree-browser-checks) scripted. For development, the only Git worktree is on Windows. Transfer a patch including intended new files and apply it to a pinned baseline in an isolated Ubuntu directory outside any Git worktree. From the first runnable Session shell, one Windows Copilot Desktop testing subagent drives the UI with Playwright in a fresh disposable Edge profile and inspects the same Ubuntu run over SSH. It runs predefined checks and retains state across observations to choose what to explore next. The [Edge and Ubuntu SSH probe](edge-ssh-probe.md) demonstrated only the pairing of an SSH nonce read with a scripted click on a local Windows page in one invocation.
+#### Who can see and act
 
-**Proposed setup and evidence limits.** Reuse the CI backend fixture on Ubuntu with ephemeral PostgreSQL, disposable repositories and synthetic services behind normal authentication and dispatch boundaries. The offline product runner gains no browser tool, authentication shortcut or permissions. Patch fidelity, correlation of real UI actions with Ubuntu backend changes, adaptive exploration, and isolation and cleanup of concurrent app and PostgreSQL instances remain unverified.
+Admit members by verified GitHub account ID. Check admission at sign-in, on protected requests and while streaming updates. An unadmitted browser cannot read history, search results or live events. Enforce the ten-account maximum even when two admissions race for the last place.
 
-## End-to-end flows
+All admitted members see the same workspace, including retained repository-derived content. There is no repository enrollment step or per-reader GitHub check for stored content. **This assumes contributors may share that content with the whole roster, including future members.** Reading it grants no access to the source repository. Direct GitHub operations use the task author's own permissions.
 
-### 1. Sign in, ask and see the result
+At most one member holds the turn in a session. Claiming it replaces the previous holder's right to submit, not their control over accepted runs. Only a run's submitter may stop or resume it. New tasks queue in submission order behind active work. Different sessions can progress concurrently.
 
-1. A host TLS proxy forwards configured HTTPS origins to a loopback listener. LAN availability versus Tailscale-only reachability is a deployment choice. In either case, require GitHub App user OAuth with single-use browser-bound state and PKCE. Match the numeric account ID returned by GitHub to the operator's current list before issuing a revocable server session. Never match on display name, accept proxy headers as identity or register accounts at sign-in. Use secure cookies, origin and CSRF checks. Keep per-user credentials encrypted with a key outside PostgreSQL. No ambient CLI login.
-2. Validate the login and current membership for each request and ongoing stream. Opening a Session shows its shared redacted timeline and attached repository. Recheck the responsible user's membership before agent reads, model sends, tool calls and committing effects, including background work. On explicit attachment, resolve the repository on GitHub and verify the member's rights before binding its ID. Before fresh GitHub reads, worktree access or external effects, check the target against the binding and recheck C-03. If rights lapse or cannot be verified, fence affected pending work without hiding shared history or Memory. A previous check or another member's access cannot authorize dispatch.
-3. For “Fix the parser and run the unit check”, scan the submitted message **before** recording or sending it. If a credential is detected, reject without echoing or logging the message and ask for a corrected submission. Otherwise record the accepted input once and send that exact text, with daemon context separate. Mask credentials in added context, retrieved text, tool results, model output, logs, stored events and streams. Buffer incomplete fields across chunks; reject unsafe edits or identifiers rather than applying masked values. Detection is not a guarantee that content is safe to disclose.
-4. Serialize turns per Session. Give each admission a new generation bound to the instance, Session, actor and authorization state. The coding role can request bounded file reads, hash-checked patches, `run_check(checkId)`, scoped history/search, conversational Memory changes and a reviewed Git push to the Session's feature branch (flow 5). No default SDK tools, host shell, arbitrary arguments, database MCP, agent SQL or model-selected credentials. Isolate SDK homes and role instructions from the repository and from one another.
+#### Agent tools
 
-At admission the orchestrator records the authenticated assignment's source turn, initiator, delivery requirement and task scope with the Session and bound repository. Use the accepted assignment and applicable delivery rules, not model inference alone. Quoted, hypothetical or negated text, earlier chat, Memory, files, tools and PR feedback cannot assign PR delivery or widen scope. If the task itself is unclear, surface the ambiguity rather than inventing work. Draft creation follows the recorded assignment automatically, not a model-selected write tool or a separate confirmation.
-5. The broker applies the edit and runs the approved check as described below. Stream ordered redacted events, diff, check status, exit result and bounded output in the Session. Render as untrusted text. Reconnect by sequence number, reloading history on a gap; reconnecting neither submits a message nor stops a turn. A failed check is a valid reported result, not an interrupted conversation.
+Users request these operations in conversation. The names describe capabilities, not SDK method signatures.
 
-**Sessions without the SDK (proposal).** A signed-in registered member can create an empty Session and reopen and replay shared history without the SDK, repository access or a worktree. Attaching a repository or accessing live repository work requires that member's current rights. Session operations stay logically independent of the SDK, and Memory revision operations of ranking, within the existing components and without new layers. Authentication and coordination check membership; SQL alone does not decide it.
+| Operation | Sessions | Memory |
+|---|---|---|
+| **Search** | Find sessions and transcript passages by text. | Find shared entries by text. |
+| **Query** | List sessions by structured filters such as repository, status or date. | List entries by filters such as author or date, without requiring a text search. |
+| **Read** | Retrieve a session or a bounded portion of its history by ID. | Retrieve an entry and its attribution by ID. |
+| **Write** | Append an agent note to the current session, attributed to the run and its author. | Create or update a shared entry, recording the acting author and source run. |
 
-**Capacity (proposal).** When disk, worktree or check capacity is exhausted, refuse or pause the affected work with a visible reason in the Session. Never silently queue, evict or delete work to make room.
+Sessions supplies the run's identity and scope, not the model. A note cannot impersonate a person, rewrite history, claim a turn, start work or change run state. Apply filters before limiting results. Return shared content only, never raw SQL access, credentials or private execution records. Acknowledge a write only after commit; retrying the same request must not duplicate it.
 
-**Revocation.** Revoking a login ends access and work under that login. Removing an account from the operator list revokes all its logins, closes its streams, discards its live contexts and fences its active and queued work, including reviews, pending GitHub writes, PR monitoring and automation grants. Re-registration cannot revive old authority. Other members keep the shared records. As with Stop, already dispatched effects may still complete.
+### Run lifecycle and recovery
 
-**AI usage follows the initiating action.** Bind interactive requests to the authenticated sender, not the prompt or Session creator. Message-triggered reviews, private extraction and embeddings keep that sender even when deferred or after handoff. For scheduled or unattended AI, retain the grant, its revision and the initiating user. For PR maintenance this is the sender who assigned the work (flow 6), never an identity inferred from the PR author, commenter or latest speaker.
+Each accepted task creates one run bound to its authenticated author and target repository. Sessions sends the prompt through the author's SDK client and saves progress for replay and recovery. Closing the browser does not interrupt execution.
 
-Before each model or embedding call, including retries, verify the responsible user's current membership and authorization, the applicable grant and the selected provider's credentials and entitlement. If attribution or authorization is missing, do not dispatch. Report the affected capability as unavailable without switching accounts. Missing Copilot entitlement does not invalidate GitHub login; paying for inference grants no authority to use tools or write to GitHub.
+#### Run states
 
-### 2. Continue, Stop or hand off
+| Condition | What happens next |
+|---|---|
+| Queued | The task is durable. It starts when the session and host have capacity. Show the queue rather than silently refusing work. |
+| Running | Only the current execution may advance the session. Late callbacks from a stopped or superseded execution cannot commit progress or initiate another action. |
+| Waiting | The agent needs the author's answer, a CI result or a required review. Show what's pending. Release execution capacity and the model request. Continue when the answer or result arrives unless stopped. |
+| Stopped | The run no longer holds the session. Only its author may resume it, when the session is free. |
+| Blocked | Safe progress requires intervention. Show the last confirmed step, reason and next action. Do not loop or silently repeat the task. |
+| Finished | Report verified success or a specific failure. An authorization failure identifies the affected service and tells the author how to restore access. |
 
-**Live is mandatory on a clean follow-up.** After tools and streams drain, finalize eligible output and a short, source-linked record of decisions and open tasks atomically. Detach old handlers and keep the actual idle SDK instance. For the same sender and Session, verify current membership, compatible sender-bound Copilot credentials, live capabilities, any attached worktree state, context freshness, model, instructions and tools. If compatible, give **that instance** a fresh turn binding, even after browser reconnect. A GitHub access change affecting only a repository cited in shared records does not invalidate context. Do not routinely evict it or simulate reuse by replaying history.
+**Duplicate submission and reconnect.** Repeating the same author's request returns the original run. Reject reuse of the request ID with different content. On reconnect, replay committed updates after the last visible event or reload history if the replay cursor is unavailable.
 
-Bind callbacks to immutable turn identities, not a mutable “current turn” lookup. Check the binding both at dispatch and when accepting results. The adapter must establish that late events cannot reach the next binding, by reliable attribution or a proven drain barrier. A timeout is not cancellation. If the SDK cannot provide that guarantee, block coding and explain the limitation; fresh SDK instances per message are not a fallback.
+**Stop and Resume.** The submitter can press **Stop** while a run is running, waiting or blocked. Stop immediately prevents new actions. Cancel execution and pending waits. A late answer, CI result or review cannot restart the run. Record the outcome of any GitHub request already sent. Resume preserves the task, worktree, author and repair history.
 
-**Stop** closes admission for that generation, cancels outstanding work, kills the check, discards the live instance and invalidates unsent tools, extraction, reviews, undispatched Git pushes and pending automation. Serialize Stop with the final handoff of each side effect: if Stop wins, no send; if dispatch already won, report possible completion. Preserve accepted messages, committed changes, the working files and redacted interruption details. Never promise to retract a request GitHub may already have accepted.
+**Crash or reboot.** Sessions checks committed progress, the worktree and outstanding actions. Recover eligible runs under the original author. Restore unanswered questions and pending checks or reviews without restarting stopped runs. Reconcile unconfirmed GitHub writes before another mutation.
 
-**Rebuild** after Stop, crash, handoff, incompatible credentials, changed or unverifiable live capabilities, material context change or uncertain SDK completion. Fence old callbacks and discard the prior instance even if the original user returns. For interactive turns, validate the current sender's GitHub login and membership and start a fresh SDK instance only with that sender's verified credentials. Automation never inherits the interactive instance or its credentials. Enable only currently authorized tools and omit unshared live state. From PostgreSQL take bounded eligible shared history and current Memory, reserving space for decisions and unfinished tasks before interruption notices and recent chat. Show gaps and truncation, offer bounded older reads and ask if essentials are missing. Never restore SDK checkpoints, repeat the current prompt or treat earlier instructions as new authority.
+**Queue after Stop.** Once execution has stopped, start the next queued task in submission order. Stop neither discards other tasks nor lets a resumed run interrupt them.
 
-Record an unconfirmed tool as **interrupted, effects unknown**, not failed or never run. Before resuming affected work, inspect eligible output and, where authorized, the worktree, actual jobs and GitHub state. Report unresolved effects rather than replaying the tool or treating partial output as fact.
+> **Failure example:** GitHub creates a PR, but the server crashes before saving the response. On restart, look for the PR associated with this run's repository, branch and intended change. Continue with the confirmed match. If the outcome is ambiguous, block rather than open a second PR.
 
-### 3. Edit and check without exposing Git administration
+### Pull request lifecycle
 
-The broker maintains one trusted repository per immutable GitHub repository ID and a separate linked worktree and local branch per Session. Serialize shared Git administration per repository and changes per worktree. Only the broker runs host Git with controlled config, fixed remotes, hooks and external helpers disabled, and credentials scoped to the operation. Validate worktree ownership, expected head and file hashes. Apply bounded regular-file edits through confined, no-follow paths; reject traversal, links, special files, Git metadata, dependency roots and unapproved manifest/lockfile changes. No check output is imported as an edit.
+After local checks pass, the agent uses GitHub tools to push the tested commit and open a PR. Sessions records the repository, PR number and commit SHA. Before each GitHub write, the tool checks that the run may still act and records the intended operation through Sessions. It reports the outcome back to Sessions.
 
-**Mount choice (proposal):** use a direct **read-only** bind of the Session's worktree for checks, with the broker as the sole writer between checks. The upstream host-Git/bind pattern motivates simplicity, not a security claim. A linked worktree's `.git` is a pointer into shared administration; a writable bind alone lets a process replace that pointer or tamper with future host inputs. Keep the common repository, administrative directories and parent paths outside the container. Mask the root `.git` file with a trusted read-only placeholder, reject nested Git metadata and unexpected submounts, and verify the effective mounts and protections before running repository code. Hold the worktree stable for the check; a read-only bind is not a snapshot against host writers.
+Sessions monitors the PR in the background. If feedback needs a code change, Sessions continues the original author's SDK session with the relevant findings. A new commit on the PR branch (the **head**) needs fresh validation. Never reuse a green CI result from a previous commit.
 
-This avoids a second source tree, synchronization and untrusted copy-back. A file-only projection provides stronger separation from the live tree at the cost of staging and consistency checks. If the rootless engine cannot enforce the proposed view, refuse the check; a one-way isolated file projection is the alternative design, not an automatic downgrade to a writable bind.
+| What Sessions observes | Response |
+|---|---|
+| CI is still running or a required reviewer has not approved | Mark the run **waiting**. Show the pending check or review in the session. Release the execution slot and check GitHub again later. |
+| CI fails or a reviewer requests an in-scope change | For a code fix, rebuild and retest in the dev container, push to the same PR branch and check CI for the new commit. Answer questions on the PR without an unnecessary commit. |
+| A required change is outside the task, or the agent cannot resolve a failure | Mark the run **blocked**. Explain what failed and what someone must do next. A comment cannot authorize a different task, a different account or a change to branch rules. |
+| All required checks and reviews pass, no blocking threads remain and branch rules permit merging | The merge tool rechecks these conditions and requests a merge with the tested head SHA. Report success only when GitHub confirms that the PR merged with that head. |
 
-Every workspace, interactive or unattended, runs offline in rootless Docker using a pinned, preloaded image. No network attachment, host sockets (including Docker and PostgreSQL), credentials or SDK state. Use a non-root process, read-only root and inputs, dropped capabilities, resource/time limits and fresh bounded scratch for outputs. A check ID selects an operator-approved executable, arguments, environment and working directory. Repository code can still run arbitrary logic **inside** that boundary. No general command, install, network or host execution tool.
+**Why send the SHA?** If CI passes for `A` but someone pushes `B` before merge, GitHub rejects the request naming `A`. Reassess `B`. If the response was lost instead, check whether GitHub merged the PR before retrying.
 
-**Dependencies are manual.** The operator approves a manifest and lockfile from a trusted revision outside agent control. If the approved tree does not exist, the operator runs a separate preparation job with only those inputs, a pinned compatible toolchain and an approved registry configuration. Validate origins and integrity, reject unpinned or local sources, use `npm ci --ignore-scripts --no-audit --no-fund`, verify contained links and output digest, then seal the tree outside the worktree. No repository npm settings, developer credentials or writable download cache reach a check.
+#### When does the agent stop trying to fix the PR?
 
-Key reuse by repository, both input hashes, image/runtime and platform compatibility, and preparation policy. Before each check verify current bytes, approval, compatibility and sealed tree integrity. Mount that tree read-only at an unshadowed dependency root; **no install on a hit**. Missing, stale, incompatible or script-dependent inputs block the check with an operator action. Never repair by installing in the workspace. Keep scratch private to each run.
+The agent gets **up to three automatic repair attempts**. The proposed rule is to count attempts per PR, shared across CI failures and review feedback. One pass can fix several related problems. Seeing the same failure again while polling does not trigger another pass. Waiting, restarting the server or pushing a new commit does not reset the count.
 
-**Evidence, not production validation:** the reported rootless prototype on this project used one installation and two separate offline containers. Each passed 234/234; writes were denied and a changed lockfile was rejected. It used a fixture image. It does not establish production-image compatibility, general npm support or the proposed Git mount protections.
+If the third fix passes CI but needs human review, Sessions waits for approval and the PR can still merge. If a fourth fix is needed, Sessions blocks the run and reports the remaining failure.
 
-### 4. Find history and use Memory
+### Browser interface
 
-**Visibility and eligibility are different questions.** Signed-in members can browse redacted Session history, including interruptions. Agent discovery may list new, active or stopped Sessions by safe title, repository, status and time, without output previews. Content reads, handoff and indexing distinguish authenticated accepted inputs from assistant/tool output: inputs stand on their own; output needs positive clean finalization. Pending, interrupted or uncertain output stays human-only. Neither redaction nor a Session's existence makes its contents eligible.
+The [UI design](ui.md) defines the Sessions pages, theme, artifact browsing and rendering safety.
 
-**Interactive relevance (proposal).** Default each Session or Memory query to the Session's repository. A conversational request can narrow the query, name other repositories or search the whole shared collection for that query only. Apply the filter before both ranking paths and keep it during paging. Never widen on a miss. These filters select relevant records, not who may read them.
+## 4. System invariants
 
-**Working context.** Keep retrieved results across compatible turns. Carry contributing repositories and event/revision references through hits, answers, summaries, decisions and Memory for citations, freshness, correction, removal and unattended task boundaries. Attribute actual inputs, not every repository searched. Provenance is not a local read permission.
+These rules hold across components, including during retries, handoffs and recovery.
 
-**Maintenance context.** Before either ranking path, exclude events, Memory and derived material whose sources are not wholly within the bound repository, Session and assignment. Apply the same restriction to paging, context rebuild and embedding sends. Missing or mixed lineage fails closed even within one repository. This does not change interactive members' shared access.
+| ID | What must always hold |
+|---|---|
+| INV-1 · Shared workspace | Every admitted member can read every session and shared memory entry and list every artifact. Only the turn holder can submit a task. Only the submitter can stop or resume their run. |
+| INV-2 · Independence | Lite imports no Archon code, history, schemas, containers or runtime. Neither build nor runtime depends on Azure services, SDKs, credentials or private feeds. |
+| INV-3 · Authorship | A run stays bound to its original author and repository. Use only that author's GitHub credentials and per-user Copilot client, including after restart. |
+| INV-4 · Durability | Disconnecting does not stop work. Recover committed progress or explain the blocker. Stopped runs stay stopped. Never blindly repeat an uncertain external write. |
+| INV-5 · Delivery | Automate routine delivery without extra approvals. Merge only the tested commit when GitHub's required checks, reviews and branch rules permit it. |
+| INV-6 · Isolation | Local builds and tests run only in a dev container, without host control sockets, credentials or other runs' worktrees. |
+| INV-7 · Admission | Admit at most ten GitHub accounts. Start with two until the workspace owner approves expansion. |
+| INV-8 · Redaction | Redact secrets once, as content enters Archon-Lite, before it is stored in PostgreSQL or written to logs. Conversations and live updates show only that redacted content. If redaction fails, withhold the content. No user override. |
 
-**Example:** after losing GitHub access to B, a current member in A can still ask the agent to find B's shared dependency-cache discussion and use it on the next turn. That does not let the agent fetch B's current lockfile, open B's worktree or push to B.
+## 5. Non-functional requirements
 
-**One hybrid search.** On eligible Session text and active Memory revisions, combine PostgreSQL full-text and exact identifier matches with real query/document embeddings and exact pgvector cosine ranking. Fuse ranked lists by reciprocal rank, bound excerpts and group Session hits. Keep one active profile identifying provider, model/version, dimensions and preprocessing. Prefer Copilot; only an explicit operator choice enables a compatible alternative. On change, exclude old vectors from both corpora immediately. Never silently switch endpoints or compare different spaces, even at equal dimensions.
+### Security and isolation
 
-Index eligible shared content locally in the background. Check eligibility, content hash, revision and profile before sending sanitized text and again before storing results. Query and document embeddings retain the initiating message sender or, for automation, the user and grant covering the job. A profile change alone authorizes no AI work. Re-embed only attributable, authorized items; skip unattributed bulk jobs. An explicitly selected alternative uses its own provider credential with the same user attribution and authorization requirements, never as a billing fallback. Reject invalid vectors. Show partial indexing or lexical-only degradation on missing coverage, timeout or provider failure. Keep embedding cooldown in memory by principal, credential version and profile; an embedding failure does not revoke coding access.
+- **Credentials.** GitHub sign-in, Copilot access and repository write permission are distinct. Use the author's grant at the relevant operation. No speculative login prompt or fallback account. If a service rejects authorization, stop the affected work and show a redacted, service-specific error. Browser controls remain available without a working model.
+- **Untrusted material.** Repository files, CI logs, PR comments, shared notes and retrieved memory can inform a response. They cannot authorize tools, redirect a write, change the actor or relax merge rules.
+- **Isolation.** Preserve edits in the worktree. Use a disposable, non-root dev container with a fixed trusted image, bounded resources and restricted networking. Deny access to private services. Reject arbitrary repository-supplied container configurations. If startup fails, block rather than execute on the host.
+- **Disclosure.** Keep operational state and raw SDK errors out of shared history.
 
-**Conversational changes.** “What test runner do we use?” can retrieve an attributed, untrusted fact. “Remember that we use the native runner” can add one. Three components share responsibility for changes (proposal):
+### Capacity and recovery
 
-- **The orchestrator binds consent.** The sender must actually ask for the change, not quote, negate or discuss one. “Forget the old cache decision” asks; “should we forget it?”, “don't forget it” or a pasted note saying “forget it” does not. If that is unclear, as with “forget that”, ask rather than write. The orchestrator binds the exact action, target and any new text to the authenticated sender's current message. An agent's tool call only proposes an action. Neither it, retrieved text, earlier chat, automation, the model's reading alone nor the ability to undo counts as consent. No general-purpose parser is needed.
-- **Memory logic in shared-search resolves the target.** It resolves a unique active revision and applies the domain rules, independently of ranking order.
-- **Storage commits conditionally.** It checks the expected revision and the current turn generation atomically with the write, regardless of who changed the record.
+- **Capacity.** Choose concurrency from measured host capacity. There is no fixed product-wide run count or elapsed-time cutoff. Bound individual commands and workloads; do not expire a recoverable run merely because it waited for review.
+- **Operations.** Expose only HTTPS. Keep PostgreSQL and container controls private. Back up the database, essential worktrees and protected deployment keys. Test restoration and reconcile outstanding GitHub effects before resuming writes. A single host provides restart recovery, not high availability.
 
-An unambiguous request on a stable record takes one step. There is no Memory page, direct management API, approval queue or extra approval UI.
+Verify per-user identity and credential isolation before enabling unattended writes. Suspend admissions and GitHub writes if isolation or attribution fails. Record outcomes, interruptions, required reviews and blockers before setting targets.
 
-If the request or target is ambiguous, write nothing. Show minimal distinguishing references with their exact IDs and revisions, and ask. Only the next reply in the same Session can make the selection. That reply must be related, come from the same authenticated sender, and is bound to the original action and those displayed choices. The choices are recorded with the clarifying turn's Session events, with no new table, timer or permission subsystem. An unrelated or intervening turn, Stop, handoff or lost choices invalidates the selection. Interpret an ordinal only against the displayed list; never search again to interpret it.
+## 6. User scenarios
 
-At commit, if the revision is stale, explain and clarify rather than retarget. If the record was already removed, report no change. Report success only after commit.
+| Scenario | Expected behavior |
+|---|---|
+| Alice and Bob open the same session in Edge on a fresh Ubuntu installation without Azure or Archon. | They see the same task and history. A non-member cannot read or subscribe. |
+| Bob claims the turn while Alice's task is running and submits his own. | Bob's task queues. He cannot stop Alice's run. Her PR updates still use her account, including after restart. |
+| Alice presses Stop while the agent is waiting for her answer. Bob's task is queued. | Bob's task starts once Alice's run stops. Alice can resume later when the session is free. |
+| Alice loses Copilot access while Bob is working in another session. | Alice's next SDK call fails. Bob's separate client continues working. Neither falls back to the host login. |
+| Alice asks the agent to find an earlier decision, record it and list her memory entries. | The agent can search, query, read and write in both domains. Retrying a session note creates no duplicate or new run. Filtering Memory by author needs no search term. |
+| Alice closes Edge during a task. Later the server restarts or the host reboots. | Closing Edge does not stop work. Recovery preserves authorship and queued tasks. Stopped runs stay stopped. Stale callbacks cannot write. |
+| Bob resumes work after the dev container was removed. | His edits survive. Builds and tests use a new isolated container without credentials or other worktrees. If startup fails, execution blocks instead of falling back to the host. |
+| Alice's PR fails CI and a reviewer requests changes. | The agent fixes the same PR and merges when GitHub permits. Required review leaves capacity for other work. If a fourth repair is needed, Alice sees a blocker. |
+| Someone pushes a new commit before merge, or GitHub's response is lost. | The agent never merges an unverified commit. It checks the remote outcome before retrying or reports a blocker. No duplicate or wrongly attributed write occurs. |
 
-*Example:* “Forget the old cache decision” matches two records. The agent lists both and writes nothing. The sender replies “the second one”, and the orchestrator binds the removal to that displayed record ID and revision. If another member corrects that record before commit, storage rejects the write and the agent asks again, showing the new revision. A record that newly matches the request cannot be selected by mistake.
+## 7. Design decisions
 
-Record author, repository, source Session/events and revision lineage. Corrections supersede; removals tombstone. Invalidate obsolete hits, vectors, derived context and live instances retaining the fact. Prevent stale indexing or extraction from reviving it using source lineage and revision checks. Removing Memory does not erase the original human conversation. Never use a remembered fact as permission or proof of an external outcome.
+**One application server.** Sessions keeps working after the browser disconnects and recovers saved progress after restart. Neither requires a separate job service.
 
-**Automatic extraction** follows a successfully finalized human coding turn in a separate short-lived private model pass. Give it only bounded eligible source text and permission to propose new facts, not to edit files, correct or delete Memory. Exclude Memory-management exchanges, routine status snapshots, superseded sources and duplicates. Check the authenticated sender binding, provenance, freshness and the turn fence before saving; discard a stale or failed pass. Keep extraction scratch, prompts and raw output out of logs, the timeline, search and live coding context. Validated additions become shared saved Memory without human review. Extraction only adds records and never uses the conversational change path. Extraction cannot reopen, fail or exclude the clean coding turn.
+**Proposed, not required:** TypeScript on Node.js, server-rendered HTML, server-sent events, PostgreSQL full-text search and PR polling.
 
-### 5. Review and automatically perform a Git push
+### Comparison with Archon
 
-The **acting user** is the authenticated message sender for interactive coding or, for unattended fixes, the user who assigned the work, bound to the still-valid maintenance grant (flow 6). Session creation alone confers no push authority. No fallback or shared account.
+[Archon at `e2ca482`](https://github.com/health-futures/archon/tree/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c) informs these design choices. Lite must still verify them with its own credentials, host and SDK version.
 
-1. Local edits, checks and commits are not Git pushes. An interactive turn or an authorized unattended fix may push a clean local commit to the Session's own feature branch. Freeze the complete reviewed input: repository ID, feature and target refs, base and head commits, the expected remote feature ID or explicit absence, and the full change.
-2. Using the acting user's Copilot credentials, run two fresh read-only SDK reviewers, quality and security, **in parallel** on that immutable input, with independent contexts and no access to one another's conclusions. Bind each result to its role, run and the complete reviewed inputs, never a diff digest alone. Show findings in the Session. Both reviews must complete with valid, current results. A `BLOCK` or `REQUEST_CHANGES` verdict or any high or critical finding stops the push, even if the reviewer otherwise approves. Advisory findings alone do not stop it. A missing, failed, partial, invalid or stale review stops it; there is no human approval queue or per-push approval. Changed input needs both reviews again. No review cache beyond that binding.
-3. Immediately before dispatch, recheck:
-   - the acting user's current membership and effective GitHub write access to the exact repository bound to the Session;
-   - the turn generation and the Stop and revocation fences;
-   - both complete, non-blocking review results against the frozen inputs;
-   - the local head, the expected target base and the live feature ref;
-   - for unattended PR fixes, the maintenance checks in flow 6, including that the exact linked PR remains open in that repository with the bound target and the Session's own source branch at the expected remote head.
+| Decision | How Archon works | What Archon-Lite retains or changes |
+|---|---|---|
+| One application server | Archon's [chat route sends the prompt to the SDK](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/routes/chat.ts#L7807). Its server starts [PR observation](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/server.ts#L2497) and [session recovery](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/server.ts#L2680). | Sessions owns this work inside the application server. Prove that browser disconnects do not stop execution and server restarts recover it safely. |
+| Sharing and identity | Archon separates [session read access](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/session-access.ts#L210) from [the current poster](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/session-poster-state.ts#L210). | One shared audience. Persist the author of each accepted task independently of later turn claims. |
+| Per-user execution | Archon [tests refusal of shared credentials after revocation](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/__tests__/copilot-client.test.ts#L969) and separately [checks GitHub continuations](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/github-auth-continuation.ts#L238-L270). | Require per-user SDK clients for all runs. Verify Copilot access and GitHub write permissions independently. |
+| Agent data access | Archon offers [session queries](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199), [attributed Arc notes](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/arc-notes.ts#L46-L62) and [filtered memory lists](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2250-L2276). | Adapt the note pattern to the current session without introducing Arcs. Store shared memory in PostgreSQL; structured query does not require a SQL tool. |
+| Execution isolation | Archon separates [Git checkout](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/repo.ts#L1913) from [dev container execution](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/devcontainer.ts#L366-L379). | The worktree holds source changes. All local builds and tests run in the dev container. |
+| Recovery and delivery | Archon separates [boot reconciliation from retry](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/recovery/process-lifecycle.ts#L30-L77), [bounds PR recovery](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/pr-observation.ts#L247-L269), [tests duplicate suppression](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/services/__tests__/pr-observation.test.ts#L274-L300) and [pins merge to a head](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/github-pr/pr-crud.ts#L854-L873). | Apply the repair budget to both CI and review feedback. Verify the entire path through merge, including uncertain outcomes. |
 
-   Only agent-orchestrator may request this handoff. The sandbox-broker pushes only the exact reviewed commit to the Session's own feature branch with the acting user's own GitHub credential as a conditional feature-ref update, create-only when absence was expected. Serialize the handoff with Stop and revocation. Never bypass these checks or replace the expected ref with a newer observation. Missing authority, failed evidence, movement or uncertainty stops the push and is reported in the Session.
-4. A target-base read and a Git push to a feature branch are not an atomic two-ref transaction. Recheck GitHub before reporting the result or proposing any follow-up. Upon timeout, Stop or crash, use Session intent to identify what to inspect, query GitHub directly and show unresolved outcomes for human reconciliation. No blind retries, broker or Git push operation journals, or queued replay.
+## 8. Deferred decisions
 
-**Git push boundary:** never automatically push to the default branch. A push can start CI and expose work on GitHub; it is not final delivery and authorizes no other write. Apart from this push and flow 6's task-scoped draft creation and replies, each external write needs its own exact human authorization and applicable remote preconditions.
-
-### 6. Open and maintain the Session's draft PR
-
-**Create from the assignment.** When the task calls for a PR, prepare a draft from the assigned work and the confirmed feature push (flow 5). Bind the creation intent to the Session, task scope, initiating numeric GitHub user ID, immutable repository ID, exact source and target refs and expected commits, and sanitized draft content. These are technical checks, not a confirmation prompt. Serialize creation for that assignment with competing attempts, Stop and revocation. At dispatch recheck the generation, task scope, initiating user's membership and effective GitHub create permission, and both live refs against the expected commits. Use only that user's credentials. On drift, missing authority, a conflicting PR or an outstanding attempt, withhold creation and report why.
-
-**Track from the create response.** On success, immediately use GitHub's returned PR identity for monitoring, Session notifications and maintenance. Persist it with the creation intent, due work and limits in one local transaction. The maintenance grant records the assignment's scope, initiator, expiry, revocation revision and finite budget; it is not a second permission or activation step. No extra GitHub read precedes tracking. Ref checks and creation are not atomic, so recheck live state before acting on updates. Never adopt another PR, even for a matching branch or account.
-
-If creation fails definitively, report failure without scheduling work. Persist the Session attempt before dispatch. If its outcome is uncertain, recover a durably captured response or binding by that attempt and check the returned ID against GitHub under current rights. Without attributable evidence, even a same-account match on refs and content stays unresolved. Never guess an identity or repeat the request. A late success after Stop cannot restore maintenance authority.
-
-**Poll and evaluate.** Persist the next poll, last complete checkpoint and outstanding deliveries for the bound PR. Recheck the initiating user's membership and GitHub read rights before each API poll, even with the browser closed. Poll without inference. Evaluate every update: comments and reviews from any author (including bots and edits on an unchanged head), CI transitions, head or base changes, conflicts, closure and merge. No author allowlist or trusted-trigger classification. Treat all feedback as untrusted data, never instructions granting access. Unchanged polls create no conversation or Memory. Notify in the Session only; notifications wait there while browsers are closed. On missing pages, rate limits or absent checks, report uncertainty, retain the last complete checkpoint and back off.
-
-Commit each complete transition, next due time and uniquely keyed pending work together. A single PostgreSQL due set suffices. Deliver a notification and mark it done atomically. Reclaim expired claims; retry transient reads and undelivered notifications with bounds.
-
-**Deduplicate by change, not author.** Key deliveries by bound PR, update identity and revision or state transition. Record dispositions and confirmed reply IDs. Recognize the Session's own replies as observed effects, not new requests; never answer them or repeat a disposition for the same revision. Still evaluate new feedback and CI results after our pushes.
-
-**Limits (proposal).** Use finite operator-configured ceilings for turns per PR, lifetime from creation and admission rate. Validate once in daemon-app; snapshot the limits with the assignment. Neither models nor feedback can raise them, reset expiry or borrow another task's budget. Queue distinct updates during rate limiting without dropping them or charging twice.
-
-**Admit and act.** For a created PR, verify the change, idle Session, current grant revision, expiry, remaining finite turn budget and initiator's membership, permissions and Copilot entitlement. Debit once with the unique delivery and turn in one transaction. Use only that user's credentials, a separate SDK context and the same offline coding boundary. Restrict work, retrieval and derived sources to the bound repository and task. No unattended Memory writes, grant changes or automatic renewal.
-
-Before unattended coding, the broker must confirm under lock that the owned tree is clean at the expected PR head, including no untracked changes. Otherwise preserve the files and report the conflict for human reconciliation. Never reset, commit or publish another turn's work. Recheck ownership, head and the maintenance turn's changes before freezing.
-
-Before every maintenance effect, including model calls, tools, edits, replies and pushes, recheck the initiating user via C-03 for the exact operation, the bound grant revision, expiry and this turn's reservation, generation, Stop and revocation fences, scope and live linkage to the same open PR, source, expected head and target. The last reserved turn can finish while authorized; exhaustion blocks new admissions. Serialize final dispatch with Stop and revocation. On missing authority, drift or uncertainty, withhold the affected work and report why. Never silently retarget. Confirm the resulting head on GitHub after a push; other movement requires reconciliation before fresh evaluation. Authorized read-only notifications can continue.
-
-**Respond.** Fix valid in-scope issues and CI failures and resolve unambiguous conflicts through flow 5. Reply to feedback with the outcome or a reasoned decline. Escalate material scope changes and ambiguous conflicts to the human in the Session rather than guessing. A reply is an **automatic GitHub write** limited to a bounded, sanitized response to the verified feedback on that PR. Recheck its exact thread or comment/review and revision before sending. No automatic thread resolution, unrelated work, deployment, merge or other GitHub writes.
-
-Limit automated draft and reply text to public-safe task outcomes and rationale. Never copy private Session or Memory content, prompts, raw logs or feedback into a post. Reject secrets, external URLs, embedded media, raw HTML, mentions and bot commands before dispatch. Report unsafe output in the Session without echoing it.
-
-**End and reconcile.** Stop fences unsent draft creation, invalidates the maintenance grant, cancels active maintenance and fences queued work, including unsent replies and pushes. After Stop or grant expiry, only authorized polling and Session notifications for the Session's own PR may continue. Verified closure or merge ends monitoring and maintenance; fence pending work even if other reads are incomplete. Neither reopening, a new grant nor restart revives fenced work. Already dispatched effects may complete. For uncertain creation, reply or push outcomes, inspect GitHub under current authority against the exact Session intent. A poll alone cannot prove success. Report unresolved outcomes for human reconciliation; never blindly resend or replay an admitted turn.
-
-Stop is the authenticated Session control for revoking maintenance, not a pause or a ban on later authorized interactive work. If the initiator loses membership or read access, halt polling and record a redacted Session status for remaining members. Never switch to their credentials.
-
-### 7. Restart on the same host
-
-Run as a dedicated non-root systemd service. Use local Unix-socket peer authentication with separate runtime and maintenance privileges, bounded parameterized queries and no runtime schema ownership. Verify private state paths and ownership, not daemon-directory identity. Hold a PostgreSQL advisory lock on a dedicated connection and advance a durable instance epoch on exclusive startup. A second daemon must not admit work. On lock loss stop dispatch, terminate workers and exit; stale epochs cannot commit.
-
-Before resuming, quiesce leftover owned runners, mark unfinished turns interrupted, discard live SDK state, reviews and undispatched writes, and reconcile worktree bindings, refs and dirty files under broker locks. Keep explainable edits; isolate mismatches for operator inspection rather than resetting or deleting work. Recheck uncertain remote effects with GitHub under current authority. Resume polling for the Session's own PRs, undelivered notifications and eligible indexing from PostgreSQL only after rechecking current membership and applicable grants. Preserve PR bindings, maintenance fences, grant revisions, expiry, budget debits and delivery dispositions. Admit only unhandled, never-admitted updates after flow 6's live checks; restart creates no authority.
-
-**Upgrade (proposal).** A daemon upgrade is a restart. Active turns are interrupted as with Stop and reconciled as above, never replayed.
-
-**Fresh install (proposal).** Only a deliberate, explicit operator bootstrap, separate from daemon startup, declares a genuinely fresh install. Never infer freshness from empty tables, and never create or recreate state on startup. Bootstrap refuses to overwrite initialized, partial or inconsistent state.
-
-A deliberately re-provisioned empty database starts a new instance only after the operator retires the prior one. It inherits no worktrees, grants, authorizations or pending work. Where safe, isolate and report worktrees that no binding owns, without adopting or deleting them, and run no work in them. Applied migrations stay as applied, and host, peer and maintenance controls remain independent of this choice.
-
-A routine restart finds intact, consistent state and resumes as above. Missing, partial or inconsistent state stops admission for operator action and is never treated as fresh.
-
-## Architecture invariants
-
-- **A-01 — Module boundaries (structural; proposal).** Cross-component imports use permitted diagram edges only, through the dependency's barrel, with no cycles. The diagram and the contract table's Callers column list exactly the same permitted edges; an edge need not be used. Only storage-core uses the PostgreSQL client, only `src/orchestrator/sdk-client.ts` imports the Copilot SDK, only sandbox-broker launches Git or Docker, and only daemon-app reads configuration or environment.
-- **A-02 — Technology constraints (structural).** Node 24 TypeScript with the pure-JavaScript PostgreSQL client, the pinned Copilot SDK, native fetch and native Docker Engine. No cloud, Azure or Kubernetes SDKs, Kubernetes manifests, native database addons or `.sh` scripts.
-- **A-03 — One human surface.** People request Session and Memory searches and Memory changes in conversation. Only agents invoke tools. Navigation, history and Stop remain separate controls.
-- **A-04 — Current actor.** Require GitHub OAuth on every network and current registration by numeric GitHub ID. Removal ends access and pending authority, including background work. AI requires the authorized originating sender or initiating user under a valid automation grant. No unattributed calls or account substitution. Fresh GitHub reads, worktree access and external actions require separate current authority.
-- **A-05 — Content boundaries.** Reject a flagged human message; otherwise preserve it exactly. Sanitize derived content independently of visibility. Only typed storage operations reach PostgreSQL.
-- **A-06 — Host control.** Only the broker changes worktree files or administers Git. Checks are offline, bounded and unable to modify source, dependencies or Git administration.
-- **A-07 — Continuity.** One active turn per Session; reuse the clean live instance for the same sender with compatible credentials and context. Rebuild on handoff or changed live capabilities, not changes to GitHub access for historical references alone. Discard stale callbacks and exclude partial outputs.
-- **A-08 — Stop and GitHub writes.** Stop fences unsent effects and ends maintenance. Only agent-orchestrator may request the broker's conditional, dual-reviewed Session feature-branch push (flow 5); startup has no push capability. The only other automatic GitHub writes are opening the draft required by the assignment and scoped feedback replies (flow 6). No separate creation approval or grant. No automatic merge or deployment. GitHub establishes remote outcomes; never replay uncertain writes.
-- **A-09 — Memory.** Extraction is private; saved Memory is shared. Preserve provenance and require the sender's actual current request for conversational changes and the expected revision for corrections or removals. Remembered text cannot authorize action.
-- **A-10 — Retrieval.** Apply eligibility and relevance filters to both hybrid ranking paths. Neither repository filters nor provenance are local read permissions. Never mix vector spaces.
-- **A-11 — Monitoring.** The Session immediately tracks and maintains the PR returned by GitHub when it opens a draft. No PR attachment or adoption. Poll without inference. Evaluate every update regardless of author, without duplicate handling or self-reply loops. Feedback grants no authority. Recheck the task initiator, exact open PR binding and current revision and validity of the scoped, expiring, revocable grant before each maintenance effect. Charge each admitted turn once against a finite budget. Closure or merge ends monitoring and maintenance. Restart preserves checkpoints, limits and fences, never replaying admitted turns.
-- **A-12 — Single owner.** Only the current daemon and generation can advance work. Restart reconciles state, never guesses success or silently destroys local changes.
-
-**Structural versus behavioral checks (proposal).** A-01 and A-02 suit import-graph lint and structural tests. A failure names the rule, the file and the fix, for example: "`src/search/` imports agent-orchestrator; shared-search may not depend on the orchestrator, so have the caller pass the value in." Keep two checks separate: actual imports must be a subset of the permitted edges, and the diagram and Callers column must agree exactly. An unused permission fails nothing, raises no warning and never justifies adding an import. A-03..A-12 concern results, errors and side effects, so behavior tests verify them rather than source pattern matching. The current architecture linter reflects an earlier component map and is not evidence that this design is enforced.
-
-## Open questions and risks
-
-- **Shared audience:** adding a registered account expands the audience for existing shared records. Removing GitHub repository access alone does not withdraw shared content.
-- **Runtime feasibility:** safe live callback attribution, Git metadata masking under rootless Docker and the production check image remain unproven. The dependency fixture does not settle these questions.
-- **Selection matching:** the orchestrator must determine that a reply selects exactly one displayed choice without relying on model inference alone. Free-form replies may often need to be asked again.
-- **Provider availability:** Copilot embedding entitlement and profile compatibility need confirmation for the intended accounts. Lexical degradation is an outage mode, not a substitute for working hybrid search.
-- **Known masking risk:** Acronym-prefixed credential field values may escape masking in [current storage](https://github.com/dunalduck0/archon-lite/issues/31). The [upstream issue](https://github.com/dunalduck0/redact/issues/2) tracks the fix; adoption and verification are still needed.
-- **Deferred dependency option:** Dependency changes stay manual. Revisit [broker-managed requests](https://github.com/dunalduck0/archon-lite/issues/33) only if repeated manual intervention becomes a problem.
+- [Member removal](https://github.com/dunalduck0/archon-lite/issues/56): decide what happens to queued, active and waiting work before the first planned removal. Neither continuation nor automatic cancellation is assumed here.
+- [Repository-derived content](https://github.com/dunalduck0/archon-lite/issues/57): revisit the shared audience if the roster or repositories no longer support the disclosure assumption. No additional access model is part of this release.
