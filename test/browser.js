@@ -68,9 +68,9 @@ try {
     await choice(page, name).click();
     const colors = await page.evaluate(() => {
       const style = getComputedStyle(document.documentElement);
-      return { text: style.color, muted: style.getPropertyValue('--muted'), link: style.getPropertyValue('--link'), button: style.getPropertyValue('--button'), buttonText: style.getPropertyValue('--button-text'), background: style.backgroundColor, stop: style.getPropertyValue('--stop') };
+      return { text: style.color, muted: style.getPropertyValue('--muted'), link: style.getPropertyValue('--link'), button: style.getPropertyValue('--button'), buttonText: style.getPropertyValue('--button-text'), background: style.backgroundColor, stop: style.getPropertyValue('--stop'), surface: style.getPropertyValue('--surface'), keyword: style.getPropertyValue('--code-keyword'), string: style.getPropertyValue('--code-string'), number: style.getPropertyValue('--code-number'), comment: style.getPropertyValue('--code-comment'), passing: style.getPropertyValue('--passing'), pending: style.getPropertyValue('--pending'), failing: style.getPropertyValue('--failing') };
     });
-    for (const [foreground, background] of [[colors.text, colors.background], [colors.muted, colors.background], [colors.link, colors.background], [colors.buttonText, colors.button], [colors.buttonText, colors.stop]]) assert.ok(contrast(foreground, background) >= 4.5, `${name}: ${foreground} / ${background}`);
+    for (const [foreground, background] of [[colors.text, colors.background], [colors.muted, colors.background], [colors.link, colors.background], [colors.buttonText, colors.button], [colors.buttonText, colors.stop], ...['keyword', 'string', 'number', 'comment', 'passing', 'pending', 'failing', 'text', 'muted', 'link'].map(key => [colors[key], colors.surface])]) assert.ok(contrast(foreground, background) >= 4.5, `${name}: ${foreground} / ${background}`);
   }
   await page.evaluate(() => localStorage.setItem('archon-theme', 'invalid'));
   await page.reload();
@@ -87,6 +87,8 @@ try {
   assert.equal(await narrowTab.locator('#rail').isVisible(), true);
   await narrowTab.close();
   await page.goto(app.origin);
+  assert.equal(await page.locator('#new-session-box').isVisible(), true);
+  assert.equal(await page.getByRole('textbox', { name: 'First task' }).isVisible(), true);
   await page.getByRole('button', { name: 'New session' }).click();
   await page.waitForURL('**/sessions/*');
   const url = page.url();
@@ -281,6 +283,7 @@ try {
   assert.equal(await alicePage.locator('#files details[data-file-directory="reports"]').getAttribute('open'), '');
   assert.match(await alicePage.getByRole('link', { name: 'report.md', exact: true }).getAttribute('title'), /reports\/report.md · Alice/);
   await alicePage.locator('#files summary').filter({ hasText: 'reports' }).click();
+  assert.match(await alicePage.locator('#files [title]').first().evaluate(element => getComputedStyle(element).fontFamily), /monospace|Consolas/i);
   assert.equal(await alicePage.getByRole('link', { name: 'report.md', exact: true }).count(), 0);
   await alicePage.locator('#files summary').filter({ hasText: 'reports' }).click();
   await alicePage.getByRole('link', { name: 'report.md', exact: true }).waitFor();
@@ -578,6 +581,11 @@ try {
   assert.equal(await menu.locator('img,script,b,form').count(), 0);
   assert.equal(menuRequests.some(([url, method]) => url.includes('/pull-requests') && method !== 'GET'), false);
   assert.equal(github.state.calls.filter(item => item.operation === 'status').length, 2);
+  await alicePage.goto(sharedOrigin);
+  await alicePage.getByRole('textbox', { name: 'First task' }).fill('First task from the New session box');
+  await alicePage.getByRole('button', { name: 'New session' }).click();
+  await alicePage.waitForURL('**/sessions/*');
+  await alicePage.getByText('First task from the New session box', { exact: true }).waitFor();
   await alicePage.goto(sharedOrigin);
   await alicePage.getByRole('button', { name: 'New session' }).click();
   await alicePage.waitForURL('**/sessions/*');

@@ -110,7 +110,7 @@ async function walk(root, parts = [], depth = 0) {
     const full = join(current, name);
     const stat = await noLink(full);
     if (directory(stat)) result.push(...await walk(root, [...parts, name], depth + 1));
-    else if (file(stat)) result.push({ path, name, modifiedAt: stat.mtime.toISOString(), size: stat.size });
+    else if (file(stat)) result.push({ path, name, modifiedAt: stat.mtime.toISOString(), size: stat.size, createdAt: Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0 ? stat.birthtimeMs : stat.mtimeMs });
   }
   return result;
 }
@@ -127,12 +127,15 @@ function names(entries) {
     for (let index = 1; index < parts.length; index++) dirs.add(parts.slice(0, index).join('/'));
   }
   for (const [path, values] of grouped) {
-    const collision = values.length > 1 || dirs.has(path);
-    for (const entry of values) {
-      if (!collision) { entry.displayName = entry.name; continue; }
-      const suffix = `${entry.actor.login || entry.actor.id}-${entry.sdkSessionId.slice(0, 8)}-${entry.id.slice(-8)}`;
+    values.sort((a, b) => a.createdAt - b.createdAt || (a.registeredAt || '').localeCompare(b.registeredAt || '') || a.id.localeCompare(b.id));
+    for (const [index, entry] of values.entries()) {
+      if (index === 0 && !dirs.has(path)) { entry.displayName = entry.name; continue; }
       const extension = extname(entry.name);
-      entry.displayName = `${extension ? entry.name.slice(0, -extension.length) : entry.name} (${suffix})${extension}`;
+      const stem = extension ? entry.name.slice(0, -extension.length) : entry.name;
+      let number = index + 1;
+      let candidate = `${stem}-${number}${extension}`;
+      while (grouped.has(path.slice(0, path.lastIndexOf('/') + 1) + candidate) || dirs.has(path.slice(0, path.lastIndexOf('/') + 1) + candidate)) candidate = `${stem}-${++number}${extension}`;
+      entry.displayName = candidate;
     }
   }
   return entries;
@@ -142,7 +145,7 @@ export async function sdkFiles(base, registrations) {
   for (const entry of registrations) {
     const current = await root(base, entry);
     if (!current) continue;
-    for (const value of await walk(current)) values.push({ ...value, id: id(entry, value.path), sessionId: entry.sessionId, runId: entry.runId, sdkSessionId: entry.sdkSessionId, actor: entry.actor, ...sdkFileKind(value.name) });
+    for (const value of await walk(current)) values.push({ ...value, id: id(entry, value.path), sessionId: entry.sessionId, runId: entry.runId, sdkSessionId: entry.sdkSessionId, actor: entry.actor, registeredAt: entry.createdAt, ...sdkFileKind(value.name) });
   }
   return names(values.sort((a, b) => a.path.localeCompare(b.path, 'en') || a.actor.id.localeCompare(b.actor.id, 'en') || a.sdkSessionId.localeCompare(b.sdkSessionId, 'en')));
 }

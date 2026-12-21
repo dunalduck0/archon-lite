@@ -95,10 +95,13 @@ test('M-35 Stop/Resume and author answer reuse latest durable ID, generation too
   assert.equal(question.state, 'pending');
   await sessions.claim(id, bob);
   const queued = await sessions.submit(id, 'Bob', 'bob', bob);
+  assert.equal(queued.state, 'queued');
+  await sessions.stop(id, run.id, alice);
   await prompt(r, 2);
-  const answer = await sessions.answer(id, run.id, 'answer', 'yes', alice);
-  assert.equal(answer.state, 'queued');
   await sessions.stop(id, queued.id, bob);
+  await sessions.resume(id, run.id, alice);
+  const answer = await sessions.answer(id, run.id, 'answer', 'yes', alice);
+  assert.equal(answer.state, 'active');
   await prompt(r, 3);
   assert.equal(r.calls[3].type, 'resume');
   assert.equal(r.calls[3].sdkId, 'latest');
@@ -124,7 +127,7 @@ test('M-35 filters unrelated registrations and never borrows a revoked author cl
   await sessions.resume(id, run.id, alice);
   await state(sessions, id, run.id, 'failed');
   assert.equal(r.calls.length, 2);
-  assert.equal((await sessions.load(id)).runs[0].reason, 'Copilot SDK unavailable: usable credentials were not found.');
+  assert.match((await sessions.load(id)).runs[0].reason, /Copilot SDK unavailable: usable credentials were not found\. Sign in again.*Copilot access/);
   await sessions.close();
 });
 

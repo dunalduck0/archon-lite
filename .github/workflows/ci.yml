@@ -25,6 +25,8 @@ jobs:
           set -euo pipefail
           if [[ -f package.json ]]; then
             npm ci
+            docker pull node@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f
+            export WORKTREE_DOCKER_TEST=1
             npm test --if-present
             npm run typecheck
             npm run test:sdk-lifecycle

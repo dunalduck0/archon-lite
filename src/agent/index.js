@@ -10,7 +10,7 @@ const timeout = (promise, ms = 15000) => {
 };
 const reason = (error) => {
   const message = String(error?.message || '').toLowerCase();
-  if (/credential|auth|token|login|unauthor/i.test(message)) return 'Copilot SDK unavailable: usable credentials were not found.';
+  if (/credential|auth|token|login|unauthor/i.test(message)) return 'Copilot SDK unavailable: usable credentials were not found. Sign in again to GitHub in Sessions and check that your account has Copilot access.';
   if (/cannot find|not found|module|package/i.test(message)) return 'Copilot SDK unavailable: package or runtime was not found.';
   if (/timeout/i.test(message)) return 'Copilot SDK unavailable: runtime startup timed out.';
   return 'Copilot SDK unavailable: runtime startup failed.';

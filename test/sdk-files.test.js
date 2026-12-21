@@ -102,6 +102,8 @@ test('M-24 merged protected file tree preserves collisions, original names, meta
   assert.notEqual(same[0].displayName, same[1].displayName);
   assert.equal(same[0].name, 'report.md'); assert.equal(same[1].name, 'report.md');
   assert.deepEqual(same.map(item => item.actor.id).sort(), ['alice', 'bob']);
+  assert.equal(same.find(item => item.actor.id === 'alice').displayName, 'report.md');
+  assert.equal(same.find(item => item.actor.id === 'bob').displayName, 'report-2.md');
   assert.ok(same.every(item => item.modifiedAt && item.runId && item.sdkSessionId));
   assert.deepEqual((await restored.listFiles(reader)).map(item => item.id), list.map(item => item.id));
   const a = same.find(item => item.actor.id === 'alice');
@@ -109,7 +111,7 @@ test('M-24 merged protected file tree preserves collisions, original names, meta
   assert.equal((await restored.openFile(reader, a.id, 'source')).content, 'unredacted token=plain');
   assert.equal((await restored.openFile(reader, `reports/${a.displayName}`)).content, 'unredacted token=plain');
   assert.equal((await restored.openFile(reader, encodeURIComponent(`reports/${a.displayName}`))).content, 'unredacted token=plain');
-  await assert.rejects(restored.openFile(reader, 'reports/report.md'), status(404));
+  assert.equal((await restored.openFile(reader, 'reports/report.md')).content, 'unredacted token=plain');
   assert.equal((await restored.openFile(reader, same.find(item => item.actor.id === 'bob').id)).content, 'Bob');
   assert.equal(JSON.stringify(list).includes(base), false);
   assert.equal(JSON.stringify(list).includes('token=plain'), false);

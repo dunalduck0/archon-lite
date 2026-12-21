@@ -203,8 +203,9 @@ async function writable(path, root = path) {
     for (const name of await readdir(path)) await writable(join(path, name), root);
   } else if (!contained(join(root, '.git'), path)) await chmod(path, 0o666);
 }
-export function dockerArguments(args, context, { image = 'node:24-bookworm', memory = '512m', cpus = '1', pids = 128, uid = '1000:1000' } = {}) {
-  if (typeof image !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,199}$/.test(image) || !/^\d{1,5}:\d{1,5}$/.test(uid) || uid.split(':').some(value => Number(value) === 0) || !/^\d{1,4}m$/.test(memory) || !/^\d+(\.\d+)?$/.test(cpus) || Number(cpus) <= 0 || !Number.isSafeInteger(pids) || pids < 1 || pids > 1024) throw fail(503, 'Worktree container configuration is unavailable.');
+export const WORKTREE_IMAGE = 'node@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f';
+export function dockerArguments(args, context, { image = WORKTREE_IMAGE, memory = '512m', cpus = '1', pids = 128, uid = '1000:1000' } = {}) {
+  if (typeof image !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,199}$/.test(image) || !/^.+@sha256:[a-f0-9]{64}$/.test(image) || !/^\d{1,5}:\d{1,5}$/.test(uid) || uid.split(':').some(value => Number(value) === 0) || !/^\d{1,4}m$/.test(memory) || !/^\d+(\.\d+)?$/.test(cpus) || Number(cpus) <= 0 || !Number.isSafeInteger(pids) || pids < 1 || pids > 1024) throw fail(503, 'Worktree container configuration is unavailable.');
   return ['run', '--rm', '--name', context.name, '--label', `archon-lite-worktree=${context.id}`, '--user', uid, '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777', '--memory', memory, '--cpus', cpus, '--pids-limit', String(pids), '--workdir', '/workspace', '--env', 'HOME=/tmp', '--env', 'npm_config_cache=/tmp/npm-cache', '--env', 'GIT_CONFIG_COUNT=1', '--env', 'GIT_CONFIG_KEY_0=safe.directory', '--env', 'GIT_CONFIG_VALUE_0=/workspace', '--volume', `${context.path}:/workspace:rw`, image, ...args];
 }
 export function createDockerAdapter({ timeout = 120000, command: invoke = command, ...config } = {}) {

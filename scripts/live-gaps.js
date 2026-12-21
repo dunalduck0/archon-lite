@@ -7,9 +7,11 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import { startServer } from '../src/web/server.js';
+import { createStore } from '../src/store/index.js';
+import { GitHubOAuth, Identity, grantCipher } from '../src/identity/index.js';
 
 const [id, action, selected] = process.argv.slice(2);
-if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve'].includes(action)) throw new Error('Use an owned ID and fourth|loss|loss-merge|other|capacity|container|blocked-control|crash|crash-recover|menu|menu-red|menu-observe|cookie|serve.');
+if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
 const root = join(homedir(), 'arena', 'c5', id); const data = `${root}-data`;
 const database = JSON.parse(await readFile(join(root, 'database.json'), 'utf8'));
 const secret = JSON.parse(await readFile(join(root, 'database.secret'), 'utf8'));
@@ -22,6 +24,15 @@ const env = { ...process.env, HOST: '192.168.1.55', PORT: '4501', DATA_DIR: data
 Object.assign(process.env, { DATA_DIR: data, WORKTREE_SOURCES: env.WORKTREE_SOURCES, GITHUB_PR_REVIEWER: env.GITHUB_PR_REVIEWER });
 const observer = new pg.Client({ connectionString: db }); await observer.connect();
 const output = (name, value) => console.log(`LIVE_GAPS ${name} ${JSON.stringify(value)}`);
+if (action === 'e2e-sql') {
+  const state = JSON.parse(await readFile(join(data, 'e2e-state.json'), 'utf8'));
+  const memory = (await observer.query('SELECT id,author_id,source_run_id FROM c5_memory_entries WHERE id=$1', [state.memoryUpdate.entry])).rows;
+  const run = (await observer.query('SELECT id,session_id,author_id,state FROM c5_runs WHERE id=$1', [state.memoryUpdate.run])).rows;
+  const note = (await observer.query('SELECT session_id,run_id,author_id FROM c5_session_notes WHERE session_id=$1', [state.memory])).rows;
+  assert.equal(memory[0].author_id, '371530974'); assert.equal(memory[0].source_run_id, state.memoryUpdate.run);
+  assert.equal(run[0].author_id, '371530974'); assert.equal(run[0].state, 'completed'); assert.ok(note.length);
+  output('e2e-sql', { nonce: state.nonce, memory, run, note }); await observer.end(); process.exit(0);
+}
 const execute = promisify(execFile);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const wait = async (fn, ms = 240000) => { const until = Date.now() + ms; while (Date.now() < until) { const value = await fn(); if (value) return value; await sleep(1200); } throw new Error('Live gap proof timed out.'); };
@@ -331,6 +342,16 @@ async function menuRed(service) {
   }, 240000);
   await service.sessions.pullRequests.poll({ sessionId: entry.session });
   output('menu-red', { session: entry.session, run: target.run, number: target.pr.number, sha: repaired.headSha, ci: remote.ci });
+}
+if (action === 'cookie') {
+  const store = createStore({ backend: 'postgres', url: db, directory: data });
+  await store.init();
+  const identity = new Identity(store, { oauth: new GitHubOAuth({ device: true, clientId: env.GITHUB_CLIENT_ID }), origin, cipher: await grantCipher(data) });
+  await identity.init();
+  const account = accounts.find(item => item.login === selected) || accounts[0];
+  try { process.stdout.write(`\n${await cookie({ identity }, account)}\n`); }
+  finally { await store.close(); await observer.end(); }
+  process.exit(0);
 }
 const service = await startServer({ env });
 try {

@@ -75,9 +75,13 @@ function renderRail() {
   toggle.addEventListener('keydown', escape); menu.addEventListener('keydown', escape);
   menu.append(node('p', name, 'account-login'));
   menu.append(button('Theme', () => { const selected = rail.querySelector('[data-theme-choice][aria-pressed=true]') || rail.querySelector('[data-theme-choice]'); selected?.focus(); }));
-  menu.append(button('Sign out', async () => {
+  const logout = node('form'); logout.action = '/auth/logout'; logout.method = 'post';
+  const signout = node('button', 'Sign out'); signout.type = 'submit'; logout.append(signout);
+  logout.addEventListener('submit', async event => {
+    event.preventDefault();
     try { await api('/auth/logout', 'POST', {}); current = undefined; content.replaceChildren(); location.assign('/'); } catch (e) { showError(e.message); }
-  }));
+  });
+  menu.append(logout);
   for (const item of railAccount.children) item.dataset.identity = 'true';
   for (const item of [toggle, menu]) item.dataset.identity = 'true';
   railAccount.append(toggle, menu);
@@ -128,6 +132,7 @@ function renderRun(run, id) {
   article.append(node('h3', 'Task'), node('p', run.task), state, mode(run));
   if (shared) article.append(node('p', run.author ? `Author: ${run.author.login || run.author.id}` : 'Author: legacy/unattributed', 'muted'));
   if (run.reason && run.state !== 'active' && run.state !== 'completed') article.append(node('p', run.reason));
+  if (run.lastConfirmedStep) article.append(node('p', `Last confirmed step: ${run.lastConfirmedStep}`, 'last-confirmed'));
   if (run.blocker === 'author_answer') article.append(node('p', 'Waiting for author answer', 'muted'));
   for (const question of run.questions || (run.question ? [run.question] : [])) {
     const entry = node('section', undefined, 'author-question');
@@ -212,6 +217,7 @@ function prEntry(item) {
   if (item.follow) {
     const follow = node('p', undefined, 'pr-follow');
     prText(follow, 'Follow', item.follow.state);
+    if (item.pr?.number) prText(follow, 'Last confirmed step', `PR #${item.pr.number} opened${item.headSha ? ` at ${item.headSha}` : ''}`);
     if (item.follow.blocker) prText(follow, 'Blocker', item.follow.blocker);
     if (item.follow.nextAction) prText(follow, 'Next action', item.follow.nextAction);
     if (item.follow.observedHeadSha) prText(follow, 'Follow observed head', item.follow.observedHeadSha, 'pr-reference');
@@ -361,9 +367,21 @@ function homeUrl(form) {
 }
 async function home() {
   content.replaceChildren(node('h2', 'Sessions'));
-  content.append(button('New session', async () => {
-    try { const value = await api('/api/sessions', 'POST', {}); location.assign(`/sessions/${value.id}`); } catch (e) { showError(e.message); }
-  }));
+  const box = node('section', undefined, 'new-session-box'); box.id = 'new-session-box';
+  const heading = node('h3', 'New session'); box.append(heading);
+  const start = node('form'); start.id = 'new-session-form';
+  const label = node('label', 'First task'); label.htmlFor = 'first-task';
+  const input = node('textarea'); input.id = 'first-task'; input.name = 'task'; input.maxLength = 4000; input.placeholder = 'What should the agent do?';
+  const submitTask = node('button', 'New session'); submitTask.type = 'submit';
+  start.append(label, input, submitTask); box.append(start); content.append(box);
+  start.addEventListener('submit', async event => {
+    event.preventDefault(); submitTask.disabled = true;
+    try {
+      const value = await api('/api/sessions', 'POST', {});
+      if (input.value.trim()) await api(`/api/sessions/${value.id}/tasks`, 'POST', { task: input.value, requestId: requestId() });
+      location.assign(`/sessions/${value.id}`);
+    } catch (e) { showError(e.message); submitTask.disabled = false; }
+  });
   const params = homeParams();
   const form = node('form'); form.id = 'discovery';
   const searchLabel = node('label', 'Search'); searchLabel.htmlFor = 'search';

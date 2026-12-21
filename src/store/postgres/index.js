@@ -229,8 +229,7 @@ export class PostgresStore {
   }
   async prAdmission(client, scope) {
     if (scope.checkAdmission === true) {
-      const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
-      if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+      if (!await this.identityAdmission(client, scope.actor.id)) throw new ServiceError(403, 'Not admitted.');
     }
     if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
   }
@@ -312,14 +311,14 @@ export class PostgresStore {
       const row = result.rows[0];
       if (!row) return;
       const follow = protectFollow(row.data);
-      const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [follow.actor.id]);
+      const admitted = await this.identityAdmission(client, follow.actor.id);
       const stamp = new Date(now).toISOString();
       const skip = async (blocker, nextAction, reset) => {
         follow.state = 'blocked'; follow.blocker = blocker; follow.nextAction = nextAction; follow.dueAt = new Date(now + 30000).toISOString(); follow.observedAt = stamp;
         await client.query('UPDATE c5_pr_follows SET state=$2,data=$3,claim_id=NULL,claim_until=NULL,failures=CASE WHEN $4 THEN 0 ELSE failures END WHERE id=$1', [follow.id, follow.state, follow, reset]);
         return { skipped: true };
       };
-      if (!admitted.rows[0]?.admitted) {
+      if (!admitted) {
         return skip('revoked', 'signin', true);
       }
       const parent = await client.query("SELECT data FROM c5_pull_requests WHERE id=$1 AND session_id=$2 AND run_id=$3 AND operation='pr_open'", [follow.intentId, follow.sessionId, follow.runId]);
@@ -341,9 +340,9 @@ export class PostgresStore {
       const value = run.rows[0];
       if (!value || value.state !== 'waiting' || value.follow_id !== claim.follow.id || value.generation !== claim.follow.generation || value.author_id !== claim.follow.actor.id) return false;
       const follow = protectFollow(current.data);
-      const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [follow.actor.id]);
+      const admitted = await this.identityAdmission(client, follow.actor.id);
       let saved = outcome.follow; let failures = outcome.failures || 0;
-      if (!admitted.rows[0]?.admitted) {
+      if (!admitted) {
         saved = { ...follow, state: 'blocked', blocker: 'revoked', nextAction: 'signin', dueAt: new Date(new Date(outcome.follow.observedAt).getTime() + 30000).toISOString(), observedAt: outcome.follow.observedAt }; failures = 0;
       } else if (outcome.parent) {
         const parent = await client.query("SELECT data FROM c5_pull_requests WHERE id=$1 AND session_id=$2 AND operation='pr_open' FOR UPDATE", [follow.intentId, follow.sessionId]);
@@ -376,6 +375,11 @@ export class PostgresStore {
     const result = await this.query('SELECT id,login,admitted FROM c5_identity_roster WHERE id=$1', [id]);
     return result.rows[0];
   }
+  async identityAdmission(client, id) {
+    if (typeof id !== 'string' || !id) return false;
+    const result = await (client || this).query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [id]);
+    return result.rows[0]?.admitted === true;
+  }
   async artifactAdmission(client, scope) {
     if (!scope?.sessionId) throw new ServiceError(403, 'Artifact runtime scope is required.');
     validate(scope.sessionId);
@@ -383,8 +387,7 @@ export class PostgresStore {
       if (!scope.actor?.id) throw new ServiceError(403, 'An admitted actor is required.');
       if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
       else if (scope.shared || scope.checkAdmission === true) {
-        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
-        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+        if (!await this.identityAdmission(client, scope.actor.id)) throw new ServiceError(403, 'Not admitted.');
       }
     }
   }
@@ -484,8 +487,7 @@ export class PostgresStore {
       if (!run.rowCount) throw missing();
       if (run.rows[0].state !== 'active' || (run.rows[0].generation || 0) !== (scope.generation || 0) || run.rows[0].author_id !== scope.actor.id) throw new ServiceError(409, 'Agent tool scope is stale.');
       if (scope.checkAdmission) {
-        const admitted = await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [scope.actor.id]);
-        if (!admitted.rows[0]?.admitted) throw new ServiceError(403, 'Not admitted.');
+        if (!await this.identityAdmission(client, scope.actor.id)) throw new ServiceError(403, 'Not admitted.');
       }
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`memory-request:${scope.runId}:${operation}:${requestId}`]);
       const prior = await client.query('SELECT * FROM c5_memory_requests WHERE run_id=$1 AND operation=$2 AND request_id=$3', [scope.runId, operation, requestId]);
@@ -621,7 +623,7 @@ export class PostgresStore {
     return this.transaction(async client => {
       const before = await this.read(client, id, true);
       const value = structuredClone(before);
-      await fn(value, { admitted: async id => !!(id && (await client.query('SELECT admitted FROM c5_identity_roster WHERE id=$1', [id])).rows[0]?.admitted) });
+      await fn(value, { admitted: id => this.identityAdmission(client, id) });
       const safe = await protect(value, this.redactor);
       value.runs = safe.runs;
       value.notes = safe.notes;

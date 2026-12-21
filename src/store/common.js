@@ -155,6 +155,10 @@ export async function protect(value, redactor = redact) {
 export function publicRun(run) {
   if (!run) return run;
   const { taskHash: ignored, followId, questions, ...value } = run;
+  if (run.state === 'blocked') {
+    const confirmed = [...(run.events || [])].reverse().find(event => /^(?:Confirmed Git push |PR #\d+ opened|PR repair commit .*: [a-f0-9]{40,64}|Verification: worktree_test=passed)/.test(event.text || ''));
+    if (confirmed) value.lastConfirmedStep = confirmed.text.replace(/\.$/, '');
+  }
   if (questions) value.questions = questions.map(publicQuestion);
   if (value.question) value.question = publicQuestion(value.question);
   return { ...value, ...(followId ? { following: true } : {}) };
@@ -205,7 +209,7 @@ export function followOutcome(follow, lifecycle, failures, now) {
   const unavailable = state === 'unknown' || blocker === 'unavailable';
   const attempts = unavailable ? failures + 1 : 0;
   const dueAt = new Date(followTime(now) + (unavailable ? followBackoff(attempts) : 30000)).toISOString();
-  const nextAction = blocker === 'revoked' ? 'signin' : blocker === 'reviewer_ineligible' || blocker === 'review_unknown' || blocker === 'review_requested' || blocker === 'review_pending' ? 'review' : blocker === 'unavailable' ? 'retry' : blocker === 'pr_not_open' ? 'stop' : 'wait';
+  const nextAction = blocker === 'revoked' ? 'signin' : blocker === 'reviewer_ineligible' || blocker === 'review_unknown' || blocker === 'review_requested' || blocker === 'review_pending' ? 'review' : blocker === 'unavailable' ? 'retry' : blocker === 'pr_not_open' ? 'stop' : blocker === 'checks_failing' ? 'repair' : blocker === 'changes_requested' ? 'review_feedback' : blocker === 'out_of_scope' ? 'narrow_scope' : blocker === 'unresolvable' ? 'resolve_blocker' : 'wait';
   return { follow: { ...follow, observedHeadSha: lifecycle?.observedHeadSha || (state !== 'unknown' && lifecycle?.headSha) || follow.observedHeadSha || follow.headSha, dueAt: state === 'merged' ? null : dueAt, state: state === 'merged' ? 'merged' : blocker && !['checks_pending', 'review_pending', 'review_requested', 'review_unknown', 'branch_unknown'].includes(blocker) ? 'blocked' : 'waiting', blocker, nextAction, observedAt: timestamp }, failures: attempts };
 }
 export function protectFollow(value) {
@@ -213,8 +217,8 @@ export function protectFollow(value) {
   const safe = Object.fromEntries(['id', 'sessionId', 'runId', 'intentId', 'requestId', 'pr', 'actor', 'generation', 'headSha', 'observedHeadSha', 'dueAt', 'state', 'blocker', 'nextAction', 'observedAt', 'createdAt', 'cancelledAt'].filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
   if (safe.actor) safe.actor = { id: safe.actor.id, ...(safe.actor.login ? { login: safe.actor.login } : {}) };
   if (safe.pr) safe.pr = { number: safe.pr.number, url: safe.pr.url };
-  if (safe.blocker !== undefined && !['head_changed', 'pr_not_open', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'reviewer_ineligible', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads', 'unavailable', 'revoked'].includes(safe.blocker)) safe.blocker = null;
-  if (safe.nextAction !== undefined && !['wait', 'retry', 'signin', 'review', 'stop'].includes(safe.nextAction)) delete safe.nextAction;
+  if (safe.blocker !== undefined && !['head_changed', 'pr_not_open', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'reviewer_ineligible', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads', 'unavailable', 'revoked', 'out_of_scope', 'unresolvable'].includes(safe.blocker)) safe.blocker = null;
+  if (safe.nextAction !== undefined && !['wait', 'retry', 'signin', 'review', 'stop', 'repair', 'review_feedback', 'narrow_scope', 'resolve_blocker'].includes(safe.nextAction)) delete safe.nextAction;
   return safe;
 }
 export function publicFollow(value) {

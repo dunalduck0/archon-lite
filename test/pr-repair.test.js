@@ -41,9 +41,22 @@ const writes = c => c.remote.state.calls.filter(Array.isArray);
 test('M-46 failing CI remains actionable when a reviewer also leaves a blocking thread', () => {
   const outcome = followOutcome({}, { state: 'open', gateBlockers: ['blocking_threads', 'checks_failing'] }, 0);
   assert.equal(outcome.follow.blocker, 'checks_failing');
+  assert.equal(outcome.follow.nextAction, 'repair');
   const follow = { id: 'bdfc66ad-9e91-4dfd-8626-f344de7170a0' };
   assert.equal(validId(followMergeRequest(follow, { repairedHeadSha: 'f7ff1b325d92639da5ab0c943ec47e6acc2a426a' })), true);
   assert.notEqual(followMergeRequest(follow, {}), followMergeRequest(follow, { repairedHeadSha: head }));
+});
+
+test('explicit out-of-scope and unresolvable feedback block with actionable next steps', async t => {
+  for (const [blocker, requestId] of [['out_of_scope', 'scope'], ['unresolvable', 'external']]) {
+    const c = await setup(t); const call = tools(c.adapter.calls[0]);
+    const result = await call.pr_repair({ ...input(c, requestId), blocker });
+    assert.equal(result.state, 'blocked'); assert.equal(result.failure, blocker);
+    assert.match(result.nextAction, blocker === 'out_of_scope' ? /narrow.*original task/ : /Resolve the external blocker/);
+    assert.deepEqual(await call.pr_repair({ ...input(c, requestId), blocker }), result);
+    assert.equal((await c.sessions.load(c.id)).runs[0].state, 'blocked');
+    assert.deepEqual(writes(c), []);
+  }
 });
 
 test('M-11 counts distinct CI/review failures, replays without spending and blocks a fourth dispatch', async t => {

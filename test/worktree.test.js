@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { createDockerAdapter, createWorktree } from '../src/agent/worktree.js';
+import { createDockerAdapter, createWorktree, WORKTREE_IMAGE } from '../src/agent/worktree.js';
 import { createAgentTools, register } from '../src/agent/tools/index.js';
 import { Store } from '../src/store/index.js';
 import { safety } from '../src/store/common.js';
@@ -209,8 +209,9 @@ test('M-29 production Docker arguments are fixed and reject root/unsafe configur
   assert.equal(calls[0][0], 'docker');
   assert(calls[0][1].includes('--network'));
   assert(calls[0][1].includes('/owned/tree:/workspace:rw'));
-  assert.deepEqual(calls[0][1].slice(-3), ['node:24-bookworm', 'npm', 'test']);
+  assert.deepEqual(calls[0][1].slice(-3), [WORKTREE_IMAGE, 'npm', 'test']);
   await assert.rejects(createDockerAdapter({ uid: '0:0' }).run(['npm', 'test'], { name: 'owned', id: 'owned', path: '/owned/tree' }), e => e.status === 503);
+  await assert.rejects(createDockerAdapter({ image: 'node:24-bookworm' }).run(['npm', 'test'], { name: 'owned', id: 'owned', path: '/owned/tree' }), e => e.status === 503);
 });
 
 test('M-28/M-29 parent-facing registration fences scope and keeps legacy tools inert when unconfigured', async t => {
@@ -365,7 +366,7 @@ test('M-32 fixed operations see retained edits and a late scope failure leaves t
   assert.equal(git(allocation.path, 'status', '--short', '--untracked-files=all').includes('.worktree-edit-'), false);
 });
 
-test('M-29 real disposable Docker only when its fixed image is locally available', { skip: !process.env.WORKTREE_DOCKER_TEST && spawnSync('docker', ['image', 'inspect', 'node:24-bookworm'], { stdio: 'ignore' }).status !== 0 }, async t => {
+test('M-29 real disposable Docker only when its fixed image is locally available', { skip: !process.env.WORKTREE_DOCKER_TEST && spawnSync('docker', ['image', 'inspect', WORKTREE_IMAGE], { stdio: 'ignore' }).status !== 0 }, async t => {
   const root = await temp(t);
   const path = await source(root, 'source', ar);
   await writeFile(join(path, 'test.js'), `const fs=require('node:fs');const os=require('node:os');if(process.getuid()===0)throw Error('root');if(Object.keys(os.networkInterfaces()).some(n=>n!=='lo'))throw Error('network');if(fs.existsSync('/var/run/docker.sock'))throw Error('socket');fs.writeFileSync('retained','ok');console.log('uid='+process.getuid());`);

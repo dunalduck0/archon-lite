@@ -13,7 +13,7 @@ export function createSessions({ backend, url, directory, agent, shared = false,
   return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR, worktree, capacity, policy });
 }
 const failure = 'Agent execution failed. Please retry with a new task.';
-const safe = value => value === 'Copilot SDK unavailable: runtime startup failed.' || value === 'Copilot SDK unavailable: usable credentials were not found.' || value === 'Copilot SDK unavailable: runtime startup timed out.' || value === 'Copilot SDK unavailable: package or runtime was not found.' || value === 'Copilot SDK unavailable: original durable session was not found.' ? value : failure;
+const safe = value => value === 'Copilot SDK unavailable: runtime startup failed.' || value === 'Copilot SDK unavailable: usable credentials were not found. Sign in again to GitHub in Sessions and check that your account has Copilot access.' || value === 'Copilot SDK unavailable: runtime startup timed out.' || value === 'Copilot SDK unavailable: package or runtime was not found.' || value === 'Copilot SDK unavailable: original durable session was not found.' ? value : failure;
 const actorValue = actor => actor && typeof actor.id === 'string' && actor.id ? { id: actor.id, ...(typeof actor.login === 'string' ? { login: actor.login } : {}) } : null;
 const runFor = (session, id) => {
   const run = session.runs.find(item => item.id === id);
@@ -23,6 +23,7 @@ const runFor = (session, id) => {
 const queue = session => session.runs.filter(run => run.state === 'queued').sort((a, b) => (a.queueOrder ?? 0) - (b.queueOrder ?? 0));
 const queueOrder = session => Math.max(0, ...session.runs.map(run => run.queueOrder || 0)) + 1;
 const enqueue = (session, run) => { run.state = 'queued'; run.queueOrder = queueOrder(session); };
+const held = session => session.runs.some(item => item.state === 'active' || item.state === 'waiting' && item.blocker === 'author_answer');
 const cancel = handle => { try { handle?.cancel?.(); } catch {} };
 const verification = (events, name) => events?.filter(event => event.text?.startsWith(`Verification: ${name}=`)).at(-1)?.text.match(/=(\w+)\.$/)?.[1];
 const pushKey = input => taskHash(JSON.stringify([input.headSha.toLowerCase(), input.branch]));
@@ -202,6 +203,14 @@ export class Sessions {
       run.events.push({ seq: run.events.length + 1, type: 'progress', text });
     });
   }
+  async recordStep(id, runId, generation, actor, text) {
+    await this.store.change(id, session => {
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || !['active', 'waiting', 'blocked'].includes(run.state)) return;
+      if (run.events.some(event => event.text === text)) return;
+      run.events.push({ seq: run.events.length + 1, type: 'progress', text });
+    });
+  }
   async appendNote(id, runId, generation, actor, requestId, text) {
     await this.toolScope(id, runId, generation, actor);
     const hash = taskHash(text);
@@ -258,7 +267,6 @@ export class Sessions {
       const key = `${id}:${runId}`; const handle = this.active.get(key);
       if (handle?.generation === generation) { handle.cancelled = true; this.active.delete(key); cancel(handle); }
       this.releaseCapacity(key);
-      await this.drain(id);
     }
     const { contentHash, ...value } = result;
     return value;
@@ -331,6 +339,7 @@ export class Sessions {
         const run = runFor(session, runId);
         if ((run.generation || 0) !== generation || run.state !== 'active') throw new ServiceError(409, 'Agent tool scope is stale.');
         if (pushState(run.events, key) === state) return;
+        if (state === 'confirmed') run.events.push({ seq: run.events.length + 1, type: 'progress', text: `Confirmed Git push ${input.headSha}.` });
         run.events.push({ seq: run.events.length + 1, type: 'progress', text: `Git push ${key}: ${state}.` });
       });
     };
@@ -412,6 +421,27 @@ export class Sessions {
       return { headSha };
     } } : {}) };
   }
+  async blockRun(id, runId, generation, actor, blocker, reason) {
+    if (!['out_of_scope', 'unresolvable'].includes(blocker)) return;
+    const current = runFor(await this.store.raw(id, true), runId);
+    if (current.state === 'blocked' && current.blocker === blocker && current.reason === reason) return;
+    const scope = await this.prReviewScope(id, runId, generation, actor);
+    if (this.store.prFollowAccess) await this.store.prFollowAccess(scope, async data => {
+      const follow = data.follows?.find(item => item.id === data.run?.followId);
+      if (follow) {
+        follow.state = 'blocked'; follow.blocker = blocker; follow.nextAction = blocker === 'out_of_scope' ? 'narrow_scope' : 'resolve_blocker'; follow.dueAt = null;
+        await data.save();
+      }
+    });
+    await this.store.change(id, session => {
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || run.author?.id !== actor?.id || !['active', 'waiting'].includes(run.state)) return;
+      run.state = 'blocked'; run.blocker = blocker; run.reason = reason;
+    });
+    const key = `${id}:${runId}`; const handle = this.active.get(key);
+    if (handle?.generation === generation) { handle.cancelled = true; this.active.delete(key); setImmediate(() => cancel(handle)); this.releaseCapacity(key); }
+    await this.drain(id);
+  }
   async prWait(id, runId, generation, actor) {
     let changed = false;
     await this.store.change(id, async (session, context) => {
@@ -491,7 +521,7 @@ export class Sessions {
         if (duplicate) return;
       }
       if (this.shared && session.turnHolder?.id !== actor.id) throw new ServiceError(403, 'Only the turn holder may submit a task.');
-      if (!selection.unavailable && session.runs.some(item => item.state === 'active' || !this.shared && item.state === 'waiting' && item.blocker !== 'author_answer')) {
+      if (!selection.unavailable && session.runs.some(item => item.state === 'active' || this.shared && item.state === 'waiting' && item.blocker === 'author_answer' || !this.shared && item.state === 'waiting' && item.blocker !== 'author_answer')) {
         if (!this.shared) throw new ServiceError(409, 'A run is already active; stop it before submitting another task.');
         enqueue(session, run);
       } else if (!selection.unavailable && (this.shared && queue(session).length || this.capacity.running.size >= this.capacity.limit())) { enqueue(session, run); }
@@ -612,7 +642,7 @@ export class Sessions {
         let selected; let continuation;
         let denied;
         await this.store.change(id, session => {
-          if (session.runs.some(run => run.state === 'active')) return;
+          if (held(session)) return;
           const nextRun = queue(session)[0];
           if (!nextRun) return;
           if (this.capacity.running.size >= this.capacity.limit()) return;
@@ -624,7 +654,7 @@ export class Sessions {
         if (denied) {
           const admitted = await this.identity.admitted(denied.author?.id);
           await this.store.change(id, session => {
-            if (session.runs.some(run => run.state === 'active')) return;
+            if (held(session)) return;
             const latest = queue(session)[0];
             if (!latest || latest.id !== denied.id) return;
             if (this.capacity.running.size >= this.capacity.limit()) return;

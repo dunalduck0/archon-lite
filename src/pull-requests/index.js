@@ -140,6 +140,11 @@ const reviewArguments = input => {
   return { intentId: input.intentId, requestId: input.requestId };
 };
 const repairArguments = input => {
+  if (object(input) && Object.hasOwn(input, 'blocker')) {
+    const { blocker, ...value } = input;
+    if (!['out_of_scope', 'unresolvable'].includes(blocker)) throw failure(400, 'Invalid pull request blocker.');
+    return { ...repairArguments(value), blocker };
+  }
   if (object(input) && Object.hasOwn(input, 'continuationOf')) {
     const { continuationOf, ...value } = input;
     if (!validId(continuationOf)) throw failure(400, 'Invalid pull request repair continuation.');
@@ -233,7 +238,7 @@ const publicReview = entry => {
   const { fieldsHash, dispatched, ...value } = entry;
   return value;
 };
-const publicRepair = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'state', 'attempt', 'failure', 'targetId', 'headSha', 'createdAt', 'confirmedAt'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
+const publicRepair = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'operation', 'requestId', 'intentId', 'actor', 'state', 'attempt', 'failure', 'targetId', 'headSha', 'createdAt', 'confirmedAt', 'nextAction'].filter(key => Object.hasOwn(entry, key)).map(key => [key, entry[key]]));
 const repairFailure = value => {
   if (!object(value)) return undefined;
   if (value.state === 'head_changed') return 'head_changed';
@@ -956,9 +961,16 @@ export class PullRequests {
         if (!entry) {
           const attempts = repairAttempts(data.entries, parent);
           if (attempts.length >= 3 && !args.continuationOf) {
-            entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'blocked', attempt: 3, failure: 'attempt_limit', createdAt: new Date().toISOString() };
+            entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), state: 'blocked', attempt: 3, failure: 'attempt_limit', nextAction: 'Review the remaining failure; an operator must decide whether to authorize further work.', createdAt: new Date().toISOString() };
             data.entries.push(entry); await data.save(); action = 'done';
           }
+        }
+        if (args.blocker && entry?.state !== 'confirmed') {
+          if (!entry) entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_repair', requestId: args.requestId, intentId: parent.id, prUrl: parent.pr.url, actor: actor(scope.actor), fieldsHash: taskHash(JSON.stringify([parent.id, parent.pr.url])), createdAt: new Date().toISOString(), ...(data.entries.some(item => repairOperation(item) && item.intentId === parent.id && item.attempted) ? { attempt: repairAttempts(data.entries, parent).length } : {}) };
+          if (!data.entries.some(item => item.id === entry.id)) data.entries.push(entry);
+          entry.state = 'blocked'; entry.failure = args.blocker;
+          entry.nextAction = args.blocker === 'out_of_scope' ? 'Reviewer must narrow the request to the original task and repository; no code was changed.' : 'Resolve the external blocker and retry explicitly; no automatic repair is safe.';
+          await data.save(); action = 'done';
         }
       });
       if (action === 'done') {

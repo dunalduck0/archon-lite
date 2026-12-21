@@ -1,6 +1,8 @@
 # archon-lite
 Compact, local-first, Linux-first coding-agent harness running 24/7 on Ubuntu 26 Server (sessions-only), accessed via browser over LAN / Tailscale HTTPS.
 
+Start with the [user guide](docs/user-guide.md) for installation, sign-in, sharing, PRs, Files and Memory; the [Edge walkthrough evidence](docs/versions/evidence/e2e/README.md) maps screenshots to live sessions and GitHub.
+
 This branch implements v0.9 opt-in PR following and Alice gated automatic merge, retaining v0.8 PR lifecycle status, configured reviewer requests, explicit merge and bounded repair, v0.7 PR delivery, v0.6 session artifacts, v0.5 shared PostgreSQL Memory and session agent tools, v0.4 shared identity, explicit v0.1 Windows disk behavior and v0.2 Ubuntu disk hosting. Independent v1 work adds SDK files, theme/navigation and isolated worktrees. Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
 
 ## v0.1 local setup
