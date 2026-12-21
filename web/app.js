@@ -133,7 +133,7 @@ function renderRun(run, id) {
   if (shared) article.append(node('p', run.author ? `Author: ${run.author.login || run.author.id}` : 'Author: legacy/unattributed', 'muted'));
   if (run.reason && run.state !== 'active' && run.state !== 'completed') article.append(node('p', run.reason));
   if (run.lastConfirmedStep) article.append(node('p', `Last confirmed step: ${run.lastConfirmedStep}`, 'last-confirmed'));
-  if (run.blocker === 'author_answer') article.append(node('p', 'Waiting for author answer', 'muted'));
+  if (run.state === 'waiting' && run.blocker === 'author_answer') article.append(node('p', 'Waiting for author answer', 'muted'));
   for (const question of run.questions || (run.question ? [run.question] : [])) {
     const entry = node('section', undefined, 'author-question');
     entry.append(node('p', `Author question: ${question.text}`));

@@ -645,9 +645,9 @@ export class Sessions {
           if (held(session)) return;
           const nextRun = queue(session)[0];
           if (!nextRun) return;
-          if (this.capacity.running.size >= this.capacity.limit()) return;
+          if (nextRun.blocker !== 'author_answer' && this.capacity.running.size >= this.capacity.limit()) return;
           if (this.identity?.admitted) { denied = nextRun; return; }
-          nextRun.state = 'active'; selected = nextRun;
+          nextRun.state = nextRun.blocker === 'author_answer' ? 'waiting' : 'active'; selected = nextRun;
           const question = nextRun.questions?.at(-1);
           if (question?.answer && !question.delivered) { question.delivered = true; continuation = question; }
         });
@@ -657,13 +657,13 @@ export class Sessions {
             if (held(session)) return;
             const latest = queue(session)[0];
             if (!latest || latest.id !== denied.id) return;
-            if (this.capacity.running.size >= this.capacity.limit()) return;
-            if (admitted) { latest.state = 'active'; selected = latest; const question = latest.questions?.at(-1); if (question?.answer && !question.delivered) { question.delivered = true; continuation = question; } }
+            if (latest.blocker !== 'author_answer' && this.capacity.running.size >= this.capacity.limit()) return;
+            if (admitted) { latest.state = latest.blocker === 'author_answer' ? 'waiting' : 'active'; selected = latest; const question = latest.questions?.at(-1); if (question?.answer && !question.delivered) { question.delivered = true; continuation = question; } }
             else { latest.state = 'failed'; latest.reason = 'Not admitted.'; }
           });
           if (!admitted) continue;
         }
-        if (selected) this.dispatch(id, selected, continuation);
+        if (selected?.state === 'active') this.dispatch(id, selected, continuation);
         return;
       }
     });
@@ -705,7 +705,8 @@ export class Sessions {
       changed = true;
       run.generation = (run.generation || 0) + 1;
       run.reason = undefined;
-      if (run.followId || run.blocker === 'author_answer') { run.state = 'waiting'; run.queueOrder = undefined; }
+      if (this.shared && run.blocker === 'author_answer' && (held(session) || queue(session).length)) enqueue(session, run);
+      else if (run.followId || run.blocker === 'author_answer') { run.state = 'waiting'; run.queueOrder = undefined; }
       else if (session.runs.some(item => item.state === 'active') || queue(session).length || this.capacity.running.size >= this.capacity.limit()) {
         enqueue(session, run);
       } else { run.state = 'active'; run.queueOrder = undefined; dispatch = run; }

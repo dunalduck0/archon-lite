@@ -90,6 +90,38 @@ test('M-30 author question is durable, releases FIFO, fences Stop and replays an
   await assert.rejects(next({ requestId: 'old', text: 'stale' }), error => error.status === 409);
 });
 
+test('M-56 S3 Resume queues a stopped author question behind the active and already queued tasks', async t => {
+  const adapter = controlled();
+  const sessions = new Sessions(new Store(await temporary(t)), adapter, { shared: true, identity: { admitted: async () => true } });
+  const id = (await sessions.create(alice)).id;
+  const aliceRun = await sessions.submit(id, 'Alice asks', 'alice', alice);
+  await handlers(adapter.calls[0].tools).session_question({ requestId: 'question', text: 'Which option?' });
+  await sessions.claim(id, bob);
+  const bobRun = await sessions.submit(id, 'Bob queued', 'bob', bob);
+  const bobNext = await sessions.submit(id, 'Bob next', 'bob-next', bob);
+  await sessions.stop(id, aliceRun.id, alice);
+  assert.equal((await sessions.load(id)).runs.find(item => item.id === bobRun.id).state, 'active');
+  const resumed = await sessions.resume(id, aliceRun.id, alice);
+  assert.equal(resumed.state, 'queued');
+  assert.equal(resumed.generation, 1);
+  assert.equal(resumed.question.state, 'pending');
+  assert.equal((await sessions.load(id)).runs.find(item => item.id === bobNext.id).queueOrder < resumed.queueOrder, true);
+  await assert.rejects(sessions.answer(id, aliceRun.id, 'early', 'yes', alice), error => error.status === 409);
+  assert.equal(adapter.calls.length, 2);
+  await sessions.stop(id, bobRun.id, bob);
+  assert.equal((await sessions.load(id)).runs.find(item => item.id === bobNext.id).state, 'active');
+  assert.equal((await sessions.load(id)).runs.find(item => item.id === aliceRun.id).state, 'queued');
+  await sessions.stop(id, bobNext.id, bob);
+  const waiting = (await sessions.load(id)).runs.find(item => item.id === aliceRun.id);
+  assert.equal(waiting.state, 'waiting');
+  assert.equal(waiting.blocker, 'author_answer');
+  assert.equal(waiting.question.state, 'pending');
+  assert.equal(adapter.calls.length, 3);
+  const answer = await sessions.answer(id, aliceRun.id, 'answer', 'yes', alice);
+  assert.equal(answer.state, 'active');
+  assert.equal(adapter.calls[3].task, 'Author answer to "Which option?": yes');
+});
+
 test('M-30 reconnect replays bounded committed deltas and explicitly reloads unknown or compacted cursors', async t => {
   const sessions = new Sessions(new Store(await temporary(t)), controlled());
   const id = (await sessions.create()).id;
