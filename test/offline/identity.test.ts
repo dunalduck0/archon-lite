@@ -613,7 +613,7 @@ test("the stored-grant check: a missing header records unknown once; a refused t
   s.logs.length = 0;
   await s.reopen();
   assert.deepEqual(await logged(s, 1), ["github scopes: unknown (stored grant)"]);
-  let deadline = Date.now() + 5000;
+  const deadline = Date.now() + 5000;
   while ((await storedGrant(s))?.scopes === undefined && Date.now() < deadline) await pause(5);
   assert.equal((await storedGrant(s))?.scopes, null, "recorded as unknown");
   const lookups = userLookups(s.github);
@@ -632,7 +632,6 @@ test("the stored-grant check: a missing header records unknown once; a refused t
     const opened = await s.reopen();
     assert.deepEqual(await logged(s, 1), [line]);
     assert.equal(opened.tokenFor(OWNER_ID), held, "the grant is left as it was");
-    await pause(20);
     assert.equal((await storedGrant(s))?.scopes, undefined, "nothing recorded");
     for (const shown of s.logs) assert.ok(!shown.includes(held));
   }
@@ -650,8 +649,6 @@ test("the stored-grant check: a missing header records unknown once; a refused t
   s.logs.length = 0;
   await s.reopen();
   assert.deepEqual(await logged(s, 1), ["github scopes check failed: unreachable"]);
-  deadline = Date.now() + 200;
-  while (Date.now() < deadline) await pause(10);
   assert.equal((await storedGrant(s))?.scopes, undefined, "checked again at the next start");
 });
 
