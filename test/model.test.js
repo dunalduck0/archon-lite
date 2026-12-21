@@ -205,6 +205,59 @@ test('missing saved author cannot select another client', async () => {
   assert.match((await run([], 'x', clients, '102')).error, /author/);
 });
 
+test('stored repository tool offers only read_stored_repository and does not hardcode the row', async () => {
+  const seen = [];
+  const disposable = { branch: 'topic/demo', sha: 'ab'.repeat(20), readme: 'docs/README.md' };
+  const client = () => ({
+    async createSession(config) {
+      seen.push(config);
+      const tool = config.tools.find(item => item.name === 'read_stored_repository');
+      return {
+        sessionId: 'sdk-stored',
+        rpc: { tools: {
+          async initializeAndValidate() {},
+          async getCurrentMetadata() { return { tools: [{ name: 'read_stored_repository' }] }; }
+        } },
+        on() {},
+        async abort() {},
+        async sendAndWait() {
+          const value = await tool.handler({});
+          return { data: { content: JSON.stringify(value) } };
+        }
+      };
+    },
+    async deleteSession() {},
+    async stop() {}
+  });
+  const { check } = service.contentPolicy({ C2_FINGERPRINT_KEY: 'e'.repeat(64) });
+  const result = await run([], 'Use only read_stored_repository and return its stored result.', new Map([['101', options => {
+    assert.equal(options.gitHubToken === 'secret-grant', true);
+    assert.equal(options.useLoggedInUser, false);
+    return client();
+  }]]), '101', {
+    grant: 'secret-grant', check, storedTool: async () => disposable
+  });
+  assert.equal(result.reply, JSON.stringify(disposable));
+  assert.deepEqual(result.stored, disposable);
+  assert.equal(result.tool.invocations, 1);
+  assert.equal(seen[0].tools.some(item => item.name === 'write_workspace_file'), false);
+  assert.deepEqual(seen[0].availableTools, ['read_stored_repository']);
+  assert.deepEqual(seen[0].excludedTools, ['builtin:*', 'mcp:*']);
+  assert.equal(seen[0].onPermissionRequest({ kind: 'custom-tool', toolName: 'read_stored_repository', toolCallId: 'once' }).kind, 'approve-once');
+  assert.equal(seen[0].onPermissionRequest({ kind: 'custom-tool', toolName: 'read_stored_repository', toolCallId: 'once' }).kind, 'denied-interactively-by-user');
+  assert.equal(seen[0].onPermissionRequest({ kind: 'custom-tool', toolName: 'write_workspace_file' }).kind, 'denied-interactively-by-user');
+  assert.equal(seen[0].hooks.onPreToolUse({ toolName: 'read_stored_repository' }).permissionDecision, 'deny');
+  assert.equal(JSON.stringify(result).includes('secret-grant'), false);
+  const rejected = Error('private token=secret-grant');
+  rejected.status = 401;
+  const denied = await run([], 'Use only read_stored_repository and return its stored result.', new Map([['101', () => { throw rejected; }]]), '101', {
+    grant: 'secret-grant', check, storedTool: async () => disposable
+  });
+  assert.equal(denied.signIn, true);
+  assert.equal(JSON.stringify(denied).includes('secret-grant'), false);
+  assert.equal(JSON.stringify(denied).includes('private'), false);
+});
+
 test('author-bound clients keep the grant on the client and one confined tool', async () => {
   const { acceptCopilotGrant } = await import('../src/identity/index.js');
   const { writeWorkspaceFile, createWorkspace, removeWorkspace, readWorkspaceBytes, liveBody } = await import('../src/sessions/workspace-file.js');

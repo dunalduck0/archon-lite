@@ -45,7 +45,43 @@ export const schema = `
     author text NOT NULL, repository text NOT NULL, number integer NOT NULL, expected_head text NOT NULL,
     state text NOT NULL CHECK (state IN ('unresolved','watching','accepted')), result_head text,
     PRIMARY KEY (author, repository, number, expected_head)
+  );
+  CREATE TABLE IF NOT EXISTS repository_evidence (
+    author text PRIMARY KEY,
+    login text NOT NULL,
+    repository text NOT NULL,
+    branch text NOT NULL,
+    sha text NOT NULL,
+    readme text NOT NULL
   );`;
+
+function evidenceRecord(record) {
+  if (!record || typeof record !== 'object') throw Error('Invalid');
+  const author = String(record.author ?? '');
+  if (!/^[1-9]\d{0,19}$/.test(author)) throw Error('Invalid');
+  const saved = { author };
+  for (const key of ['login', 'repository', 'branch', 'sha', 'readme']) {
+    if (typeof record[key] !== 'string' || !record[key] || record[key].includes('\0')) throw Error('Invalid');
+    saved[key] = record[key];
+  }
+  return saved;
+}
+
+export async function prepareRepositoryEvidence(db, record) {
+  const saved = evidenceRecord(record);
+  const inserted = await db.query(`INSERT INTO repository_evidence(author, login, repository, branch, sha, readme)
+    VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (author) DO NOTHING RETURNING author`,
+  [saved.author, saved.login, saved.repository, saved.branch, saved.sha, saved.readme]);
+  const row = (await db.query(`SELECT author, login, repository, branch, sha, readme
+    FROM repository_evidence WHERE author=$1`, [saved.author])).rows[0] ?? null;
+  return { inserted: inserted.rowCount === 1, row };
+}
+
+export async function readRepositoryEvidence(one, author) {
+  if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return null;
+  return await one(`SELECT author, login, repository, branch, sha, readme
+    FROM repository_evidence WHERE author=$1`, [String(author)]) ?? null;
+}
 
 export async function loadGithubGrant(one, author) {
   if (!/^[1-9]\d{0,19}$/.test(String(author ?? ''))) return null;

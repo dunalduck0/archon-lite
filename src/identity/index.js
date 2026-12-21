@@ -856,6 +856,7 @@ export {
 } from './repair.js';
 export { authorCheckout, checkoutVerifiedAuthor } from './checkout.js';
 export { authorRepositoryRead, readGate, readVerifiedAuthor } from './read.js';
+export { presentStored, recordedImport, recordedRepositoryResult, storedMatch, storedPrompt, storedToolName } from './stored.js';
 
 export function decideAdmission({ login, id, members, denials, bindings, count }) {
   const byLogin = bindings.find(binding => binding.login === login);

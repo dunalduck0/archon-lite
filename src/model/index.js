@@ -63,6 +63,7 @@ export function lifecycle() {
 }
 
 const toolName = 'write_workspace_file';
+const storedToolName = 'read_stored_repository';
 
 function signInRejected(error) {
   return error?.status === 401 || error?.statusCode === 401 || error?.cause?.status === 401;
@@ -70,16 +71,19 @@ function signInRejected(error) {
 
 export async function generate(history, text, clients, author, { signal, questions, answers = [], toolsFixture,
   invoke, bind, repositoryId, repair, lease, confirm, dispatched, returned, cancelled, check, grant, workspace,
-  fileTool } = {}) {
+  fileTool, storedTool } = {}) {
   const createClient = clients.get(author);
   if (!createClient) return { error: 'Missing author credentials. Restore access for this author and retry.' };
   const withheld = { error: 'Content withheld' };
   const authorBound = typeof grant === 'string' && grant.length > 0;
+  const storedMode = typeof storedTool === 'function';
   const counts = { approved: 0, denied: 0, invocations: 0 };
+  let observed = null;
   let prompt;
   try {
     if ((createClient === liveClient || authorBound) && !check) return withheld;
-    if (authorBound && (!workspace || typeof fileTool !== 'function')) return { error: unavailable };
+    if (storedMode && (!authorBound || workspace || typeof fileTool === 'function')) return { error: unavailable };
+    if (authorBound && !storedMode && (!workspace || typeof fileTool !== 'function')) return { error: unavailable };
     const fields = { history, text, answers: answers.length ? answers : undefined,
       repair: toolsFixture && createClient !== liveClient && repositoryId ? repair : undefined };
     prompt = JSON.stringify(fields, check && ((_, value) => typeof value === 'string' ? check(value) : value));
@@ -107,11 +111,23 @@ export async function generate(history, text, clients, author, { signal, questio
     }
     client = createClient(clientOptions);
     lease?.attach(client);
+    const activeTool = storedMode ? storedToolName : toolName;
     const sessionOptions = authorBound ? {
-      workingDirectory: workspace,
+      workingDirectory: storedMode ? directory : workspace,
       enableConfigDiscovery: false,
       includedBuiltinAgents: [],
-      tools: [defineTool(toolName, {
+      tools: [defineTool(activeTool, storedMode ? {
+        description: 'Return the stored repository result. Do not select an author, repository, grant, or file.',
+        parameters: { type: 'object', additionalProperties: false, properties: {} },
+        handler: async args => {
+          counts.invocations += 1;
+          if (args && typeof args === 'object' && Object.keys(args).length) return { error: 'denied' };
+          if (counts.invocations !== 1) return { error: 'denied' };
+          const value = await storedTool();
+          observed = value;
+          return value;
+        }
+      } : {
         description: 'Write one UTF-8 file inside this session workspace.',
         parameters: {
           type: 'object', additionalProperties: false, required: ['path', 'content'],
@@ -122,21 +138,26 @@ export async function generate(history, text, clients, author, { signal, questio
           return fileTool(args);
         }
       })],
-      availableTools: [toolName],
+      availableTools: [activeTool],
       excludedTools: ['builtin:*', 'mcp:*'],
       onPermissionRequest: request => {
-        if (request?.kind === 'custom-tool' && request.toolName === toolName) {
+        const fresh = request?.kind === 'custom-tool' && request.toolName === activeTool &&
+          (!storedMode || counts.approved === 0);
+        if (fresh) {
           counts.approved += 1;
           return { kind: 'approve-once' };
         }
         counts.denied += 1;
         return { kind: 'denied-interactively-by-user' };
       },
-      hooks: { onPreToolUse: input => ({ permissionDecision: input?.toolName === toolName ? 'allow' : 'deny' }) },
+      hooks: { onPreToolUse: input => ({ permissionDecision: input?.toolName === activeTool &&
+        (!storedMode || counts.invocations === 0) ? 'allow' : 'deny' }) },
       infiniteSessions: { enabled: false },
       systemMessage: {
         mode: 'replace',
-        content: 'Answer in plain text. You may call only write_workspace_file. Do not use any other tool.'
+        content: storedMode
+          ? 'Answer in plain text. You may call only read_stored_repository. Do not use any other tool.'
+          : 'Answer in plain text. You may call only write_workspace_file. Do not use any other tool.'
       }
     } : {
       workingDirectory: directory,
@@ -160,7 +181,7 @@ export async function generate(history, text, clients, author, { signal, questio
       if (['session.truncation', 'session.compaction_start'].includes(event.type)) failure = overflow;
       if (event.type === 'tool.execution_start') {
         const name = event.toolName ?? event.data?.toolName ?? event.data?.name;
-        if (!authorBound || name !== toolName) failure = unsafe;
+        if (!authorBound || name !== activeTool) failure = unsafe;
       }
     });
     validating = true;
@@ -168,7 +189,7 @@ export async function generate(history, text, clients, author, { signal, questio
     await tools.initializeAndValidate();
     const inventory = await tools.getCurrentMetadata();
     const names = Array.isArray(inventory?.tools) ? inventory.tools.map(tool => typeof tool === 'string' ? tool : tool?.name) : null;
-    if (!names || (authorBound ? names.length !== 1 || names[0] !== toolName : names.length)) return { error: unsafe };
+    if (!names || (authorBound ? names.length !== 1 || names[0] !== activeTool : names.length)) return { error: unsafe };
     validating = false;
     if (failure) return { error: failure };
     signal?.throwIfAborted();
@@ -213,11 +234,14 @@ export async function generate(history, text, clients, author, { signal, questio
       try { reply = check(reply); }
       catch { return withheld; }
     }
-    if (failure || !usable(reply)) return authorBound ? { error: failure ?? unavailable, tool: counts } : { error: failure ?? unavailable };
-    return authorBound ? { reply, tool: counts } : { reply };
+    const stored = storedMode ? { stored: observed } : {};
+    if (failure || !usable(reply)) return authorBound ? { error: failure ?? unavailable, tool: counts, ...stored } : { error: failure ?? unavailable };
+    return authorBound ? { reply, tool: counts, ...stored } : { reply };
   } catch (error) {
-    if (authorBound && signInRejected(error)) return { error: 'Copilot sign-in required', signIn: true, tool: counts };
-    return { error: validating ? unsafe : failure ?? unavailable };
+    if (authorBound && signInRejected(error)) {
+      return { error: 'Copilot sign-in required', signIn: true, tool: counts, ...(storedMode ? { stored: observed } : {}) };
+    }
+    return { error: validating ? unsafe : failure ?? unavailable, ...(storedMode ? { tool: counts, stored: observed } : {}) };
   } finally {
     signal?.removeEventListener('abort', cancel);
     try {

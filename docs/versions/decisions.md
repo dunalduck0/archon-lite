@@ -147,3 +147,11 @@
 - Replacement proof? Yes. On Ubuntu only, one stored-grant read of Alice's default branch, then one zipball. Record the branch, the commits SHA, and that zip entry names include `README.md`. Do not unpack. Do not copy the grant to Windows. A missing name, mismatch, or lost response stops and is not retried.
 - Archive directory? The commits response supplies the full SHA. Do not require that SHA in the zip directory name. Accept `README.md` or a name ending `/README.md`.
 - Approve M-29, M-30 and M-31 as written? Yes. Prove the read offline, then one Ubuntu sequence, and do not retry it.
+
+## v1.12
+
+- Approve the stored-read tool, AGENTS.md scope, and the workflow sentence? Yes. Do not repeat the GitHub read. No clone, push, pull request, merge, or device code.
+- Tool shape? Yes. Offer only `read_stored_repository` and approve it once. Prompt: `Use only read_stored_repository and return its stored result.` It reads the stored row and returns only branch, full SHA, and README result. The named values are the expected result, not a hardcoded substitute. A missing row stops with zero GitHub calls.
+- Live proof? One Alice prompt on Ubuntu. If the tool is not called, or the values differ, stop. Do not send a second prompt. Do not prompt Bob.
+- Evidence-row source? The already-recorded v1.11 result. Identity writes that result once into the evidence row before the prompt. That write is not a second GitHub read. The tool reads only that row. A missing row stops with zero GitHub calls. The named SHA is the expected comparison, not a hardcoded tool return. Approve the three repeated-sentence cuts that keep the design under 3,000 words.
+- Approve M-32, M-33 and M-34 as written? Yes. Offline and synthetic proof first. The parent runs the one live Alice prompt. Do not push. Do not start a device flow.

@@ -1,39 +1,80 @@
-# Archon-Lite v1.11 — Authenticated repository read
+# Archon-Lite v1.12 — Stored repository tool
 
-**Goal:** Demonstrate [§6](../../design-docs/design.md#6-user-scenarios) with one authenticated Alice read on Ubuntu under the [design](../../design-docs/design.md), [§3 acceptance rule](../../design-docs/design.md#authenticated-repository-read) and [v1.11 decisions](../../versions/decisions.md#v111). Designed, not enforced. Neither stopped checkout nor public reads count.
+**Goal:** Demonstrate [design §6](../../design-docs/design.md#6-user-scenarios) with one Alice prompt using only [§3 Stored repository tool](../../design-docs/design.md#stored-repository-tool). The [v1.12 approval](../../versions/decisions.md#v112) covers the sole offer and one approval. Designed, not enforced.
 
-Retain [recorded scopes](../../versions/report.md) only: shared turns, memory, artifacts and isolated delivery (INV-1/2/4/5/6), home, tabs, recovery and redaction through M-15, M-16 anonymous denial and admission, M-17–M-25 author isolation and prior actions, M-26–M-28 offline checkout and live stops (INV-3/7/8). See [history](#progress-log) and [v1.9](../../versions/plan-v1.9.md#progress-log) for limits. Preserve tests, not live permissions. No conformance claim.
+Retain [recorded scopes](../../versions/report.md) only: shared turns, memory, artifacts and isolated delivery (INV-1/2/4/5/6), home, tabs, recovery and redaction through M-15, M-16 anonymous denial and admission, M-17–M-25 author isolation and prior actions, M-26–M-28 offline checkout and live stops, M-29–M-31 completed read (INV-3/7/8). Preserve tests, not live permissions. See [history](#progress-log) for proof and review limits. No conformance claim.
 
 ## Execution policy
 
-Explicit implementation approval first. One local review unit per milestone in [Environments](../../../AGENTS.md#environments); append sanitized outcomes here in dependency order. Only the arena contestant runs M-31 live. No source Git operations, hosted CI, clone, askpass retry, GitHub write, push, PR, merge, repair, Bob read, SDK prompt, device flow, browser session issuance, composer submission, target or archive edit. Edge and `runs` comparison withdrawn and queued for morning. §3/§6/§7 proposals remain out.
+Explicit implementation approval first. One local review unit per milestone in [Environments](../../../AGENTS.md#environments); append sanitized outcomes here in dependency order. Parent owns version commit. Only the arena contestant runs M-34 live. No prior live action, #19 work, Bob prompt, repository request, git operation, push, PR, merge, device flow, minted session, composer submission, `ask_user`, target or archive edit. Edge and `runs` comparison stay queued. No live permission-callback collection or new canary.
 
 Keep Ubuntu `c2-grants-db` on `127.0.0.1:4202` running and in place. Never export grants, including to Windows. No refresh, host login, anonymous fallback, second channel or retry. Record 401 by author and stage and stop that author. Failures retain only safe stage/status/counts, never redirect URLs, headers, protected values, raw errors, payloads or assertion diffs.
 
 ## Test approach
 
-Offline Node: existing import boundaries and regressions plus Identity wire, ZIP and withholding checks. Ubuntu integration: real Sessions, Identity and disposable PostgreSQL for binding, durable exclusion and caller cleanup. Substitute GitHub API and archive delivery via loopback base URL only; retain clock, SDK client and git spawn doubles for previous offline regressions. No product switches. Only M-31 tests real GitHub.
+Offline Node: retain import, authorization, canary and SDK regressions; exercise tool selection and withholding at the SDK boundary. Ubuntu integration: real Identity, Sessions, Model, Agent tools and disposable PostgreSQL for evidence, authorization, dispatch, restart and caller cleanup. Use only the existing SDK client factory and external HTTP/git tripwires for new synthetic runs; retain clock, GitHub and archive doubles in earlier checks. No product switch. Only M-34 uses real Copilot.
 
-Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `src`, `test` and package manifests under fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund` there; offline and synthetic modes run CI's `npm test --if-present`. On all exits close owned listeners, processes and connections; discard ZIP data and remove only owned stages, disposable containers and volumes. No browser launcher.
+Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `src`, `test` and package manifests under fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund` there; synthetic mode runs CI's `npm test --if-present`. On every exit close owned clients, listeners, processes and connections; remove only owned temporary directories, stages, disposable containers and volumes. No browser launcher.
 
 ## Roadmap
 
 ```mermaid
 flowchart TD
-  subgraph Protocol["Offline acceptance"]
-    M-29["M-29 Read and inspect once"]
+  subgraph Evidence["Local evidence"]
+    M-32["M-32 Store and retrieve the recorded result"]
   end
-  subgraph Binding["Stored authorization"]
-    M-30["M-30 Bind and fence dispatch"]
+  subgraph Dispatch["Author-bound dispatch"]
+    M-33["M-33 Prove one guarded tool call"]
   end
-  subgraph Evidence["Ubuntu proof"]
-    M-31["M-31 Rehearse and run Alice once"]
+  subgraph Live["Ubuntu proof"]
+    M-34["M-34 Rehearse and run Alice once"]
   end
-  M-29 --> M-30
-  M-30 --> M-31
+  M-32 --> M-33
+  M-33 --> M-34
 ```
 
 ## Milestones
+
+### M-32 — Store and retrieve the recorded result
+
+**Depends on:** None.
+
+**Owns:** `src/identity/`, `src/store/access.js`, `src/store/index.js`, `test/database.js`, `test/remote.js` (synthetic mode).
+
+**Work:** First prove the **unverified** planned `stored-test` mode reaches ready disposable PostgreSQL without device correlation or live storage. Reuse `read-test` startup, synthetic membership/account rows, free loopback 4203–4299, unique `c2-` rootless Docker resources ≤1 GB each, collision refusal and teardown. Force failure to verify cleanup.
+
+Identity → PostgreSQL (§2.3, §3; INV-3/4/8). **Verified:** the [v1.11 log](../../versions/plan-v1.11.md#progress-log) and [report](../../versions/report.md) agree on §3's three values; `finishRead` saves only state. Use that record as one-time Identity import data in the staged source, not a runtime docs dependency or tool fallback. Bind it to `51274745` / `dunalduck0` / `dunalduck0/archon-lite-arena`. Reuse serialized Store access and Identity's author mapping. Provide separate write-once preparation before dispatch and read-only retrieval for Sessions; no grant or provider access in retrieval. Preserve all prior attempts. Never overwrite conflicting evidence or recreate missing data during lookup.
+
+**Done when:** §6 stored result, Alice isolation and withholding (INV-3/4/8). Windows root, planned `node test/remote.js stored-test` runs planned `node test/database.js stored-test` in the Ubuntu stage after offline checks. Concurrent preparation and restart leave one unchanged row. Verify only branch, full SHA and README entry-name result come from storage by varying disposable data independently of the expected values. Missing, foreign, unsafe or malformed data cannot yield a successful match. No SDK, GitHub or git calls. Harness failure exits nonzero and releases owned resources.
+
+### M-33 — Prove one guarded tool call
+
+**Depends on:** M-32.
+
+**Owns:** `src/sessions/`, `src/model/index.js`, `src/store/index.js`, `test/model.test.js`, `test/database.js`.
+
+**Work:** First prove the **unverified** stored-tool round trip through exclusive `githubProduct` and the SDK factory against M-32. **Verified:** `generate` currently wraps the prompt as JSON and requires a file tool; Sessions checks workspace bytes and the old prompt claim is author-keyed. Capture actual send and invoke the registered handler, not a substitute result.
+
+Sessions → Identity → PostgreSQL and Sessions → Copilot SDK via Model (§2.3; INV-3/4/7/8). Reuse admission, `readGate`'s local tuple check, `acceptCopilotGrant`, version/lease checks and `claimToolPrompt` transaction pattern. Give this proof separate durable exclusion before dispatch, independent of v1.9. Refuse busy or unavailable storage. Bind M-32 preparation and the sole send to Alice; no resumable second send. Only Model passes the transient grant as client `gitHubToken` with `useLoggedInUser: false`.
+
+Copilot SDK → Agent tools → Sessions (§3). Send exactly `Use only read_stored_repository and return its stored result.` Offer only `read_stored_repository` via `defineTool`; align inventory, exclusions, instructions, hooks, execution and `approve-once` policy. Deny other or repeated use. No caller-selected author, repository, grant or file capability. Read M-32's row at invocation. Correlate actual handler output and checked assistant return independently with §3, not assistant claims or permission callback presence. Retain `contentPolicy`, cancellation, cleanup and existing file/no-tool behavior.
+
+**Done when:** §6 stored tool, denial, 401, recovery and redaction (INV-3/4/7/8). Windows root `npm ci`, `npm test`, then `node test/remote.js stored-test` as in M-32. Observe one matching client, exact send, authorized invocation and matching reply even without a permission callback; exercise approval and denial offline. Missing/revoked grant, admission or binding failure, Bob or wrong target: zero clients. Missing row, invented matching reply without invocation, altered field, unsafe content, unexpected tool, stale callback, 401 or lost response cannot succeed. Concurrent starts and restart after unresolved, stopped or accepted dispatch never send again. No git, GitHub, file write, leaked canary or fallback.
+
+### M-34 — Rehearse and run Alice once
+
+**Depends on:** M-33.
+
+**Owns:** planned `test/probe-stored.js`, `test/remote.js` (live mode), `test/database.js` (caller rehearsal), this progress log.
+
+**Work:** First prove the **unverified** operator caller through `stored-test` using M-33's real operation and disposable data, including safe output, missing row, missing grant, 401, mismatch, loss, re-entry refusal and failed cleanup. Reuse `probe-tool.js`'s exclusive `liveClient` factory and `probe-read.js`'s Linux/Node and local store checks, not either prior action. **Verified:** `remote.js` stages only source, tests and manifests and removes its unique directory. Live idle access, binding, grant usability and SDK behavior remain **unverified**: verify exclusive idle access and local preparation first; establish authentication and tool use only within the single send. No preflight prompt or GitHub request.
+
+**Done when:** §6 live stored tool, no replay, 401 and withholding (INV-3/4/7/8). From Windows root pass `node test/remote.js stored-test` first. Then the arena contestant invokes planned `node test/remote.js stored` once there, executing planned `node test/probe-stored.js --alice-once` once from the Ubuntu stage. Exit zero only for M-33's single correlated match and successful cleanup. Record author, counts and verified three values here, otherwise a sanitized stop. Missing invocation, mismatch, rejection, loss, uncertainty or cleanup failure exits nonzero; leave proof outstanding and never repeat. Preserve evidence, attempt and running grant store.
+
+## Historical assignments — v1.11, not executable
+
+<details>
+<summary>M-29–M-31 original scope; the repository read must not run again.</summary>
 
 ### M-29 — Accept the advertised branch and README by entry name
 
@@ -66,6 +107,8 @@ Sessions → Identity → PostgreSQL/GitHub (§2.3, INV-3/4/7/8): use exclusive 
 **Work:** First prove the **unverified** caller using M-30's synthetic mode and the same guarded Sessions operation, including output filtering, lost archive response, missing README, 401, second invocation refusal and cleanup. Reuse `test/probe-checkout.js`'s Ubuntu-only exclusive startup and close pattern, not git, and the SSH stage lifecycle. Fix live inputs to Alice and the existing local store. Live readiness, grant usability and provider responses are **unverified**: establish exclusive idle access locally first, then authentication and archive acceptance only within the sole sequence, no preflight GitHub call.
 
 **Done when:** §6 live Alice read, 401 stop, no replay or disclosure (INV-3/4/7/8). From the Windows root pass planned `node test/remote.js read-test` first. Then the arena contestant invokes planned `node test/remote.js read` once there, staging and executing planned `node test/probe-read.js --alice-once` once from the Ubuntu root above. Exit zero only with the safe default branch, full commits SHA and confirmed README name match after archive disposal. Append that evidence here. Any loss, mismatch, missing name, rejected authorization, cleanup failure or uncertainty stops nonzero without another attempt; log only the safe stop, leave proof outstanding and preserve durable state. Never use the checkout launcher.
+
+</details>
 
 ## Historical assignments — v1.10, stopped and not executable
 
@@ -376,3 +419,11 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - Live once from Windows `node test/remote.js read`: Ubuntu `npm ci --no-audit --no-fund`, then `node test/probe-read.js --alice-once` once. Exit 0. Line: `read main 95c1b492b4fe038317ae32aaa50712eefe0011e2 README.md`. README.md accepted by central-directory entry name. Archive removed with the stage. No second sequence. No device flow. No grant copy. `c2-grants-db` still running.
 - DECISION: close releases advisory lock 4201 before disconnect so a later exclusive open does not race a dying backend. The factory denial uses its own Sessions only after the first is closed.
 - BLOCKER: simplification review blocked — author model family is unknown, so no different-family reviewer can be selected. Not marked DONE.
+- 2026-12-21 PLAN UPDATED IN PLACE — v1.12 M-32 → M-33 → M-34 designed, not enforced. Saved §3 resolves evidence provenance. Isolate the one-time import, prove guarded dispatch before the operator rehearsal, then reserve the only live send for the arena contestant. Inspection only; no live action. Explicit implementation approval required.
+- 2026-12-21 M-32 STARTED — arena/c2-astra — baseline d13c02cfc15bfafd30affbb57ecf8d65a9c7ccd4 plus uncommitted approved v1.12 docs. No GitHub read, no device flow, no live prompt.
+- 2026-12-21 M-33 STARTED — arena/c2-astra — same baseline, after M-32 in this assignment. Tool registration stays off the file-tool path.
+- 2026-12-21 M-34 STARTED — arena/c2-astra — synthetic rehearsal only. The live Alice prompt stays with the parent. No `stored` launcher and no `--alice-once`.
+- 2026-12-21 M-32/M-33/M-34 synthetic verification — Windows Node 24.24.0 `npm exec --offline --package=node@24 -- node test/remote.js stored-test` passed Ubuntu `npm test` 43/43, then disposable PostgreSQL stored repository: pass, owned containers and volume removed, ports released. Recorded import is staged source, write-once, not a GitHub call. Tool returns storage only. No live prompt, no device flow, no grant copy. `c2-grants-db` untouched.
+- DECISION: open the store before seeding so `members` exists; restore evidence by delete-then-insert so a later raw insert does not collide with the write-once row. Product import stays `ON CONFLICT DO NOTHING`.
+- BLOCKER: simplification review blocked — author model family unknown. Not marked DONE. Live M-34 remains outstanding for the parent.
+- Live once from Windows Node 24 `npm exec --offline --package=node@24 -- node test/remote.js stored`. Ubuntu `npm ci --no-audit --no-fund`, then `node test/probe-stored.js --alice-once` once. Exit 0. Line: `51274745 0 0 1 none match main 95c1b492b4fe038317ae32aaa50712eefe0011e2 README.md`. Invocations 1, permission none, GitHub calls 0. No second prompt. No device flow. No grant copy. `c2-grants-db` still running.

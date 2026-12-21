@@ -2093,9 +2093,428 @@ async function correlateDevice() {
   }
 }
 
+async function proveStoredRepository() {
+  const { existsSync } = await import('node:fs');
+  const { sessions, githubProduct } = await import('../src/sessions/index.js');
+  const { githubPolicy } = await import('../src/identity/index.js');
+  const { openStore } = await import('../src/store/index.js');
+  const { recordedImport, recordedRepositoryResult, storedMatch, storedPrompt } = await import('../src/identity/stored.js');
+  const { publicLine, runAliceStored } = await import('./probe-stored.js');
+  const alice = '51274745';
+  const bob = '371530974';
+  const record = recordedImport();
+  const disposableSha = 'ab'.repeat(20);
+  const aliceToken = `gho_${randomUUID()}`;
+  const bobToken = `gho_${randomUUID()}`;
+  assert.equal(docker('exec', id, 'cat', '/sys/fs/cgroup/memory.max'), '536870912');
+  assert.notEqual(dbPort, '4202');
+  assert.equal(storedPrompt, 'Use only read_stored_repository and return its stored result.');
+  const githubCalls = [];
+  const priorFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    githubCalls.push(String(url));
+    throw Error('github');
+  };
+  let app;
+  const built = { n: 0 };
+  function toolClient(behavior) {
+    return () => {
+      built.n += 1;
+      return {
+        async createSession(config) {
+          assert.equal(config.tools.some(tool => tool.name === 'write_workspace_file'), false);
+          const tool = config.tools.find(item => item.name === 'read_stored_repository');
+          return {
+            sessionId: 'stored-sdk',
+            rpc: { tools: {
+              async initializeAndValidate() {},
+              async getCurrentMetadata() { return { tools: [{ name: 'read_stored_repository' }] }; }
+            } },
+            on(listener) { this.emit = listener; },
+            async abort() {},
+            async sendAndWait(request) {
+              return behavior(tool, request, this.emit);
+            }
+          };
+        },
+        async deleteSession() {},
+        async stop() {}
+      };
+    };
+  }
+  try {
+    stage = 'stored seed';
+    await (await connect()).end();
+    const seeded = await openStore(() => {}, githubPolicy());
+    await seeded.close();
+    const db = await connect();
+    try {
+      await db.query(`INSERT INTO members(id) VALUES($1),($2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_accounts(login, id) VALUES('dunalduck0',$1),('dunalduck2',$2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours'),
+              ($4,'dunalduck2',$5,$6, clock_timestamp() + interval '8 hours')`,
+      [alice, aliceToken, randomUUID(), bob, bobToken, randomUUID()]);
+      await db.query(`INSERT INTO read_attempts(author, state) VALUES($1,'stopped')`, [alice]);
+      await db.query(`INSERT INTO checkout_attempts(author, attempt, state) VALUES($1,'bare','stopped'),($1,'revised','stopped')`, [alice]);
+      await db.query(`INSERT INTO copilot_tool_prompts(author, request_id, state) VALUES($1,'v19','accepted')`, [alice]);
+      await db.query(`INSERT INTO repository_evidence(author, login, repository, branch, sha, readme)
+        VALUES($1,'dunalduck0',$2,'topic/demo',$3,'docs/README.md')`, [alice, record.repository, disposableSha]);
+    } finally { await db.end(); }
+    async function counts(sql, args = []) {
+      const client = await connect();
+      try { return (await client.query(sql, args)).rows; }
+      finally { await client.end(); }
+    }
+    async function evidence() {
+      return counts(`SELECT branch, sha, readme FROM repository_evidence WHERE author=$1`, [alice]);
+    }
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    const prepared = await app.prepareStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(prepared.inserted, false);
+    assert.equal(prepared.branch, 'topic/demo');
+    assert.equal(prepared.sha, disposableSha);
+    assert.notEqual(prepared.sha, record.sha);
+    const raced = await Promise.all([
+      app.prepareStored({ author: alice, login: 'dunalduck0' }),
+      app.prepareStored({ author: alice, login: 'dunalduck0' })
+    ]);
+    assert.equal(raced.every(item => item.inserted === false && item.sha === disposableSha), true);
+    assert.equal((await evidence()).length, 1);
+    const read = await app.readStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(read.ok, true);
+    assert.equal(read.sha, disposableSha);
+    assert.equal(storedMatch(read), false);
+    assert.equal(storedMatch({ ok: true, branch: record.branch, sha: record.sha, readme: record.readme }), true);
+    await app.close();
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    const restarted = await app.prepareStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(restarted.inserted, false);
+    assert.equal(restarted.sha, disposableSha);
+    const clear = await connect();
+    try { await clear.query('DELETE FROM repository_evidence WHERE author=$1', [alice]); }
+    finally { await clear.end(); }
+    const missing = await app.readStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(missing.stopped, 'missing');
+    assert.equal(missing.sha, null);
+    assert.equal((await evidence()).length, 0);
+    const foreign = await connect();
+    try {
+      await foreign.query(`INSERT INTO repository_evidence(author, login, repository, branch, sha, readme)
+        VALUES($1,'dunalduck2',$2,'main',$3,'README.md')`, [alice, 'dunalduck2/archon-lite-arena-bob', record.sha]);
+    } finally { await foreign.end(); }
+    const foreignRead = await app.readStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(foreignRead.stopped, 'foreign');
+    assert.equal(storedMatch(foreignRead), false);
+    const unsafe = await connect();
+    try {
+      await unsafe.query(`UPDATE repository_evidence SET login='dunalduck0', repository=$2, branch='http://evil', sha=$3, readme='README.md'
+        WHERE author=$1`, [alice, record.repository, record.sha]);
+    } finally { await unsafe.end(); }
+    const withheld = await app.readStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(withheld.stopped, 'withheld');
+    assert.equal(JSON.stringify(withheld).includes('http://evil'), false);
+    assert.equal(storedMatch(withheld), false);
+    const malformed = await connect();
+    try {
+      await malformed.query(`UPDATE repository_evidence SET branch='main', sha='abc', readme='readme.md' WHERE author=$1`, [alice]);
+    } finally { await malformed.end(); }
+    const bad = await app.readStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(bad.stopped, 'withheld');
+    assert.equal(storedMatch(bad), false);
+    const remove = await connect();
+    try { await remove.query('DELETE FROM repository_evidence WHERE author=$1', [alice]); }
+    finally { await remove.end(); }
+    const imported = await app.prepareStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(imported.inserted, true);
+    assert.equal(imported.branch, record.branch);
+    assert.equal(imported.sha, record.sha);
+    assert.equal(imported.readme, record.readme);
+    const stored = await app.readStored({ author: alice, login: 'dunalduck0' });
+    assert.equal(storedMatch(stored), true);
+    assert.deepEqual(await counts(`SELECT state FROM read_attempts WHERE author=$1`, [alice]), [{ state: 'stopped' }]);
+    assert.deepEqual(await counts(`SELECT attempt, state FROM checkout_attempts WHERE author=$1 ORDER BY attempt`, [alice]), [
+      { attempt: 'bare', state: 'stopped' }, { attempt: 'revised', state: 'stopped' }
+    ]);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM browsers'))[0].n, 0);
+    assert.equal(githubCalls.length, 0);
+    assert.equal(built.n, 0);
+    await app.close();
+    app = null;
+    async function clearClaim() {
+      const client = await connect();
+      try {
+        await client.query('DELETE FROM stored_tool_prompts WHERE author=$1', [alice]);
+        await client.query(`UPDATE runs SET status='stopped', detached=true
+          WHERE author=$1 AND NOT detached AND status IN ('queued','running','waiting','blocked')`, [alice]);
+      } finally { await client.end(); }
+    }
+    const factory = (_author, options) => {
+      assert.equal(options.useLoggedInUser, false);
+      assert.equal(options.gitHubToken === aliceToken, true);
+      assert.equal(options.gitHubToken === bobToken, false);
+      return toolClient(async tool => {
+        const value = await tool.handler({});
+        return { data: { content: JSON.stringify(value) } };
+      })();
+    };
+    app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+    async function denied(input) {
+      const mark = built.n;
+      await assert.rejects(() => app.proveStored(input), /Copilot denied|Repository denied/);
+      assert.equal(built.n, mark);
+      assert.equal(githubCalls.length, 0);
+    }
+    await denied({ author: bob, login: 'dunalduck2' });
+    await denied({ author: alice, login: 'dunalduck2' });
+    await denied({ author: alice, login: 'dunalduck0', repository: record.repository });
+    await denied({ author: '9', login: 'dunalduck0' });
+    const account = await connect();
+    try { await account.query('DELETE FROM github_accounts WHERE id=$1', [alice]); }
+    finally { await account.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const restoreAccount = await connect();
+    try { await restoreAccount.query(`INSERT INTO github_accounts(login, id) VALUES('dunalduck0',$1)`, [alice]); }
+    finally { await restoreAccount.end(); }
+    const denial = await connect();
+    try { await denial.query('INSERT INTO github_denials(id) VALUES($1)', [alice]); }
+    finally { await denial.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const clearDenial = await connect();
+    try { await clearDenial.query('DELETE FROM github_denials WHERE id=$1', [alice]); }
+    finally { await clearDenial.end(); }
+    const revoked = await connect();
+    try { await revoked.query('UPDATE github_grants SET revoked=true WHERE author=$1', [alice]); }
+    finally { await revoked.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const restoreGrant = await connect();
+    try { await restoreGrant.query('UPDATE github_grants SET revoked=false WHERE author=$1', [alice]); }
+    finally { await restoreGrant.end(); }
+    const missingGrant = await connect();
+    try { await missingGrant.query('DELETE FROM github_grants WHERE author=$1', [alice]); }
+    finally { await missingGrant.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const returnGrant = await connect();
+    try {
+      await returnGrant.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours')`, [alice, aliceToken, randomUUID()]);
+    } finally { await returnGrant.end(); }
+    const busy = await connect();
+    try {
+      await busy.query(`INSERT INTO sessions(session_id, creator, holder) VALUES('occupied-stored','5150','5150')`);
+      await busy.query(`INSERT INTO runs(request_id, session_id, text, author, status) VALUES('occupied-stored','occupied-stored','queued work',$1,'queued')`, [alice]);
+    } finally { await busy.end(); }
+    await denied({ author: alice, login: 'dunalduck0' });
+    const clearBusy = await connect();
+    try {
+      await clearBusy.query(`DELETE FROM runs WHERE request_id='occupied-stored'`);
+      await clearBusy.query(`DELETE FROM sessions WHERE session_id='occupied-stored'`);
+    } finally { await clearBusy.end(); }
+    const unresolved = await connect();
+    try { await unresolved.query(`INSERT INTO stored_tool_prompts(author, request_id, state) VALUES($1,'open','unresolved')`, [alice]); }
+    finally { await unresolved.end(); }
+    await app.close();
+    app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+    await denied({ author: alice, login: 'dunalduck0' });
+    assert.equal((await counts(`SELECT state FROM stored_tool_prompts WHERE author=$1`, [alice]))[0].state, 'unresolved');
+    await clearClaim();
+    async function sendCase(behavior, check) {
+      await app.close();
+      built.n = 0;
+      app = await sessions(githubProduct({
+        env: { ...process.env, C2_LITERALS: '["secret-canary"]' },
+        exclusive: true,
+        factory: (_author, options) => {
+          assert.equal(options.useLoggedInUser, false);
+          assert.equal(options.gitHubToken === aliceToken, true);
+          return toolClient(behavior)();
+        }
+      }));
+      const result = await app.proveStored({ author: alice, login: 'dunalduck0' });
+      assert.equal(githubCalls.length, 0);
+      assert.equal(JSON.stringify(result).includes(aliceToken), false);
+      assert.equal(JSON.stringify(result).includes(bobToken), false);
+      assert.equal(JSON.stringify(result).includes('secret-canary'), false);
+      await check(result);
+      const again = built.n;
+      await assert.rejects(() => app.proveStored({ author: alice, login: 'dunalduck0' }), /Copilot denied/);
+      assert.equal(built.n, again);
+      await app.close();
+      app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+      await assert.rejects(() => app.proveStored({ author: alice, login: 'dunalduck0' }), /Copilot denied/);
+      await clearClaim();
+    }
+    stage = 'stored send';
+    await sendCase(async () => ({ data: { content: JSON.stringify({ branch: record.branch, sha: record.sha, readme: record.readme }) } }), result => {
+      assert.equal(result.matched, false);
+      assert.equal(result.invocations, 0);
+    });
+    await sendCase(async tool => {
+      const value = await tool.handler({});
+      return { data: { content: JSON.stringify({ ...value, sha: disposableSha }) } };
+    }, result => {
+      assert.equal(result.matched, false);
+      assert.equal(result.sha, record.sha);
+    });
+    await sendCase(async (tool, _request, emit) => {
+      emit?.({ type: 'tool.execution_start', toolName: 'shell' });
+      await tool.handler({});
+      return { data: { content: 'shell' } };
+    }, result => {
+      assert.equal(result.matched, false);
+    });
+    await sendCase(async tool => {
+      await tool.handler({});
+      return {};
+    }, result => {
+      assert.equal(result.matched, false);
+      assert.equal(result.signIn, false);
+    });
+    await sendCase(async () => {
+      const error = Error('private token=secret-canary');
+      error.status = 401;
+      throw error;
+    }, result => {
+      assert.equal(result.signIn, true);
+      assert.equal(result.matched, false);
+      assert.equal(result.permission, 'sign-in');
+    });
+    const hide = await connect();
+    try { await hide.query('DELETE FROM repository_evidence WHERE author=$1', [alice]); }
+    finally { await hide.end(); }
+    await sendCase(async tool => {
+      const value = await tool.handler({});
+      return { data: { content: JSON.stringify(value) } };
+    }, result => {
+      assert.equal(result.matched, false);
+      assert.equal(result.invocations, 1);
+    });
+    const restoreEvidence = await connect();
+    try {
+      await restoreEvidence.query('DELETE FROM repository_evidence WHERE author=$1', [alice]);
+      await restoreEvidence.query(`INSERT INTO repository_evidence(author, login, repository, branch, sha, readme)
+        VALUES($1,$2,$3,$4,$5,$6)`, [alice, record.login, record.repository, record.branch, record.sha, record.readme]);
+    } finally { await restoreEvidence.end(); }
+    await app.close();
+    built.n = 0;
+    app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+    stage = 'stored dispatch';
+    const pair = await Promise.allSettled([
+      app.proveStored({ author: alice, login: 'dunalduck0' }),
+      app.proveStored({ author: alice, login: 'dunalduck0' })
+    ]);
+    const accepted = pair.filter(item => item.status === 'fulfilled' && item.value.matched === true);
+    assert.equal(accepted.length, 1);
+    assert.equal(accepted[0].value.exact, true);
+    assert.equal(accepted[0].value.clients, 1);
+    assert.equal(accepted[0].value.invocations, 1);
+    assert.equal(accepted[0].value.permission, 'none');
+    assert.equal(accepted[0].value.branch, record.branch);
+    assert.equal(accepted[0].value.sha, record.sha);
+    assert.equal(accepted[0].value.readme, record.readme);
+    assert.equal(accepted[0].value.calls, 0);
+    assert.equal(pair.filter(item => item.status === 'rejected').length, 1);
+    assert.equal(built.n, 1);
+    assert.equal((await counts(`SELECT state FROM stored_tool_prompts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    assert.equal((await counts(`SELECT state FROM copilot_tool_prompts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    await app.close();
+    app = await sessions(githubProduct({ env: process.env, exclusive: true, factory }));
+    await assert.rejects(() => app.proveStored({ author: alice, login: 'dunalduck0' }), /Copilot denied/);
+    assert.equal(built.n, 1);
+    await clearClaim();
+    await app.close();
+    app = null;
+    built.n = 0;
+    const rehearsalFactory = (_author, options) => {
+      assert.equal(options.useLoggedInUser, false);
+      assert.equal(options.gitHubToken === aliceToken, true);
+      return toolClient(async tool => {
+        const value = await tool.handler({});
+        return { data: { content: JSON.stringify(value) } };
+      })();
+    };
+    stage = 'stored rehearsal';
+    const safe = await runAliceStored({ rehearse: true, factory: rehearsalFactory });
+    assert.equal(safe.exitCode, 0);
+    assert.equal(safe.line, `${alice} 0 0 1 none match ${record.branch} ${record.sha} ${record.readme}`);
+    assert.equal(publicLine(safe.result), safe.line);
+    assert.equal(safe.line.includes(aliceToken), false);
+    const repeat = await runAliceStored({ rehearse: true, factory: rehearsalFactory });
+    assert.equal(repeat.exitCode, 1);
+    assert.equal(built.n, 1);
+    await clearClaim();
+    const absent = await connect();
+    try { await absent.query('DELETE FROM repository_evidence WHERE author=$1', [alice]); }
+    finally { await absent.end(); }
+    const missingRow = await runAliceStored({ rehearse: true, factory: rehearsalFactory, skipPrepare: true });
+    assert.equal(missingRow.exitCode, 1);
+    assert.equal(missingRow.result?.matched, false);
+    assert.equal(githubCalls.length, 0);
+    await clearClaim();
+    const dropGrant = await connect();
+    try { await dropGrant.query('DELETE FROM github_grants WHERE author=$1', [alice]); }
+    finally { await dropGrant.end(); }
+    const beforeGrant = built.n;
+    const noGrant = await runAliceStored({ rehearse: true, factory: rehearsalFactory });
+    assert.equal(noGrant.exitCode, 1);
+    assert.equal(built.n, beforeGrant);
+    const putGrant = await connect();
+    try {
+      await putGrant.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours')`, [alice, aliceToken, randomUUID()]);
+    } finally { await putGrant.end(); }
+    const rejected = await runAliceStored({
+      rehearse: true,
+      factory: () => {
+        built.n += 1;
+        const error = Error('private');
+        error.status = 401;
+        throw error;
+      }
+    });
+    assert.equal(rejected.exitCode, 1);
+    assert.equal(rejected.stop, 'sign-in');
+    assert.equal(rejected.result?.calls, 0);
+    const againRejected = await runAliceStored({ rehearse: true, factory: rehearsalFactory });
+    assert.equal(againRejected.exitCode, 1);
+    await clearClaim();
+    const mismatched = await runAliceStored({
+      rehearse: true,
+      factory: (_author, options) => toolClient(async tool => {
+        const value = await tool.handler({});
+        return { data: { content: JSON.stringify({ ...value, readme: 'docs/README.md' }) } };
+      })()
+    });
+    assert.equal(mismatched.exitCode, 1);
+    assert.equal(mismatched.result?.matched, false);
+    await clearClaim();
+    const lost = await runAliceStored({
+      rehearse: true,
+      factory: () => toolClient(async tool => {
+        await tool.handler({});
+        return {};
+      })()
+    });
+    assert.equal(lost.exitCode, 1);
+    assert.equal(lost.result?.signIn, false);
+    await clearClaim();
+    const cleaned = await runAliceStored({ rehearse: true, factory: rehearsalFactory, failCleanup: true });
+    assert.equal(cleaned.exitCode, 1);
+    assert.equal(cleaned.stop, 'cleanup');
+    assert.equal(existsSync('c2-v19-tool.txt'), false);
+    assert.equal(githubCalls.length, 0);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM browsers'))[0].n, 0);
+    assert.deepEqual(await counts(`SELECT state FROM read_attempts WHERE author=$1`, [alice]), [{ state: 'stopped' }]);
+    console.error('stored repository: pass');
+  } finally {
+    globalThis.fetch = priorFetch;
+    if (app) await app.close().catch(() => {});
+  }
+}
+
 try {
   assert.equal(process.platform, 'linux');
-  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test'].includes(mode));
+  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test', 'stored-test'].includes(mode));
   if (mode === 'live') {
     assert.match(process.version, /^v24\./);
     const release = readFileSync('/etc/os-release', 'utf8');
@@ -2113,7 +2532,7 @@ try {
       if (!listening(port)) { dbPort = String(port); break; }
     }
     if (!dbPort) throw Error('No free arena port');
-  } else if (mode === 'read-test') {
+  } else if (mode === 'read-test' || mode === 'stored-test') {
     if (listening(4202)) grantsHeld = true;
     dbPort = '';
     for (let port = 4203; port <= 4299; port++) {
@@ -2158,6 +2577,24 @@ try {
     delete process.env.C2_COPILOT_GRANTS;
     delete process.env.C2_REPOSITORY_GRANTS;
     await proveRepositoryRead();
+  } else if (mode === 'stored-test') {
+    delete process.env.C2_OAUTH;
+    delete process.env.C2_SDK;
+    delete process.env.C2_IDS;
+    delete process.env.C2_COPILOT_GRANTS;
+    delete process.env.C2_REPOSITORY_GRANTS;
+    await (await connect()).end();
+    if (process.env.C2_STORED_FAIL === '1') {
+      stage = 'forced failure';
+      throw Error('forced stored-test failure');
+    }
+    const failed = spawnSync(process.execPath, ['test/database.js', 'stored-test'], {
+      env: { ...process.env, C2_STORED_FAIL: '1' }, encoding: 'utf8', timeout: 180000
+    });
+    assert.notEqual(failed.status, 0);
+    assert.match(`${failed.stderr}`, /forced stored-test failure/);
+    assert.match(`${failed.stderr}`, /Owned containers and volume removed/);
+    await proveStoredRepository();
   } else if (mode === 'device') {
     delete process.env.C2_OAUTH;
     delete process.env.C2_SDK;

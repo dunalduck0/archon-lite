@@ -141,3 +141,11 @@ Continued from v1.10 at `2253fe3`. The Edge proof is withdrawn until morning bec
 The one sequence ran once. Default branch `main`. Commits SHA `95c1b492b4fe038317ae32aaa50712eefe0011e2`. A public read of that branch returned the same SHA. `README.md` matched by zip entry name. The archive was not unpacked and was removed. No second sequence. This is not a git checkout. The stopped clones were not replayed.
 
 Windows Node 24 `node test/remote.js read-test` passed. Ubuntu `node test/probe-read.js --alice-once` exited 0. `c2-grants-db` stayed up. No 401 and no new device code. Simplification review stayed with the contestant. The Edge proof, authenticated git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.12 | 05:00:29–05:50:12 | Stored repository tool | 2988 design / 11062 plan words
+
+Continued from v1.11 at `d13c02c`. Identity wrote the recorded v1.11 result once into the evidence row. That write was not a second GitHub read. `read_stored_repository` read only that row and returned branch `main`, SHA `95c1b492b4fe038317ae32aaa50712eefe0011e2`, and README `README.md`. The tool received no grant and made zero GitHub calls.
+
+Windows Node 24 `node test/remote.js stored-test` passed Ubuntu `npm test` 43/43 and disposable PostgreSQL. The one live prompt ran once: `npm exec --offline --package=node@24 -- node test/remote.js stored`. Exit 0. Line: `51274745 0 0 1 none match main 95c1b492b4fe038317ae32aaa50712eefe0011e2 README.md`. Invocations 1. Permission none. No second prompt. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+Simplification review stayed with the contestant. The Edge proof, authenticated git checkout, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.

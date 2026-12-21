@@ -3,7 +3,7 @@ import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
 import { act, schema } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
-import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadCopilotGrant, loadGithubGrant, loadProbeGrant, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
+import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadCopilotGrant, loadGithubGrant, loadProbeGrant, prepareRepositoryEvidence, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, readRepositoryEvidence, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
 
 const fields = `request_id AS "requestId", session_id AS "sessionId", author, text, status,
   reply, error, activity, version, questions, detached, target`;
@@ -103,6 +103,10 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       );
       CREATE TABLE IF NOT EXISTS read_attempts (
         author text PRIMARY KEY,
+        state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
+      );
+      CREATE TABLE IF NOT EXISTS stored_tool_prompts (
+        author text PRIMARY KEY, request_id text NOT NULL,
         state text NOT NULL CHECK (state IN ('unresolved','accepted','stopped'))
       );
       CREATE TABLE IF NOT EXISTS checkout_attempts (
@@ -382,6 +386,26 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       if (state !== 'accepted' && state !== 'stopped') throw Error('Invalid');
       await db.query(`UPDATE read_attempts SET state=$2
         WHERE author=$1 AND state='unresolved'`, [String(author), state]);
+    }),
+    prepareStoredEvidence: record => transaction(async () => prepareRepositoryEvidence(db, record)),
+    readStoredEvidence: author => serial(() => readRepositoryEvidence(one, author)),
+    claimStoredPrompt: (author, requestId) => transaction(async () => {
+      if (!/^[1-9]\d{0,19}$/.test(String(author ?? '')) || typeof requestId !== 'string' || !requestId) throw Error('Invalid');
+      const busy = await one(`SELECT count(*)::int AS n FROM runs WHERE ${occupied}`);
+      if (busy.n) return { claimed: false };
+      const inserted = await one(`INSERT INTO stored_tool_prompts(author, request_id, state)
+        VALUES($1,$2,'unresolved') ON CONFLICT DO NOTHING RETURNING author`, [String(author), requestId]);
+      return { claimed: !!inserted };
+    }),
+    finishStoredPrompt: (author, requestId, state) => transaction(async () => {
+      if (state !== 'accepted' && state !== 'stopped') throw Error('Invalid');
+      await db.query(`UPDATE stored_tool_prompts SET state=$3
+        WHERE author=$1 AND request_id=$2 AND state='unresolved'`, [String(author), requestId, state]);
+    }),
+    releaseDispatch: (author, requestId) => transaction(async () => {
+      await db.query(`UPDATE runs SET status='stopped', detached=true
+        WHERE request_id=$1 AND author=$2 AND NOT detached
+          AND status IN ('queued','running','waiting','blocked')`, [requestId, String(author)]);
     }),
     claimToolPrompt: (author, requestId) => transaction(async () => {
       if (!/^[1-9]\d{0,19}$/.test(String(author ?? '')) || typeof requestId !== 'string' || !requestId) throw Error('Invalid');

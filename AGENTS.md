@@ -14,6 +14,7 @@
 
 ## Retained scope
 
+- [v1.11](docs/versions/design-v1.11.md): authenticated repository read. Done; do not repeat.
 - [v1.10](docs/versions/design-v1.10.md): author-bound git checkout. Stopped; do not retry.
 - [v1.9](docs/versions/design-v1.9.md): author-bound Copilot client and one confined file.
 - [v1.8](docs/versions/design-v1.8.md): failed-check repair and shared budget.
@@ -35,15 +36,15 @@
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
 - `src/web/` — loopback HTTP, protected LAN HTTPS, GitHub device-flow page, operator startup and private fixture socket, bookmarkable Sessions home, cross-tab live acceptance recovery, queue and attempt history, shared responsive sidebar, simulated PR dropdown, checked Markdown and isolated file views.
-- `src/identity/` — simulated OAuth candidates, GitHub device-flow exchange, browser access, one PostgreSQL grant per admitted user and attribution checks.
-- `src/sessions/` — submission validation, queue, conversation context, confined files, private revisions, isolated checks and synthetic delivery policy.
-- `src/store/` — PostgreSQL ownership, membership, browser revocation, isolation suspension, SDK and repository bindings, fenced receipts, checkpoints, independent operator simulator, reserved paths and recovery.
-- `src/model/` — text-only Copilot SDK boundary, final live prompt and reply checks, interactive synthetic clients, shared fixture session identity and callbacks.
-- `test/` — offline checks, device-flow protocol double, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history and isolated live restart proof with in-memory SDK request and reply comparisons.
+- `src/identity/` — simulated OAuth candidates, GitHub device-flow exchange, browser access, one PostgreSQL grant per admitted user, attribution checks, and the one-time recorded repository import.
+- `src/sessions/` — submission validation, queue, conversation context, confined files, private revisions, isolated checks, synthetic delivery policy, and the guarded stored-repository prompt.
+- `src/store/` — PostgreSQL ownership, membership, browser revocation, isolation suspension, SDK and repository bindings, write-once repository evidence, fenced receipts, checkpoints, independent operator simulator, reserved paths and recovery.
+- `src/model/` — text-only Copilot SDK boundary, final live prompt and reply checks, interactive synthetic clients, shared fixture session identity, file and stored-repository tool callbacks.
+- `test/` — offline checks, device-flow protocol double, SDK fixture, disposable PostgreSQL and container integration, SSH deployment, protected backup and restore commands, rollback and capacity measurements, remote Edge launchers, native-tab history, stored-repository rehearsal, and isolated live restart proof with in-memory SDK request and reply comparisons.
 
 ## Environments
 
-- [Active scope](docs/design-docs/design.md#1-purpose-and-scope): retain earlier tests; do not retry the stopped checkout; withdraw the Edge proof and queue it for morning; one authenticated read of the default branch of dunalduck0/archon-lite-arena, then that branch's zipball once, using the stored Alice grant and the existing API client; no Bob read, Bob prompt, git clone, askpass retry, anonymous fallback, GitHub write, pull request, merge, repair, SDK prompt, device code, or product fake-client switch.
+- [Active scope](docs/design-docs/design.md#1-purpose-and-scope): retain earlier tests; do not retry the stopped checkout or the completed repository read; the Edge proof stays queued for morning; one live Alice prompt; `read_stored_repository` returns only the stored branch, full SHA, and README result and makes zero GitHub calls; if that tool is not called or the values differ, stop and send no second prompt; no Bob prompt, git clone, askpass retry, anonymous fallback, GitHub write, pull request, merge, repair, device code, new token channel, or product fake-client switch. A missing grant makes zero client calls.
 - [Windows development](package.json): Node 24, offline tests and headless Edge with separate profiles for retained protected proof.
 - [Ubuntu CI](.github/workflows/ci.yml): Node 24, `npm ci` and `npm test --if-present`, database-independent and offline.
 - [Offline boundaries](docs/design-docs/design.md#author-bound-git-checkout): tests may inject a base URL, loopback double, client factory and git spawn; no product fake options.
@@ -52,8 +53,9 @@
 - [Live store](docs/design-docs/design.md#4-system-invariants): leave Ubuntu `c2-grants-db` running at `127.0.0.1:4202`; never export grants.
 - [Web proof](test/browser.js): loopback backend or direct pinned `https://192.168.1.55:4201` with random per-run `X-C2-Key` via SSH on every LAN request; that header is not identity; no tunnels.
 - [Edge proof](docs/design-docs/design.md#headless-edge-proof): withdrawn and queued for morning. A fresh browser profile has no Alice session. The product issues that session only after device authorization. The per-run header is not identity. Do not mint a browser session without device flow. The user is absent, so do not start one.
-- [Repository read](docs/design-docs/design.md#authenticated-repository-read): one sequence where Alice's grant is already stored; existing API client; default branch of dunalduck0/archon-lite-arena, then one zipball; record the branch, the commit SHA, and that the archive contains README.md; do not unpack over an existing directory; remove the archive after the check; a lost response, mismatch, or 401 stops and is not retried. Bob is not read live.
-- [Live boundary](docs/design-docs/design.md#author-bound-git-checkout): the bare-URL clone of `https://github.com/dunalduck0/archon-lite-arena.git` and the revised askpass clone into `c2-v110-` on Ubuntu both stopped; do not retry either; those clones are not proof; this version's read is not a git checkout; no Bob clone and no askpass retry; record 401 and stop that author; no device flow.
+- [Repository read](docs/design-docs/design.md#authenticated-repository-read): already recorded branch `main`, SHA `95c1b492b4fe038317ae32aaa50712eefe0011e2`, and `README.md` accepted by entry name. A second sequence is forbidden. Do not unpack. Bob is not read live.
+- [Stored repository tool](docs/design-docs/design.md#stored-repository-tool): one Alice prompt on the Ubuntu host that already holds the grant; do not copy the grant to Windows; the tool makes zero GitHub calls; no second prompt.
+- [Live boundary](docs/design-docs/design.md#author-bound-git-checkout): the bare-URL clone of `https://github.com/dunalduck0/archon-lite-arena.git` and the revised askpass clone into `c2-v110-` on Ubuntu both stopped; do not retry either; those clones are not proof; the completed read is not a git checkout; no Bob clone and no askpass retry; record 401 and stop that author; no device flow.
 - [Artifact and Markdown proof](docs/versions/plan-v0.6.md#milestones): Ubuntu integration and Windows Edge commands and expected outcomes.
 - [Container proof](docs/versions/plan-v0.7.md#milestones): isolated non-root checks with pinned image, no network, secrets or host fallback.
 - [Deployment and restore](docs/versions/plan-v1.0.md#milestones): retained protected operator modes, measured capacity, recovery and cleanup.

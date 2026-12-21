@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, readGate, readVerifiedAuthor } from '../identity/index.js';
+import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, presentStored, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -539,6 +539,133 @@ export async function sessions(config, onLoss = () => {}) {
         return { ok: false, denial: null, stopped: 'spawn', status: null, calls: 0, signIn: false, git: 0, askpass: false, branch: null, sha: null };
       } finally {
         await store.finishCheckout(author, result?.ok && result.askpass ? 'accepted' : 'stopped').catch(() => {});
+      }
+    },
+    async prepareStored(input) {
+      if (!config.github || !config.exclusive) throw Error('Repository denied');
+      const author = admit(input?.author);
+      const record = recordedImport();
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['author', 'login'].includes(key))) throw Error('Repository denied');
+      if (author !== record.author || input.login !== record.login) throw Error('Repository denied');
+      if (await store.occupied()) throw Error('Repository denied');
+      const saved = await store.prepareStoredEvidence(record);
+      const row = saved?.row ?? {};
+      const visible = key => typeof row[key] === 'string' && check(row[key]) === row[key] ? row[key] : null;
+      return { inserted: saved?.inserted === true, branch: visible('branch'), sha: visible('sha'), readme: visible('readme') };
+    },
+    async readStored(input) {
+      if (!config.github || !config.exclusive) throw Error('Repository denied');
+      const author = admit(input?.author);
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['author', 'login'].includes(key))) throw Error('Repository denied');
+      if (input.login !== recordedImport().login) throw Error('Repository denied');
+      const presented = presentStored(await store.readStoredEvidence(author));
+      if (!presented.ok) return { ok: false, stopped: presented.stopped, branch: null, sha: null, readme: null };
+      const fields = { ok: true, branch: presented.branch, sha: presented.sha, readme: presented.readme };
+      if (check(fields.branch) !== fields.branch || check(fields.sha) !== fields.sha || check(fields.readme) !== fields.readme) {
+        return { ok: false, stopped: 'withheld', branch: null, sha: null, readme: null };
+      }
+      return fields;
+    },
+    async proveStored(input) {
+      if (!config.github || !config.exclusive || typeof config.clientFactory !== 'function') throw Error('Copilot denied');
+      const author = admit(input?.author);
+      const record = recordedImport();
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !['author', 'login'].includes(key))) throw Error('Copilot denied');
+      if (author !== record.author || input.login !== record.login) throw Error('Copilot denied');
+      if (await store.occupied()) throw Error('Copilot denied');
+      const gate = await store.readGate(author, scratchRepositories[record.login], { login: input.login }, readGate);
+      if (!gate?.ok) throw Error('Copilot denied');
+      const ready = await store.copilotReady(author);
+      const handed = acceptCopilotGrant(ready);
+      if (!handed || ready.login !== input.login) throw Error('Copilot denied');
+      const requestId = `stored-${randomUUID()}`;
+      if (!(await store.claimStoredPrompt(author, requestId)).claimed) throw Error('Copilot denied');
+      let sent = false;
+      let claimed;
+      let clientsBuilt = 0;
+      const observation = {
+        author, approved: 0, denied: 0, invocations: 0, permission: 'none', matched: false,
+        reason: 'stopped', branch: null, sha: null, readme: null, calls: 0, signIn: false, clients: 0, exact: false
+      };
+      try {
+        const accepted = await store.accept({
+          requestId, text: storedPrompt, author, fingerprint: fingerprint(storedPrompt)
+        }, () => { throw Error('Repository denied'); }, author);
+        claimed = await store.claimToolRun(author, accepted.requestId);
+        if (!claimed) throw Error('Copilot denied');
+        if (!clients.has(author)) {
+          clients.set(author, options => {
+            clientsBuilt += 1;
+            return config.clientFactory(author, options);
+          });
+        }
+        let exact = false;
+        const result = await generate([], storedPrompt, clients, admit(author), {
+          check,
+          grant: handed.grant,
+          storedTool: async () => {
+            const presented = presentStored(await store.readStoredEvidence(author));
+            if (!presented.ok) return { error: 'stopped' };
+            return { branch: presented.branch, sha: presented.sha, readme: presented.readme };
+          },
+          confirm: async () => {
+            const current = await store.copilotHandoff(claimed, admit);
+            if (current.version !== handed.version) throw Error('Copilot denied');
+          },
+          dispatched: prompt => {
+            try {
+              const parsed = JSON.parse(prompt);
+              exact = parsed.text === storedPrompt && Array.isArray(parsed.history) && parsed.history.length === 0 && !parsed.answers;
+            } catch { exact = false; }
+          }
+        });
+        sent = true;
+        observation.clients = clientsBuilt;
+        observation.exact = exact;
+        observation.approved = result.tool?.approved ?? 0;
+        observation.denied = result.tool?.denied ?? 0;
+        observation.invocations = result.tool?.invocations ?? 0;
+        observation.signIn = result.signIn === true;
+        observation.permission = result.signIn ? 'sign-in' : result.tool?.approved ? 'approve-once' : 'none';
+        const handler = result.stored;
+        const keys = handler && typeof handler === 'object' ? Object.keys(handler).sort() : [];
+        const fields = keys.join(',') === 'branch,readme,sha' && presentStored({
+          author: record.author, login: record.login, repository: record.repository, ...handler
+        });
+        const safeHandler = fields?.ok === true && check(fields.branch) === fields.branch &&
+          check(fields.sha) === fields.sha && check(fields.readme) === fields.readme;
+        if (safeHandler) {
+          observation.branch = fields.branch;
+          observation.sha = fields.sha;
+          observation.readme = fields.readme;
+        }
+        const reply = typeof result.reply === 'string' ? result.reply : '';
+        let correlated = false;
+        if (safeHandler && reply && !result.error && !result.signIn) {
+          const shas = reply.match(/[0-9a-f]{40}/g) ?? [];
+          correlated = reply.includes(fields.branch) && reply.includes(fields.sha) && reply.includes(fields.readme) &&
+            shas.every(item => item === fields.sha);
+          try {
+            const parsed = JSON.parse(reply);
+            if (parsed && typeof parsed === 'object') {
+              correlated = Object.keys(parsed).sort().join(',') === 'branch,readme,sha' &&
+                parsed.branch === fields.branch && parsed.sha === fields.sha && parsed.readme === fields.readme;
+            }
+          } catch { /* a checked prose reply may carry the handler values */ }
+        }
+        observation.matched = observation.invocations === 1 && observation.clients === 1 && exact &&
+          correlated && storedMatch(fields) && !result.signIn && !result.error;
+        observation.reason = observation.signIn ? 'sign-in' : observation.matched ? undefined : 'mismatch';
+        if (claimed) await store.finish(claimed, observation.matched ? { reply } : { error: 'stopped' }).catch(() => {});
+        return observation;
+      } catch (error) {
+        if (!sent) throw error;
+        observation.clients = clientsBuilt;
+        observation.reason = 'stopped';
+        return observation;
+      } finally {
+        await store.releaseDispatch(author, requestId).catch(() => {});
+        await store.finishStoredPrompt(author, requestId, sent && observation.matched ? 'accepted' : 'stopped').catch(() => {});
       }
     },
     async proveTool({ author, login, prompt }) {
