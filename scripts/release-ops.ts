@@ -205,15 +205,18 @@ if [ "$version" -ge ${BACKUP_BEFORE_SCHEMA} ]; then echo "backup=not needed (sch
 B="$A/${BACKUPS_DIR}"
 if [ -L "$B" ] || { [ -e "$B" ] && [ ! -d "$B" ]; }; then fail "~/${ARENA}/${BACKUPS_DIR} is not a folder"; fi
 mkdir -p "$B" || fail "could not create ~/${ARENA}/${BACKUPS_DIR}"
-[ "$(stat -c %a "$B")" = 700 ] || fail "~/${ARENA}/${BACKUPS_DIR} must have mode 700 (chmod 700 it and deploy again)"
+[ "$(stat -c %a "$B")" = 700 ] || fail "~/${ARENA}/${BACKUPS_DIR} must have mode 700 (check its files, chmod 700 it and deploy again)"
 D="$B/${BACKUP_PREFIX}-data-$STAMP.tgz"
 S="$B/${BACKUP_PREFIX}-archon-$STAMP.sql"
 for f in "$D" "$S"; do if [ -e "$f" ] || [ -L "$f" ]; then fail "a backup named $STAMP already exists"; fi; done
 kept=no
 trap 'rm -f "$D.partial" "$S.partial"; [ "$kept" = yes ] || rm -f "$D" "$S"' EXIT
 trap 'exit 3' HUP INT TERM
-tar -czf "$D.partial" -C "$A" data || fail "could not archive the data folder"
+rm -f "$D.partial" "$S.partial"
+set -C
+tar -czf - -C "$A" data > "$D.partial" || fail "could not archive the data folder"
 docker exec c1-pg pg_dump -U archon -d archon > "$S.partial" || fail "pg_dump of c1-pg failed"
+set +C
 chmod 600 "$D.partial" "$S.partial" || fail "the backups must have mode 600"
 listing=$(tar -tzf "$D.partial") || fail "the data archive cannot be read back"
 printf '%s\\n' "$listing" | grep -qx 'data/db-password' || fail "the data archive does not hold data/db-password"

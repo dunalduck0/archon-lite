@@ -377,8 +377,8 @@ test("the pre-004 backups: read-only version check, 0600 archive and dump under 
   assert.match(text, /for f in "\$D" "\$S"; do if \[ -e "\$f" \] \|\| \[ -L "\$f" \]; then fail "a backup named \$STAMP already exists"; fi; done/, "never overwrites a backup");
   assert.match(text, /trap 'rm -f "\$D\.partial" "\$S\.partial"; \[ "\$kept" = yes \] \|\| rm -f "\$D" "\$S"' EXIT/, "no partial pair is ever left");
   assert.ok(text.indexOf("trap '") > text.indexOf("a backup named $STAMP already exists"), "the cleanup is armed only after the collision check");
-  assert.match(text, /tar -czf "\$D\.partial" -C "\$A" data \|\| fail/);
-  assert.match(text, /docker exec c1-pg pg_dump -U archon -d archon > "\$S\.partial" \|\| fail/);
+  assert.match(text, /^rm -f "\$D\.partial" "\$S\.partial"\nset -C\ntar -czf - -C "\$A" data > "\$D\.partial" \|\| fail[^\n]*\ndocker exec c1-pg pg_dump -U archon -d archon > "\$S\.partial" \|\| fail[^\n]*\nset \+C$/m, "stale or planted partial names are removed, never followed, and written only as new files");
+  assert.ok(text.indexOf("set -C") > text.indexOf("trap '"), "written only once the cleanup is armed");
   assert.match(text, /chmod 600 "\$D\.partial" "\$S\.partial" \|\| fail/);
   const kept = text.indexOf('mv "$D.partial" "$D"');
   for (const check of [
@@ -395,7 +395,7 @@ test("the pre-004 backups: read-only version check, 0600 archive and dump under 
     assert.ok(text.indexOf(check) > 0 && text.indexOf(check) < kept, `${check} is verified before the backup is kept`);
   }
   assert.match(text, /mv "\$D\.partial" "\$D" \|\| fail[^\n]*\nmv "\$S\.partial" "\$S" \|\| fail[^\n]*\nkept=yes\n/, "the pair is kept together");
-  assert.deepEqual(text.match(/\brm\b[^\n';|]*/g), ['rm -f "$D.partial" "$S.partial"', 'rm -f "$D" "$S"'], "removes only its own files");
+  assert.deepEqual(text.match(/\brm\b[^\n';|]*/g), ['rm -f "$D.partial" "$S.partial"', 'rm -f "$D" "$S"', 'rm -f "$D.partial" "$S.partial"'], "removes only its own files");
   assert.doesNotMatch(text, /\b(INSERT|UPDATE|DELETE|DROP|ALTER|TRUNCATE|GRANT)\b/, "reads the database only");
   // Every command that can fail reports one line (exit 3), never a raw failure.
   for (const line of text.split("\n").filter((l) => /^(mkdir|tar|docker|chmod|mv) /.test(l))) assert.match(line, /\|\| fail "/, line);
