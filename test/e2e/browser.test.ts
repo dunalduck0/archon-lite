@@ -124,6 +124,20 @@ async function assertNoInjection(page: Page): Promise<void> {
   assert.deepEqual(await page.locator("script").evaluateAll((nodes) => nodes.map((n) => n.getAttribute("src"))), ["/static/app.js"]);
 }
 
+test("the foot of the home page shows the capacity measured at start, with the logged line's numbers (C-01, C-02, Flow 4.8)", async () => {
+  const f = await fixture({});
+  const page = await tab();
+  await page.goto(f.url);
+  assert.equal(f.capacity.length, 1, f.capacity.join("\n"));
+  const [, cores, kib, slots] = /^capacity: cores=(\d+) memAvailableKiB=(\d+) slots=(\d+)$/.exec(f.capacity[0] ?? "") ?? [];
+  const footer = page.locator("main > footer.capacity");
+  assert.ok(await footer.isVisible(), "the footer is shown");
+  const plural = cores === "1" ? "core" : "cores";
+  assert.equal(await footer.innerText(), `Runs at a time: ${slots} (${cores} ${plural}, ${(Number(kib) / (1024 * 1024)).toFixed(1)} GiB available at start)`);
+  assert.deepEqual(page.problems, []);
+  await page.close();
+});
+
 test("markup in prompt, title and reply stays literal text with whitespace kept, live and on load (A-03)", async () => {
   const hold = gate();
   const f = await fixture({ reply: () => ({ deltas: HOSTILE_DELTAS, delayMs: 30, hold: hold.promise, final: HOSTILE_DELTAS.join("") }) });

@@ -87,6 +87,18 @@ export interface SessionsOptions {
   workspaces?: Pick<Workspaces, "prepare">;
   /** Agent tools (C-13) for repository turns. */
   tools?: Tools;
+  /** What Main measured at start (C-01); M-19's scheduler runs at most `slots` executions at a time. */
+  capacity?: Capacity;
+}
+
+/** The host's capacity, measured once at start (C-01): cores, available memory and the runs it allows at a time. */
+export interface Capacity {
+  /** As nproc reports them (os.availableParallelism()). */
+  cores: number;
+  /** MemAvailable from /proc/meminfo, else os.freemem(), in KiB. */
+  memAvailableKiB: number;
+  /** max(1, min(⌊cores / 2⌋, ⌊memAvailableKiB / 1.5 GiB⌋)). */
+  slots: number;
 }
 
 /** Why a turn failed: an adapter category, no token to run it on, or its working copy (C-03). */
@@ -101,9 +113,6 @@ export const NOTICES: Readonly<Record<FailureKind, string>> = {
   "clone-failed": "The repository could not be cloned. Check its name and your access to it, then send again.",
   "worktree-missing": "This session's working copy is missing on the server, so its changes are lost.",
 };
-
-/** A repository turn may take this long, tool calls included (C-03). */
-export const REPOSITORY_TURN_LIMIT_MS = 60 * 60_000;
 
 /** Ends a turn that was cut off by a restart. */
 export const RESTART_NOTICE = "The server restarted during this reply. Send again.";
@@ -376,7 +385,8 @@ export function createSessions(
   /**
    * Opens the SDK conversation on the author's current token, resuming the saved one if any, and
    * saves its ID before the first prompt. Never falls back to another login (A-21). A repository
-   * turn first prepares its working copy and opens with the session's tools and the 60-minute limit.
+   * turn first prepares its working copy and opens with the session's tools; no turn has a time
+   * limit of its own, only its steps do (C-04).
    */
   async function startConversation(record: SessionRecord, turn: number, runAuthorId: number): Promise<Conversation | undefined> {
     const token = identity.tokenFor(record.authorId);
@@ -387,10 +397,7 @@ export function createSessions(
     const resumeId = record.sdkSessionId ?? undefined;
     const open: OpenOptions = { user: { githubId: record.authorId, token } };
     if (resumeId !== undefined) open.resumeId = resumeId;
-    if (sessionTools !== undefined) {
-      open.tools = sessionTools;
-      open.turnLimitMs = REPOSITORY_TURN_LIMIT_MS;
-    }
+    if (sessionTools !== undefined) open.tools = sessionTools;
     const conversation = await agent.openConversation(open);
     if (stopped) return undefined;
     let changed = conversation.id !== record.sdkSessionId;

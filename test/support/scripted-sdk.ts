@@ -1,7 +1,8 @@
 // Scripted stand-in for the SDK boundary under the real adapter (src/agent/copilot.ts).
 // No network, no Copilot runtime: every client, session, turn and resume is scripted here.
 // Sessions persist per Copilot home across clients, as the runtime keeps them on disk.
-import { setTimeout as sleep } from "node:timers/promises";
+// sendAndWait keeps SDK 1.0.34's own deadline: `timeout ?? 60_000`, armed in chunks of the
+// largest timer delay, so only Number.POSITIVE_INFINITY never fires.
 import type { AgentErrorCategory } from "../../src/agent/agent.ts";
 import type { SdkClient, SdkClientSettings, SdkEvent, SdkSession, SdkSessionSettings } from "../../src/agent/copilot.ts";
 import { hostileError } from "./hostile.ts";
@@ -78,6 +79,27 @@ export interface ScriptedSdk {
   toolResults: ScriptedToolResult[];
   /** The timeout passed to each sendAndWait, in order. */
   timeouts: Array<number | undefined>;
+}
+
+/** What SDK 1.0.34's sendAndWait waits when it gets no timeout (`timeout ?? 6e4`). */
+export const SDK_DEFAULT_TIMEOUT_MS = 60_000;
+/** The SDK's setLongTimeout re-arms in chunks of this; an infinite delay re-arms forever. */
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+/** The global timer at call time, so test mock timers control scripted delays too. */
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** As the SDK's setLongTimeout: fires after `ms` unless cancelled; never for Infinity. Never keeps a test process alive. */
+function sdkDeadline(ms: number, fire: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const arm = (remaining: number) => {
+    timer = remaining > MAX_TIMER_DELAY_MS ? setTimeout(() => arm(remaining - MAX_TIMER_DELAY_MS), MAX_TIMER_DELAY_MS) : setTimeout(fire, remaining);
+    timer.unref?.();
+  };
+  arm(ms);
+  return () => clearTimeout(timer);
 }
 
 /** What a missing session looks like from the runtime: a JSON-RPC error without structured data. */
@@ -168,14 +190,28 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
           ? options.turn(prompt, { sessionId, history: [...history] })
           : { reply: { data: { content: `Reply: ${prompt}` } } };
         history.push(prompt);
-        for (const call of turn.toolCalls ?? []) await callTool(settings, call);
-        for (const event of turn.events ?? []) {
-          if (turn.delayMs) await sleep(turn.delayMs);
-          for (const handler of [...handlers]) handler(event);
+        const run = async () => {
+          for (const call of turn.toolCalls ?? []) await callTool(settings, call);
+          for (const event of turn.events ?? []) {
+            if (turn.delayMs) await sleep(turn.delayMs);
+            for (const handler of [...handlers]) handler(event);
+          }
+          await turn.hold;
+          if ("error" in turn) throw turn.error;
+          return turn.reply;
+        };
+        // The SDK stops waiting at its deadline; the work itself goes on, as in the runtime.
+        const wait = timeout ?? SDK_DEFAULT_TIMEOUT_MS;
+        let cancel = () => {};
+        const expired = new Promise<never>((_, reject) => {
+          cancel = sdkDeadline(wait, () => reject(new Error(`Timeout after ${wait}ms waiting for session.idle`)));
+        });
+        expired.catch(() => {});
+        try {
+          return await Promise.race([run(), expired]);
+        } finally {
+          cancel();
         }
-        await turn.hold;
-        if ("error" in turn) throw turn.error;
-        return turn.reply;
       },
       async abort() {
         sdk.aborts++;

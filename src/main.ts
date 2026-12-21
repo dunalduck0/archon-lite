@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, rename, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
 import { isIPv4 } from "node:net";
+import { availableParallelism, freemem } from "node:os";
 import { join, resolve } from "node:path";
 import { createSecureContext } from "node:tls";
 import { createCopilotAgent, userHome } from "./agent/copilot.ts";
@@ -13,6 +14,7 @@ import type { DevContainer } from "./devcontainer/devcontainer.ts";
 import { IdentityProblem, openIdentity } from "./identity/identity.ts";
 import type { GitHubSettings, Identity } from "./identity/identity.ts";
 import { createSessions } from "./sessions/sessions.ts";
+import type { Capacity } from "./sessions/sessions.ts";
 import { createFileStore } from "./store/file-store.ts";
 import { importFiles } from "./store/import.ts";
 import { DatabaseOpenError, openPostgresStore } from "./store/postgres-store.ts";
@@ -65,6 +67,8 @@ export interface ServerOptions {
   streamRecheckMs?: number;
   /** For the file store: its sessions folder, named if the saved sessions cannot be read. */
   sessionsFolder?: string;
+  /** Test seam: these cores and available KiB instead of measuring them (C-01). There is no setting. */
+  capacity?: { cores: number; memAvailableKiB: number };
 }
 
 export interface RunningServer {
@@ -86,17 +90,47 @@ export function sessionsFolder(dataDir: string): string {
   return join(dataDir, "sessions");
 }
 
+/** One run's memory share in KiB: a command's container may take 1 GB beside the Copilot CLI (C-01). */
+const SLOT_MEMORY_KIB = 1.5 * 1024 * 1024;
+
+/** Runs at a time: max(1, min(⌊cores / 2⌋, ⌊available / 1.5 GiB⌋)); a command's container may take 2 CPUs (C-01). */
+export function slotsFor(cores: number, memAvailableKiB: number): number {
+  return Math.max(1, Math.min(Math.floor(cores / 2), Math.floor(memAvailableKiB / SLOT_MEMORY_KIB)));
+}
+
+/** `MemAvailable` from /proc/meminfo's text, or `freeBytes` (os.freemem()) in whole KiB without that file or line. */
+export function availableMemoryKiB(meminfo: string | undefined, freeBytes: number): number {
+  const kib = meminfo === undefined ? undefined : /^MemAvailable:\s+(\d+) kB$/m.exec(meminfo)?.[1];
+  return kib === undefined ? Math.floor(freeBytes / 1024) : Number(kib);
+}
+
+/** Cores (as nproc reports them) and available memory, measured once at start. */
+async function measureCapacity(): Promise<{ cores: number; memAvailableKiB: number }> {
+  let meminfo: string | undefined;
+  try {
+    meminfo = await readFile("/proc/meminfo", "utf8");
+  } catch {
+    meminfo = undefined;
+  }
+  return { cores: availableParallelism(), memAvailableKiB: availableMemoryKiB(meminfo, freemem()) };
+}
+
 /**
- * Removes leftover dev containers, loads saved sessions, then listens on `host` only (A-01), every
+ * Measures capacity once (or takes the test seam's), logs it, removes leftover dev containers,
+ * loads saved sessions, then listens on `host` only (A-01), every
  * page behind Identity (A-19): HTTPS with `tls`, plain HTTP only on 127.0.0.1 (A-20). Rejects with
- * a StartupProblem for a bad host, a missing or invalid TLS pair, a failed container cleanup or
- * unreadable saved sessions, else with the listen error, e.g. EADDRINUSE or EADDRNOTAVAIL. The
- * caller closes the store and the adapter when this rejects.
+ * a StartupProblem for a bad host, a missing or invalid TLS pair, an invalid injected capacity, a
+ * failed container cleanup or unreadable saved sessions, else with the listen error, e.g.
+ * EADDRINUSE or EADDRNOTAVAIL. The caller closes the store and the adapter when this rejects.
  */
 export async function startServer(options: ServerOptions): Promise<RunningServer> {
   const { host = DEFAULT_HOST, port, tls, agent, store, identity, git, container, log, checkpointMs, streamRecheckMs } = options;
   if (!validHost(host)) throw new StartupProblem(HOST_PROBLEM);
   if (!tls && host !== LOOPBACK_HOST) throw new StartupProblem(tlsRequired(host));
+  const { cores, memAvailableKiB } = options.capacity ?? (await measureCapacity());
+  if (!Number.isSafeInteger(cores) || cores < 1 || !Number.isSafeInteger(memAvailableKiB) || memAvailableKiB < 0) throw new StartupProblem(CAPACITY_PROBLEM);
+  const capacity: Capacity = { cores, memAvailableKiB, slots: slotsFor(cores, memAvailableKiB) };
+  const write = log ?? ((line: string) => console.error(line));
   let removed: number;
   try {
     removed = await container.cleanUp();
@@ -105,8 +139,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       `archon-lite: could not remove leftover dev containers (${error instanceof DevContainerError ? error.code : safeCode(error)}). Check that rootless Docker is running, or unset ARCHON_DEVCONTAINER.`,
     );
   }
-  if (removed > 0) (log ?? ((line: string) => console.error(line)))(`dev container: removed ${removed} leftover container${removed === 1 ? "" : "s"}`);
-  const sessions = createSessions(agent, store, identity, { log, checkpointMs, workspaces: git, tools: createTools({ workspaces: git, container, log }) });
+  if (removed > 0) write(`dev container: removed ${removed} leftover container${removed === 1 ? "" : "s"}`);
+  const sessions = createSessions(agent, store, identity, { log, checkpointMs, capacity, workspaces: git, tools: createTools({ workspaces: git, container, log }) });
   try {
     await sessions.load();
   } catch (error) {
@@ -116,7 +150,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
         : `archon-lite: could not read the saved sessions in ${options.sessionsFolder} (${safeCode(error)}). Check that folder or set ARCHON_DATA_DIR.`,
     );
   }
-  const handler = createWebHandler(sessions, { identity, log, host, streamRecheckMs });
+  const handler = createWebHandler(sessions, { identity, log, host, streamRecheckMs, capacity });
   let server: ReturnType<typeof createServer> | ReturnType<typeof createSecureServer>;
   if (tls) {
     try {
@@ -134,6 +168,8 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
       resolve();
     });
   });
+  // Once serving, so a start that fails still says one line.
+  write(`capacity: cores=${capacity.cores} memAvailableKiB=${capacity.memAvailableKiB} slots=${capacity.slots}`);
   const address = server.address();
   const bound = typeof address === "object" && address !== null ? address.port : port;
   let closing: Promise<void> | undefined;
@@ -155,6 +191,7 @@ export async function startServer(options: ServerOptions): Promise<RunningServer
 }
 
 const HOST_PROBLEM = "archon-lite: ARCHON_HOST must be an IPv4 address of this machine other than 0.0.0.0, such as 127.0.0.1.";
+const CAPACITY_PROBLEM = "archon-lite: capacity needs a whole number of cores from 1 and of available KiB from 0.";
 const TLS_INVALID = "archon-lite: the TLS certificate and key are not a valid PEM pair. Check ARCHON_TLS_CERT_FILE and ARCHON_TLS_KEY_FILE.";
 const TLS_HALF = "archon-lite: set both ARCHON_TLS_CERT_FILE and ARCHON_TLS_KEY_FILE, or neither for plain HTTP on 127.0.0.1.";
 

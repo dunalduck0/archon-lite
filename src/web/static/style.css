@@ -104,6 +104,8 @@ button:disabled, textarea:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .empty, .hint { color: var(--muted); }
 
+main > footer.capacity { margin-top: auto; font-size: 0.85rem; color: var(--muted); }
+
 main { flex: 1; min-width: 0; padding: 16px 24px; display: flex; flex-direction: column; gap: 16px; max-width: 900px; }
 
 h1 { font-size: 1.3rem; margin: 0; overflow-wrap: anywhere; }

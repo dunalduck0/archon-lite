@@ -2,7 +2,8 @@
 // Edge with a disposable profile, then in the same profile a repository session on
 // dunalduck0/archon-lite-arena (authenticated clone, a real Copilot reply with a successful
 // read_file entry, run_command answered "Dev container unavailable." without running on this
-// machine) and a chat-only session with no tool entry. Operator-run only, never in CI.
+// machine) and a chat-only session with no tool entry. From T-05 it also checks the home footer's
+// capacity (against the logged `capacity:` line when it started the server). Operator-run only, never in CI.
 //
 //   node test/live/device.ts [--port <4100-4199>] [--signin-only]
 //     Starts `node src/main.ts` on 127.0.0.1 with a disposable ARCHON_DATA_DIR, the shared client
@@ -205,6 +206,22 @@ async function assertSignedIn(page: Page, url: string, edge: Edge, mode: string)
 
 const PROBLEMS = "li.message.notice";
 
+/**
+ * The home page's footer shows C-01's measured capacity (Flow 4.8); against a server this script
+ * started it must carry the numbers of that server's `capacity:` line.
+ */
+async function capacityCheck(page: Page, url: string, output: string[] | undefined): Promise<void> {
+  await page.goto(url);
+  const footer = ((await page.locator("main > footer.capacity").textContent()) ?? "").trim();
+  const shown = /^Runs at a time: ([1-9]\d*) \(([1-9]\d*) cores?, (\d+\.\d) GiB available at start\)$/.exec(footer);
+  check(shown !== null, `the home footer shows the capacity: ${footer}`);
+  if (output === undefined) return;
+  const logged = output.map((line) => /^capacity: cores=(\d+) memAvailableKiB=(\d+) slots=(\d+)$/.exec(line)).filter((m) => m !== null);
+  const line = logged[0];
+  check(logged.length === 1 && line !== undefined, "the server logged one capacity line");
+  check(shown[1] === line[3] && shown[2] === line[1] && shown[3] === (Number(line[2]) / (1024 * 1024)).toFixed(1), "the footer agrees with the logged line");
+}
+
 /** Starts a session from the home page and waits for the turn to end; the session's ID. */
 async function runSession(page: Page, url: string, prompt: string, repository?: string): Promise<string> {
   await page.goto(url);
@@ -318,6 +335,7 @@ try {
     await signIn(page, url);
     await assertSignedIn(page, url, edge, "new sign-in");
   }
+  await capacityCheck(page, url, server?.output);
   if (args["signin-only"]) {
     console.log("skipped - Copilot checks (--signin-only)");
   } else {

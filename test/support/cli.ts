@@ -48,7 +48,10 @@ export async function freePort(): Promise<number> {
 
 export interface FakeIo extends CliIo {
   printed: string[];
+  /** Lines to stderr, but for the capacity line. */
   failed: string[];
+  /** Main's `capacity: …` start line (C-01), kept apart from the problems in `failed`. */
+  capacity: string[];
   exits: number[];
   /** The folders each created adapter got, its scripted SDK, and whether it was closed. */
   agents: Array<{ folders: SdkClientFolders; sdk: ScriptedSdk; closed: boolean }>;
@@ -62,6 +65,7 @@ export function fakeIo(env: Record<string, string | undefined>): FakeIo {
     env: { PATH: process.env.PATH, ...GITHUB_ENV, ...env },
     printed: [],
     failed: [],
+    capacity: [],
     exits: [],
     agents: [],
     createAgent(folders) {
@@ -77,7 +81,7 @@ export function fakeIo(env: Record<string, string | undefined>): FakeIo {
       };
     },
     print: (line) => io.printed.push(line),
-    fail: (line) => io.failed.push(line),
+    fail: (line) => (line.startsWith("capacity: ") ? io.capacity : io.failed).push(line),
     onStop(handler) {
       io.stop = handler;
     },

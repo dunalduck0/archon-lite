@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { SESSION_LIFETIME_MS } from "../identity/identity.ts";
 import type { Identity, User } from "../identity/identity.ts";
-import type { SessionEvent, Sessions } from "../sessions/sessions.ts";
+import type { Capacity, SessionEvent, Sessions } from "../sessions/sessions.ts";
 import {
   AVATAR_ORIGIN,
   INVALID_REPOSITORY,
@@ -65,6 +65,8 @@ export interface WebOptions {
   host?: string;
   /** How often open streams recheck their browser session (tests shorten it). Default STREAM_RECHECK_MS. */
   streamRecheckMs?: number;
+  /** What Main measured at start (C-01), shown at the foot of the home page. */
+  capacity?: Capacity;
 }
 
 class BodyTooLarge extends Error {}
@@ -188,7 +190,7 @@ function promptProblem(prompt: string): { status: number; message: string } | un
 }
 
 export function createWebHandler(sessions: Sessions, options: WebOptions): (req: IncomingMessage, res: ServerResponse) => void {
-  const { identity } = options;
+  const { identity, capacity } = options;
   const log = options.log ?? ((line: string) => console.error(line));
   const host = options.host ?? LOOPBACK_HOST;
   const recheckMs = options.streamRecheckMs ?? STREAM_RECHECK_MS;
@@ -223,11 +225,11 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     const form = await readForm(req);
     const prompt = promptFrom(form);
     const problem = promptProblem(prompt);
-    if (problem) return html(res, problem.status, homePage(account, sessions.list(), problem.message));
+    if (problem) return html(res, problem.status, homePage(account, sessions.list(), problem.message, capacity));
     // An empty Repository field starts a chat-only session; Sessions checks any other value (C-03).
     const repository = (form.get("repository") ?? "").trim() || undefined;
     const created = sessions.create(prompt, user.githubId, repository);
-    if (created === "invalid-repository") return html(res, 400, homePage(account, sessions.list(), INVALID_REPOSITORY));
+    if (created === "invalid-repository") return html(res, 400, homePage(account, sessions.list(), INVALID_REPOSITORY, capacity));
     redirect(res, `/sessions/${created.id}`);
   }
 
@@ -294,7 +296,7 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     const account: Account = { login: user.login, avatarUrl: user.avatarUrl, formToken: identity.formToken(cookie) };
     const signedIn = () => identity.check(cookie) !== undefined;
 
-    if (read && path === "/") return html(res, 200, homePage(account, sessions.list()));
+    if (read && path === "/") return html(res, 200, homePage(account, sessions.list(), undefined, capacity));
     if (stream && path === "/events") {
       return eventStream(res, { sessions: sessions.list() }, (forward) => [sessions.subscribe("list", forward)], signedIn, recheckMs);
     }

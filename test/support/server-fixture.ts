@@ -18,7 +18,7 @@ import { createCopilotAgent } from "../../src/agent/copilot.ts";
 import type { Agent } from "../../src/agent/agent.ts";
 import { openIdentity } from "../../src/identity/identity.ts";
 import { agentFolders, sessionsFolder, startServer } from "../../src/main.ts";
-import type { RunningServer } from "../../src/main.ts";
+import type { RunningServer, ServerOptions } from "../../src/main.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
 import { openWorkspaces } from "../../src/workspaces/workspaces.ts";
 import { createFakeRunner } from "./fake-runner.ts";
@@ -176,6 +176,8 @@ export interface Fixture {
   dataDir: string;
   /** Console lines from Sessions, Web, the store and Identity. */
   logs: string[];
+  /** Main's `capacity: …` line from each start (C-01), kept apart from `logs`. */
+  capacity: string[];
   /** The fake GitHub this server signs in with. */
   github: FakeGitHub;
   /** The signed-in owner's session cookie value, sent by `request` (undefined once signed out). */
@@ -216,6 +218,8 @@ export interface FixtureOptions extends ScriptedAgentOptions {
   gitOwnerUrls?: Record<string, string>;
   /** The command runner (C-14). Default: a fresh fake runner. */
   runner?: FakeRunner;
+  /** Passed to the server: cores and available KiB instead of measuring them (C-01). */
+  capacity?: ServerOptions["capacity"];
 }
 
 /** Collects the sockets of event-stream requests to this port (Node's built-in HTTP diagnostics). */
@@ -246,6 +250,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
   const folders = agentFolders(data.dir);
   const sdk = createScriptedSdk({ ...sdkScript(options), resumeSession: options.resumeSession });
   const logs: string[] = [];
+  const capacity: string[] = [];
   const host = options.host ?? "127.0.0.1";
   const certificate: TestCertificate | undefined = (options.tls ?? host !== "127.0.0.1") ? createTestCertificate([host]) : undefined;
   const ca = certificate?.cert;
@@ -257,7 +262,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
   let server: RunningServer;
   let port: number;
   const launch = async (p: number): Promise<RunningServer> => {
-    const log = (line: string) => void logs.push(line);
+    const log = (line: string) => void (line.startsWith("capacity: ") ? capacity : logs).push(line);
     const store = createFileStore(sessionsFolder(data.dir), { ownerId, log });
     const identity = await openIdentity({ dataDir: data.dir, store, github: gitHubSettings(github), ownerId, log, schedule: FAST_POLL });
     const adapter = createCopilotAgent({ ...folders, createClient: sdk.createClient });
@@ -274,7 +279,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
         ? await openWorkspaces({ dataDir: data.dir, baseUrl: fileUrl(join(data.dir, "no-github")), ownerUrls: options.gitOwnerUrls, log })
         : inertWorkspaces();
       const container = options.runner ?? createFakeRunner();
-      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git, container, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
+      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git, container, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs, capacity: options.capacity });
     } catch (error) {
       identity.close();
       await adapter.close();
@@ -314,6 +319,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
     sdk,
     dataDir: data.dir,
     logs,
+    capacity,
     github,
     cookie: undefined,
     signIn,

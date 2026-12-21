@@ -74,17 +74,22 @@ export interface SdkClientSettings {
 export interface CopilotAgentOptions extends SdkClientFolders {
   /** Creates one user's SDK client. Default: a CopilotClient on that user's token. Tests pass a scripted client. */
   createClient?: (settings: SdkClientSettings) => SdkClient;
-  /** How long one reply may take. */
-  turnTimeoutMs?: number;
   /** How long a reply may go without new text before it fails as `unavailable`. */
   idleTimeoutMs?: number;
   /** Observes SDK event types (never their content). */
   onEvent?: (type: string) => void;
 }
 
-const DEFAULT_TURN_TIMEOUT_MS = 10 * 60 * 1000;
-/** A live turn sometimes stalls with no further text; give up long before the turn timeout. */
+/**
+ * A live turn sometimes stalls with no further text. Only this ends a reply by time: a reply has
+ * no limit as a whole, its steps (clone, command) keep their own (C-04).
+ */
 const DEFAULT_IDLE_TIMEOUT_MS = 90 * 1000;
+/**
+ * What sendAndWait gets for a timeout: SDK 1.0.34 waits 60 s when given none, and re-arms an
+ * infinite one forever (setLongTimeout), so a reply waits for its end, a stall or a failure.
+ */
+const NO_DEADLINE = Number.POSITIVE_INFINITY;
 /** SDK events that carry reply or reasoning text (the idle timer's "new text"). */
 const TEXT_EVENT = /^assistant\.(?:message|reasoning|streaming)_delta$|^assistant\.(?:message|reasoning)$/;
 
@@ -277,7 +282,6 @@ interface UserClient {
 export function createCopilotAgent(options: CopilotAgentOptions): Agent {
   const createClient = options.createClient ?? defaultClient;
   const { copilotHome, workingDirectory } = options;
-  const turnTimeoutMs = options.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS;
   const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
   const onEvent = options.onEvent;
   /** The current client of each GitHub ID; two IDs never share one (A-21). */
@@ -383,8 +387,6 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
       if (!user || !Number.isSafeInteger(user.githubId) || user.githubId <= 0) throw new AgentError("unavailable", "User");
       if (typeof user.token !== "string" || !TOKEN.test(user.token)) throw new AgentError("not-signed-in", "Credentials");
       const tools = toolMap(open.tools);
-      const limit = open.turnLimitMs;
-      const turnLimitMs = typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? limit : turnTimeoutMs;
       const entry = clientFor(user);
       // The conversation holds its client from the open until its first turn settles, then during each turn.
       entry.busy++;
@@ -420,7 +422,7 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           /** Tool calls running now; the idle timer is off while any runs. */
           let running = 0;
           // Only new reply text from the main agent counts as progress: in a live stall other SDK
-          // events (usage, telemetry, retries) can go on until the turn timeout. A tool call is
+          // events (usage, telemetry, retries) can go on indefinitely. A tool call is
           // progress too: the timer pauses while it runs and restarts when it returns (C-04).
           const touch = () => {
             clearTimeout(idleTimer);
@@ -437,7 +439,6 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           };
           binding.enter = enter;
           binding.leave = leave;
-          const limitTimer = setTimeout(() => failTurn(new AgentError("unavailable", "TurnLimit")), turnLimitMs);
           const off = session.on((event) => {
             if (event.agentId) return;
             if (TEXT_EVENT.test(event.type)) touch();
@@ -450,7 +451,7 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           });
           try {
             touch();
-            const sending = session.sendAndWait(prompt, turnLimitMs);
+            const sending = session.sendAndWait(prompt, NO_DEADLINE);
             sending.catch(ignore);
             const reply = await Promise.race([sending, timedOut]);
             const content = field(field(reply, "data"), "content");
@@ -460,7 +461,6 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
             throw toAgentError(error);
           } finally {
             clearTimeout(idleTimer);
-            clearTimeout(limitTimer);
             if (binding.enter === enter) {
               binding.enter = ignore;
               binding.leave = ignore;

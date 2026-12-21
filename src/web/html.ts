@@ -1,7 +1,7 @@
 // C-02 page rendering. Every piece of text goes through escapeHtml (A-03);
 // pages carry no inline script or style. /static/app.js adds live updates and
 // in-page sending; without it the forms work on their own.
-import type { Message, SessionSummary, SessionView } from "../sessions/sessions.ts";
+import type { Capacity, Message, SessionSummary, SessionView } from "../sessions/sessions.ts";
 
 export const PROMPT_LIMIT = 20_000;
 /** The Repository field's length: owner (39), "/" and name (100). */
@@ -103,11 +103,18 @@ function layout(
   );
 }
 
-export function homePage(account: Account, sessions: SessionSummary[], newError?: string): string {
+/** "Runs at a time: 4 (8 cores, 7.9 GiB available at start)" (C-02). */
+function capacityText(capacity: Capacity): string {
+  const gib = (capacity.memAvailableKiB / (1024 * 1024)).toFixed(1);
+  return `Runs at a time: ${capacity.slots} (${capacity.cores} ${capacity.cores === 1 ? "core" : "cores"}, ${gib} GiB available at start)`;
+}
+
+export function homePage(account: Account, sessions: SessionSummary[], newError?: string, capacity?: Capacity): string {
   const hint = sessions.length
     ? "Choose a session in the sidebar or start a new one."
     : "Type a request in New session to start talking with Copilot.";
-  return layout(account, "Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>`);
+  const footer = capacity ? `<footer class="capacity">${escapeHtml(capacityText(capacity))}</footer>` : "";
+  return layout(account, "Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>${footer}`);
 }
 
 const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool" };

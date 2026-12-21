@@ -1,7 +1,7 @@
 // C-03 Sessions' repository sessions: names (A-25), the fixed branch, bindings and tool entries
 // kept through checkpoints and restarts, and M-15's repository turns: preparation with the
-// author's current token (clone-failed retries, worktree-missing stops), the 60-minute limit and
-// the session's tools, a turn-local context (later and wrong-author calls refused), tool entries
+// author's current token (clone-failed retries, worktree-missing stops), no time limit for the
+// turn and the session's tools, a turn-local context (later and wrong-author calls refused), tool entries
 // before the reply, and a call cut off by a restart or a failed turn recorded once as interrupted.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { AgentError } from "../../src/agent/agent.ts";
 import type { Agent, AgentTool } from "../../src/agent/agent.ts";
-import { NOTICES, REPOSITORY_TURN_LIMIT_MS, RESTART_NOTICE, branchFor, createSessions, isRepository } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, branchFor, createSessions, isRepository } from "../../src/sessions/sessions.ts";
 import type { SessionEvent, SessionsOptions } from "../../src/sessions/sessions.ts";
 import { assertSession } from "../../src/store/store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
@@ -191,8 +191,7 @@ test("create binds a valid repository and its fixed branch; invalid-repository m
   assert.equal(sessions.get(created.id)?.branch, branch);
   await waitFor(settled(store, created.id, 1), "the first turn is saved");
   assert.deepEqual(workspaces.requests, [{ sessionId: created.id, repository: "c1-fixture/demo", branch, token: AUTHOR_TOKEN }]);
-  assert.deepEqual(agent.opened, [{ tools: TOOL_NAMES, turnLimitMs: REPOSITORY_TURN_LIMIT_MS }], "the session's tools and the 60-minute limit");
-  assert.equal(REPOSITORY_TURN_LIMIT_MS, 3_600_000);
+  assert.deepEqual(agent.opened, [{ tools: TOOL_NAMES, options: ["tools", "user"] }], "the session's tools and no time limit for the turn (C-04)");
   const saved = store.saved.get(created.id);
   assert.equal(saved?.worktree, WORKTREE);
   assert.equal(saved?.repository, "c1-fixture/demo");
@@ -201,7 +200,7 @@ test("create binds a valid repository and its fixed branch; invalid-repository m
   const chat = sessions.create("just chat", OWNER_ID, undefined);
   assert.ok(typeof chat === "object");
   await waitFor(settled(store, chat.id, 1), "the chat turn is saved");
-  assert.deepEqual(agent.opened[1], { tools: [], turnLimitMs: undefined }, "chat-only turns get no tools (A-02)");
+  assert.deepEqual(agent.opened[1], { tools: [], options: ["user"] }, "chat-only turns get no tools (A-02)");
   assert.equal(workspaces.requests.length, 1, "chat-only turns prepare nothing");
   assert.equal(sessions.get(chat.id)?.repository, null);
   assert.equal(store.saved.get(chat.id)?.repository, undefined);

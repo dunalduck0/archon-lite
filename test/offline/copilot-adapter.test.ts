@@ -2,7 +2,7 @@
 // and resumed sessions, the SDK home and working folder, resume and its fallbacks, lazy
 // retryable client, streaming, A-05 error mapping, and per-user clients on each user's own
 // token and home (A-21); custom tools registered on create and every resume, the idle timer
-// paused during tool calls and the turn limit (C-04).
+// paused during tool calls, and no deadline for a reply as a whole (C-04).
 import assert from "node:assert/strict";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ import { AgentError, TOOL_FAILED } from "../../src/agent/agent.ts";
 import type { Agent, AgentTool, AgentUser } from "../../src/agent/agent.ts";
 import { classifyError, clientOptions, createCopilotAgent, denyAllPermissions, userHome } from "../../src/agent/copilot.ts";
 import type { CopilotAgentOptions } from "../../src/agent/copilot.ts";
+import { MAX_TIMEOUT_SECONDS } from "../../src/tools/tools.ts";
+import { CLONE_TIMEOUT_MS } from "../../src/workspaces/workspaces.ts";
 import { FAKE_TOKEN, hostileError, leaks } from "../support/hostile.ts";
 import { testDataDir } from "../support/isolation.ts";
 import type { TestDataDir } from "../support/isolation.ts";
@@ -629,13 +631,13 @@ test("malformed tools fail the open before any SDK session (C-04)", async () => 
   }
 });
 
-test("the idle timer pauses while a tool runs and restarts when it returns; the turn limit still ends the turn (C-04)", async () => {
+test("the idle timer pauses while a tool runs and restarts when it returns; a tool call never ends the turn by time (C-04)", async () => {
   const gate = createGate();
   const slow = recordingTool("run_command", () => new Promise((resolve) => setTimeout(() => resolve("done"), 400)));
   const quick = recordingTool("git_status", () => "clean");
-  const stuck = recordingTool("git_diff", async () => {
+  const held = recordingTool("git_diff", async () => {
     await gate.promise;
-    return "never seen";
+    return "diff";
   });
   const never = new Promise<void>(() => {});
   const { sdk, agent } = await setup(
@@ -643,30 +645,96 @@ test("the idle timer pauses while a tool runs and restarts when it returns; the 
       turn: (prompt) => {
         if (prompt === "slow tool") return { toolCalls: [{ name: "run_command" }], events: [delta("after")], reply: { data: { content: "after the tool" } } };
         if (prompt === "quiet after") return { toolCalls: [{ name: "git_status" }], hold: never };
-        return { toolCalls: [{ name: "git_diff" }], reply: { data: { content: "late" } } };
+        return { toolCalls: [{ name: "git_diff" }], events: [delta("late")], reply: { data: { content: "after the held tool" } } };
       },
     },
     { idleTimeoutMs: 150 },
   );
   try {
-    const conversation = await agent.openConversation({ user: ALICE, tools: [slow, quick, stuck] });
+    const conversation = await agent.openConversation({ user: ALICE, tools: [slow, quick, held] });
     assert.equal(await conversation.send("slow tool", () => {}), "after the tool", "a 400 ms tool call is progress, not idleness");
-    assert.equal(sdk.timeouts.at(-1), 10 * 60 * 1000, "without a limit the adapter's turn timeout applies");
 
     const started = Date.now();
     const idle = await rejection(conversation.send("quiet after", () => {}));
     assert.equal(idle.causeType, "IdleTimeout", "the timer restarts once the tool returns");
     assert.ok(Date.now() - started < 1000);
 
-    const limited = await agent.openConversation({ user: ALICE, tools: [slow, quick, stuck], turnLimitMs: 300 });
-    const at = Date.now();
-    const limit = await rejection(limited.send("stuck tool", () => {}));
-    assert.equal(limit.category, "unavailable");
-    assert.equal(limit.causeType, "TurnLimit", "a tool that never returns cannot outlast the turn limit");
-    assert.ok(Date.now() - at >= 250 && Date.now() - at < 2000, `${Date.now() - at} ms`);
-    assert.equal(sdk.timeouts.at(-1), 300, "the SDK gets the same limit");
+    // Only the tool's own limit (C-13, C-14) bounds a call; the adapter waits as long as it runs.
+    const sending = conversation.send("held tool", () => {});
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    gate.release();
+    assert.equal(await sending, "after the held tool", "a tool held for four idle times still ends with the reply");
+    assert.deepEqual(sdk.timeouts, [Infinity, Infinity, Infinity], "the SDK never gets a deadline");
   } finally {
     gate.release();
     await agent.close();
   }
+});
+
+/** A promise's outcome, readable without awaiting it. */
+function track<T>(promise: Promise<T>): { settled: boolean; value?: T; error?: unknown } {
+  const state: { settled: boolean; value?: T; error?: unknown } = { settled: false };
+  promise.then(
+    (value) => Object.assign(state, { settled: true, value }),
+    (error: unknown) => Object.assign(state, { settled: true, error }),
+  );
+  return state;
+}
+
+test("no reply has a deadline: active replies pass the former 10- and 60-minute limits, a 90-second stall still fails (C-04)", async (t) => {
+  const MINUTE = 60_000;
+  // A command as long as the run_command limit allows (C-14): a wait on the (mocked) clock.
+  const command = recordingTool("run_command", () => new Promise((resolve) => setTimeout(() => resolve("ran"), 9 * MINUTE)));
+  const never = new Promise<void>(() => {});
+  const { sdk, agent } = await setup({
+    turn: (prompt) => {
+      // Text every minute for 12 minutes.
+      if (prompt === "long chat") return { events: Array.from({ length: 12 }, (_, i) => delta(`${i} `)), delayMs: MINUTE, reply: { data: { content: "after twelve minutes" } } };
+      // Seven 9-minute commands back to back: 63 minutes of tools.
+      if (prompt === "long tools") return { toolCalls: Array.from({ length: 7 }, () => ({ name: "run_command" })), events: [delta("done")], reply: { data: { content: "after 63 minutes" } } };
+      return { events: [delta("par")], hold: never };
+    },
+  });
+  const conversation = await agent.openConversation({ user: ALICE, tools: [command] });
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  /** Moves the mocked clock a second at a time, letting promise chains run between steps. */
+  const advance = async (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1000) {
+      t.mock.timers.tick(1000);
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+  try {
+    const chat = track(conversation.send("long chat", () => {}));
+    await advance(10 * MINUTE + 1000);
+    assert.equal(chat.settled, false, "still running past the former 10-minute limit");
+    await advance(2 * MINUTE);
+    assert.deepEqual(chat, { settled: true, value: "after twelve minutes" });
+
+    const start = Date.now();
+    const tools = track(conversation.send("long tools", () => {}));
+    await advance(60 * MINUTE + 1000);
+    assert.equal(tools.settled, false, "still running past the former 60-minute repository limit");
+    await advance(3 * MINUTE);
+    assert.deepEqual(tools, { settled: true, value: "after 63 minutes" });
+    assert.equal(command.calls.length, 7);
+    assert.ok(Date.now() - start >= 63 * MINUTE);
+
+    const stall = track(conversation.send("stall", () => {}));
+    await advance(89 * 1000);
+    assert.equal(stall.settled, false, "89 seconds without new text is not yet a stall");
+    await advance(2000);
+    assert.ok(stall.error instanceof AgentError && stall.error.causeType === "IdleTimeout", "90 seconds without new text fails as a stall");
+    assert.equal(stall.error.category, "unavailable");
+    assert.equal(sdk.aborts, 1, "only the stalled reply is aborted");
+    assert.deepEqual(sdk.timeouts, [Infinity, Infinity, Infinity], "SDK 1.0.34 waits 60 s when given no timeout; Infinity never fires");
+  } finally {
+    t.mock.timers.reset();
+    await agent.close();
+  }
+});
+
+test("steps keep their own limits: clone five minutes, run_command ten (C-12, C-14)", () => {
+  assert.equal(CLONE_TIMEOUT_MS, 5 * 60_000);
+  assert.equal(MAX_TIMEOUT_SECONDS * 1000, 10 * 60_000);
 });

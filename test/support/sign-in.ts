@@ -4,7 +4,7 @@ import type { Agent } from "../../src/agent/agent.ts";
 import { openIdentity } from "../../src/identity/identity.ts";
 import type { GitHubSettings, Identity, User } from "../../src/identity/identity.ts";
 import { sessionsFolder, startServer } from "../../src/main.ts";
-import type { RunningServer, TlsPair } from "../../src/main.ts";
+import type { RunningServer, ServerOptions, TlsPair } from "../../src/main.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
 import { SESSION_COOKIE, SIGNIN_COOKIE } from "../../src/web/web.ts";
 import { createFakeRunner } from "./fake-runner.ts";
@@ -46,6 +46,8 @@ export interface TestServerOptions {
   tls?: TlsPair;
   log?: (line: string) => void;
   checkpointMs?: number;
+  /** What Main would otherwise measure (C-01's test seam). */
+  capacity?: ServerOptions["capacity"];
   /** The fake GitHub to sign in with. */
   github?: FakeGitHub;
 }

@@ -73,8 +73,6 @@ export interface OpenOptions {
    * Absent or empty: chat only, with no tool at all.
    */
   tools?: AgentTool[];
-  /** The most one turn of this conversation may take, tool calls included. Default: the adapter's turn timeout. */
-  turnLimitMs?: number;
 }
 
 export interface Agent {

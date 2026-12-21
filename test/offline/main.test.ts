@@ -1,12 +1,12 @@
 // C-01 Main: port and data-folder configuration, loopback binding, HTTPS off 127.0.0.1 (A-20),
-// the one-time Copilot home move, start failures, shutdown, and restart recovery on the same
-// data folder (after Ctrl+C or abrupt termination).
+// the one-time Copilot home move, start failures, shutdown, restart recovery on the same
+// data folder (after Ctrl+C or abrupt termination), and the capacity measured at start.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { connect } from "node:net";
-import { networkInterfaces } from "node:os";
+import { availableParallelism, freemem, networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -18,6 +18,7 @@ import {
   DEFAULT_HOST,
   DEFAULT_PORT,
   agentFolders,
+  availableMemoryKiB,
   dataDirOf,
   moveCopilotHome,
   parseGitHubUrl,
@@ -26,6 +27,7 @@ import {
   parsePort,
   runCli,
   sessionsFolder,
+  slotsFor,
 } from "../../src/main.ts";
 import { RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
 import { OWNER_ID } from "../support/store-records.ts";
@@ -44,6 +46,8 @@ const crashServerFile = resolve(import.meta.dirname, "../support/crash-server.ts
 const ABSENT_HOST = "192.0.2.1";
 /** A loopback-range address other than 127.0.0.1: off loopback for Archon-Lite, yet LAN-independent. */
 const OTHER_LOOPBACK = "127.0.0.2";
+/** All a started server logs when nothing goes wrong: Main's capacity line (C-01). */
+const CAPACITY_LINE = /^capacity: cores=[1-9]\d* memAvailableKiB=\d+ slots=[1-9]\d*\r?\n$/;
 
 /** A fake GitHub for a CLI server (never on the same port number), and the settings that point runCli at it. */
 async function gitHubFor(t: TestContext, port: number): Promise<{ github: FakeGitHub; env: Record<string, string> }> {
@@ -139,6 +143,96 @@ test("the server listens on 127.0.0.1 only (A-01)", async (t) => {
   await assertPortReleased(port);
 });
 
+const GIB_KIB = 1024 * 1024;
+/** 1.5 GiB in KiB: one run's memory share (C-01). */
+const SLOT_KIB = 1.5 * GIB_KIB;
+
+test("slots are max(1, min(⌊cores / 2⌋, ⌊available / 1.5 GiB⌋)) at every boundary (C-01)", () => {
+  const plenty = 1000 * GIB_KIB;
+  // CPU-bound, rounding down: 2 and 3 cores give 1, 4 and 5 give 2, 8 gives 4.
+  for (const [cores, slots] of [[2, 1], [3, 1], [4, 2], [5, 2], [8, 4], [9, 4]] as const) assert.equal(slotsFor(cores, plenty), slots, `${cores} cores`);
+  // Memory-bound, rounding down at each 1.5 GiB.
+  for (const [kib, slots] of [[2 * SLOT_KIB - 1, 1], [2 * SLOT_KIB, 2], [3 * SLOT_KIB - 1, 2], [3 * SLOT_KIB, 3], [8_284_160, 5]] as const) assert.equal(slotsFor(64, kib), slots, `${kib} KiB`);
+  // The minimum: one run even with one core or less than 1.5 GiB.
+  for (const [cores, kib] of [[1, plenty], [64, SLOT_KIB - 1], [64, 0], [1, 0]] as const) assert.equal(slotsFor(cores, kib), 1, `${cores} cores, ${kib} KiB`);
+  // The smaller of the two bounds wins.
+  assert.equal(slotsFor(8, 8_284_160), 4, "8 cores and 7.9 GiB: CPU-bound");
+  assert.equal(slotsFor(16, 4 * SLOT_KIB), 4, "16 cores and 6 GiB: memory-bound");
+});
+
+test("available memory is MemAvailable from /proc/meminfo, else the free memory in KiB (C-01)", () => {
+  const meminfo = "MemTotal:       16303248 kB\nMemFree:          912344 kB\nMemAvailable:    8284160 kB\nBuffers:          123456 kB\n";
+  assert.equal(availableMemoryKiB(meminfo, 1), 8_284_160);
+  assert.equal(availableMemoryKiB(undefined, 5 * 1024 * 1024 + 1023), 5 * 1024, "no /proc/meminfo: os.freemem() in whole KiB");
+  assert.equal(availableMemoryKiB("MemTotal:       16303248 kB\nMemFree:          912344 kB\n", 2048 * 1024), 2048, "no MemAvailable line: os.freemem()");
+  assert.equal(availableMemoryKiB("XMemAvailable:    1 kB\n", 4096), 4, "only a whole MemAvailable line counts");
+});
+
+/** The home page's capacity footer and the fixed line behind it. */
+const FOOTER = /<footer class="capacity">([^<]*)<\/footer>/;
+
+/** Starts a test server with `capacity` (or measuring), signs the owner in, and returns the logged capacity lines and the home page's footer text. */
+async function capacityShown(t: TestContext, capacity?: { cores: number; memAvailableKiB: number }): Promise<{ lines: string[]; footer: string | undefined }> {
+  const data = await testDataDir();
+  t.after(() => data.remove());
+  const github = await startGitHub();
+  t.after(() => github.close());
+  const logs: string[] = [];
+  const { port, value: server } = await onFreePort((p) => startTestServer({ port: p, agent: createScriptedAgent(), dataDir: data.dir, github, log: (line) => logs.push(line), capacity }));
+  try {
+    const home = await request(port, { path: "/", headers: await signedIn(port, github) });
+    assert.equal(home.status, 200);
+    return { lines: logs.filter((line) => line.startsWith("capacity: ")), footer: FOOTER.exec(home.body)?.[1] };
+  } finally {
+    await server.close();
+  }
+}
+
+test("the measured capacity is logged once and shown at the foot of the home page with the same numbers (C-01, C-02, Flow 4.8)", async (t) => {
+  const { lines, footer } = await capacityShown(t);
+  assert.equal(lines.length, 1, lines.join("\n"));
+  const [, cores, kib, slots] = /^capacity: cores=(\d+) memAvailableKiB=(\d+) slots=(\d+)$/.exec(lines[0] ?? "") ?? [];
+  assert.equal(Number(cores), availableParallelism(), "cores as nproc reports them");
+  assert.equal(Number(slots), slotsFor(Number(cores), Number(kib)), "slots follow the formula from the line's own numbers");
+  let meminfo: string | undefined;
+  try {
+    meminfo = await readFile("/proc/meminfo", "utf8");
+  } catch {
+    meminfo = undefined;
+  }
+  const now = availableMemoryKiB(meminfo, freemem());
+  assert.ok(Math.abs(Number(kib) - now) <= now / 4, `memory ${kib} KiB within 25% of ${now} KiB measured now`);
+  const plural = Number(cores) === 1 ? "core" : "cores";
+  assert.equal(footer, `Runs at a time: ${slots} (${cores} ${plural}, ${(Number(kib) / GIB_KIB).toFixed(1)} GiB available at start)`);
+});
+
+test("startServer({ capacity }) alone injects the measurement; slots, the line and the page agree at the floor, minimum and both bounds (C-01)", async (t) => {
+  const cases = [
+    { capacity: { cores: 8, memAvailableKiB: 8_284_160 }, line: "capacity: cores=8 memAvailableKiB=8284160 slots=4", footer: "Runs at a time: 4 (8 cores, 7.9 GiB available at start)" },
+    { capacity: { cores: 9, memAvailableKiB: 100 * GIB_KIB }, line: `capacity: cores=9 memAvailableKiB=${100 * GIB_KIB} slots=4`, footer: "Runs at a time: 4 (9 cores, 100.0 GiB available at start)" },
+    { capacity: { cores: 16, memAvailableKiB: 3 * SLOT_KIB - 1 }, line: `capacity: cores=16 memAvailableKiB=${3 * SLOT_KIB - 1} slots=2`, footer: "Runs at a time: 2 (16 cores, 4.5 GiB available at start)" },
+    { capacity: { cores: 1, memAvailableKiB: 0 }, line: "capacity: cores=1 memAvailableKiB=0 slots=1", footer: "Runs at a time: 1 (1 core, 0.0 GiB available at start)" },
+  ];
+  for (const { capacity, line, footer } of cases) {
+    const shown = await capacityShown(t, capacity);
+    assert.deepEqual(shown, { lines: [line], footer }, JSON.stringify(capacity));
+  }
+});
+
+test("an injected capacity must be whole numbers: at least one core and no negative memory (C-01)", async (t) => {
+  const data = await testDataDir();
+  t.after(() => data.remove());
+  for (const capacity of [{ cores: 0, memAvailableKiB: 1 }, { cores: 1.5, memAvailableKiB: 1 }, { cores: Number.NaN, memAvailableKiB: 1 }, { cores: 2, memAvailableKiB: -1 }, { cores: 2, memAvailableKiB: Infinity }]) {
+    const logs: string[] = [];
+    await assert.rejects(
+      onFreePort((p) => startTestServer({ port: p, agent: createScriptedAgent(), dataDir: data.dir, log: (line) => logs.push(line), capacity })),
+      { message: "archon-lite: capacity needs a whole number of cores from 1 and of available KiB from 0." },
+      JSON.stringify(capacity),
+    );
+    assert.deepEqual(logs, [], "nothing logged");
+  }
+});
+
 test("runCli serves on ARCHON_PORT, prints the URL, and stopping closes the adapter and frees the port", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
@@ -147,6 +241,8 @@ test("runCli serves on ARCHON_PORT, prints the URL, and stopping closes the adap
   await runCli(io);
   assert.deepEqual(io.failed, []);
   assert.deepEqual(io.printed, [`Archon-Lite is running at http://127.0.0.1:${port} (Ctrl+C to stop)`]);
+  assert.equal(io.capacity.length, 1, "one capacity line");
+  assert.match(`${io.capacity[0]}\n`, CAPACITY_LINE);
   assert.equal((await request(port, { path: "/signin" })).status, 200);
   assert.equal((await request(port)).headers.location, "/signin", "pages need a sign-in");
   assert.ok(io.stop, "a stop handler is registered");
@@ -374,7 +470,7 @@ test("node src/main.ts: ARCHON_PORT override prints the URL and, after the owner
     assert.match(home.body, /No sessions yet\./);
   } finally {
     const ended = await run.kill();
-    assert.equal(ended.stderr, "", "nothing logged");
+    assert.match(ended.stderr, CAPACITY_LINE, "nothing logged but the capacity line");
   }
   assert.ok((await stat(join(data.dir, "copilot"))).isDirectory(), "the SDK home is in ARCHON_DATA_DIR");
   assert.ok((await stat(join(data.dir, "workspace"))).isDirectory(), "the workspace is in ARCHON_DATA_DIR");
@@ -496,7 +592,7 @@ test("abrupt termination mid-reply: the restart shows the last periodic save, on
     await exited;
     clearTimeout(guard);
   }
-  assert.equal(stderr, "", "the crash server logged nothing");
+  assert.match(stderr, CAPACITY_LINE, "the crash server logged nothing but the capacity line");
   await assertPortReleased(port);
 
   // Restart in this process on the same folder; the SDK's earlier sessions are gone, as after a lost runtime.
@@ -518,7 +614,7 @@ test("abrupt termination mid-reply: the restart shows the last periodic save, on
         assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] ?? 0))), `order: ${order.join(",")}`);
         assert.equal(count(after, RESTART_NOTICE), 1);
       }
-      assert.deepEqual(logs, []);
+      assert.match(`${logs.join("\n")}\n`, CAPACITY_LINE, "nothing logged but the capacity line");
     } finally {
       await server.close();
     }
@@ -701,7 +797,7 @@ test("node src/main.ts: a wildcard ARCHON_HOST exits nonzero with one line; anot
     assert.equal((await request(port, at)).headers.location, "/signin");
   } finally {
     const ended = await run.kill();
-    assert.equal(ended.stderr, "", "nothing logged");
+    assert.match(ended.stderr, CAPACITY_LINE, "nothing logged but the capacity line");
   }
   await assertPortReleased(port, OTHER_LOOPBACK);
 });

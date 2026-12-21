@@ -43,8 +43,8 @@ export interface ScriptedAgent extends Agent {
   users: AgentUser[];
   /** Prompts received, with the conversation number that received each. */
   sent: Array<{ conversation: number; prompt: string }>;
-  /** The tool names and turn limit of each openConversation attempt, in order. */
-  opened: Array<{ tools: string[]; turnLimitMs: number | undefined }>;
+  /** The tool names and every option given to each openConversation attempt, in order. */
+  opened: Array<{ tools: string[]; options: string[] }>;
   /** Every scripted tool call and what it returned (undefined: no such tool), in order. */
   toolResults: Array<{ name: string; result: string | undefined }>;
   closed: boolean;
@@ -104,7 +104,7 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
       const attempt = ++agent.opens;
       agent.resumeIds.push(open.resumeId);
       agent.users.push({ ...open.user });
-      agent.opened.push({ tools: (open.tools ?? []).map((tool) => tool.name), turnLimitMs: open.turnLimitMs });
+      agent.opened.push({ tools: (open.tools ?? []).map((tool) => tool.name), options: Object.keys(open).sort() });
       const tools = open.tools ?? [];
       const failure = options.openError?.(attempt);
       if (failure) throw hostileAgentError(failure);
