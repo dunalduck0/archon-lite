@@ -123,13 +123,14 @@ export class Sessions {
     if (this.capacity.running.size >= this.capacity.limit()) return false;
     await this.actor(follow.actor);
     const marker = `PR feedback ${follow.id}: ${follow.blocker} ${follow.observedHeadSha || follow.headSha}.`;
+    const pending = this.store.prPending ? (await this.store.prPending()).some(entry => entry.operation === 'pr_repair' && entry.sessionId === follow.sessionId && entry.runId === follow.runId && entry.state === 'pending' && entry.failure === follow.blocker) : false;
     let dispatch;
     await this.store.change(follow.sessionId, session => {
       const run = runFor(session, follow.runId);
       if (run.state !== 'waiting' || run.followId !== follow.id || (run.generation || 0) !== (follow.generation || 0) || run.author?.id !== follow.actor.id) return;
-      if (run.events.some(event => event.text === marker) || run.events.filter(event => event.text?.startsWith(`PR feedback ${follow.id}:`)).length >= 3) return;
+      if (run.events.some(event => event.text === marker) && !pending || run.events.filter(event => event.text?.startsWith(`PR feedback ${follow.id}:`)).length >= 3) return;
       if (session.runs.some(item => item.state === 'active')) return;
-      run.events.push({ seq: run.events.length + 1, type: 'progress', text: marker });
+      if (!run.events.some(event => event.text === marker)) run.events.push({ seq: run.events.length + 1, type: 'progress', text: marker });
       run.state = 'active'; dispatch = run;
     });
     if (!dispatch) return false;
@@ -420,7 +421,7 @@ export class Sessions {
         if (context?.admitted && this.identity?.store === this.store) { if (!await context.admitted(actor?.id)) throw new ServiceError(403, 'Not admitted.'); }
         else await this.actor(actor);
       }
-      if (run.state === 'active' && !this.active.get(`${id}:${runId}`)?.feedback) { run.state = 'waiting'; changed = true; }
+      if (run.state === 'active' && !this.active.get(`${id}:${runId}`)?.feedback && !run.followId) { run.state = 'waiting'; changed = true; }
     });
     if (changed && this.shared) await this.drain(id);
   }

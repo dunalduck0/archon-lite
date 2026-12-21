@@ -199,7 +199,7 @@ export function followOutcome(follow, lifecycle, failures, now) {
   const timestamp = new Date(followTime(now)).toISOString();
   const state = lifecycle?.state;
   const blockers = lifecycle?.gateBlockers || [];
-  const blocker = state === 'merged' ? null : state === 'head_changed' ? 'head_changed' : state === 'draft' || state === 'closed' ? 'pr_not_open' : blockers.includes('reviewer_ineligible') ? 'reviewer_ineligible' : blockers.includes('changes_requested') ? 'changes_requested' : blockers.includes('blocking_threads') ? 'blocking_threads' : blockers.find(item => item === 'checks_failing') || blockers.find(item => item === 'checks_pending') || blockers[0] || (state === 'unknown' ? 'unavailable' : null);
+  const blocker = state === 'merged' ? null : state === 'head_changed' ? 'head_changed' : state === 'draft' || state === 'closed' ? 'pr_not_open' : blockers.includes('reviewer_ineligible') ? 'reviewer_ineligible' : blockers.includes('changes_requested') ? 'changes_requested' : blockers.includes('checks_failing') ? 'checks_failing' : blockers.includes('blocking_threads') ? 'blocking_threads' : blockers.find(item => item === 'checks_pending') || blockers[0] || (state === 'unknown' ? 'unavailable' : null);
   const unavailable = state === 'unknown' || blocker === 'unavailable';
   const attempts = unavailable ? failures + 1 : 0;
   const dueAt = new Date(followTime(now) + (unavailable ? followBackoff(attempts) : 30000)).toISOString();
@@ -277,13 +277,15 @@ export async function protectPR(value, redactor = redact) {
     if (Number.isSafeInteger(pr.number) && pr.number > 0 && typeof entry.repository === 'string' && pr.url === `https://github.com/${entry.repository}/pull/${pr.number}`) entry.pr = { number: pr.number, url: pr.url };
     else delete entry.pr;
   }
-  if (entry.observation) entry.observation = prObservation(entry.observation, entry.headSha);
+  if (entry.repairedHeadSha && !prSHA(entry.repairedHeadSha)) delete entry.repairedHeadSha;
+  const head = entry.repairedHeadSha || entry.headSha;
+  if (entry.observation) entry.observation = prObservation(entry.observation, head);
   if (entry.lifecycle) {
     const input = entry.lifecycle;
     if (!prObject(input)) { delete entry.lifecycle; return entry; }
-    const changed = input.state === 'head_changed' || prSHA(input.headSha) && prSHA(entry.headSha) && !prSameSHA(input.headSha, entry.headSha);
+    const changed = input.state === 'head_changed' || prSHA(input.headSha) && prSHA(head) && !prSameSHA(input.headSha, head);
     const state = changed ? 'head_changed' : prStates.includes(input.state) ? input.state : 'unknown';
-    const current = prSHA(entry.headSha) ? entry.headSha : prSHA(input.headSha) ? input.headSha : undefined;
+    const current = prSHA(head) ? head : prSHA(input.headSha) ? input.headSha : undefined;
     const observedHeadSha = changed ? prSHA(input.observedHeadSha) ? input.observedHeadSha : prSHA(input.headSha) ? input.headSha : undefined : undefined;
     const safe = { state, ...(current ? { headSha: current } : {}), ...(observedHeadSha ? { observedHeadSha } : {}), ci: changed ? 'unknown' : prCI.includes(input.ci) ? input.ci : 'unknown', checks: [], reviews: [], reviewRequests: [], gateBlockers: [] };
     if (prTime(input.observedAt)) safe.observedAt = input.observedAt;

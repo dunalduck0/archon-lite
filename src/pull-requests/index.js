@@ -28,6 +28,7 @@ const publicPR = (entry, observed = false) => {
   const { fieldsHash, dispatched, ...value } = entry;
   const current = entry.observation;
   const lifecycle = entry.lifecycle;
+  if (entry.repairedHeadSha) { value.originalHeadSha = entry.headSha; value.headSha = entry.repairedHeadSha; }
   return { ...value, ci: current?.ci || lifecycle?.ci || 'unknown', ...(current?.observedHeadSha ? { observedHeadSha: current.observedHeadSha } : {}), ...(lifecycle ? { prState: lifecycle.state } : {}), ...(observed && current?.state === 'head_changed' ? { state: 'head_changed' } : {}) };
 };
 const metadata = entry => { const { body, ...value } = publicPR(entry); return value; };
@@ -35,7 +36,7 @@ const menuMetadata = (entry, follows, entries) => {
   const value = metadata(entry);
   const follow = entry.pr && follows.find(item => item.intentId === entry.id && item.sessionId === entry.sessionId && item.runId === entry.runId && item.actor?.id === entry.actor?.id && item.pr?.number === entry.pr.number && item.pr?.url === entry.pr.url);
   if (follow) value.follow = publicFollow(follow);
-  const merge = entry.pr && entries.find(item => item.operation === 'pr_merge' && item.intentId === entry.id && item.sessionId === entry.sessionId && item.runId === entry.runId && item.actor?.id === entry.actor?.id && item.state === 'confirmed' && sameSha(item.headSha, entry.headSha) && sha(item.mergedSha));
+  const merge = entry.pr && entries.find(item => item.operation === 'pr_merge' && item.intentId === entry.id && item.sessionId === entry.sessionId && item.runId === entry.runId && item.actor?.id === entry.actor?.id && item.state === 'confirmed' && sameSha(item.headSha, entry.repairedHeadSha || entry.headSha) && sha(item.mergedSha));
   if (merge) {
     value.mergedSha = merge.mergedSha; value.mergeHeadSha = merge.headSha; value.prState = 'merged';
     if (value.lifecycle) value.lifecycle = { ...value.lifecycle, state: 'merged' };
@@ -233,6 +234,13 @@ const repairFailure = value => {
 };
 const repairTarget = (entries, parent) => entries.filter(entry => entry.intentId === parent.id && (reviewOperation(entry) || mergeOperation(entry)) && ['blocked', 'pending'].includes(entry.state)).sort((left, right) => (right.createdAt || '').localeCompare(left.createdAt || '') || right.id.localeCompare(left.id))[0];
 const repairAttempts = (entries, parent) => entries.filter(entry => repairOperation(entry) && entry.attempted === true && entry.prUrl === parent.pr.url);
+const effectiveParent = (entries, parent) => {
+  if (!parent?.pr) return parent;
+  const repairs = entries.filter(entry => repairOperation(entry) && entry.intentId === parent.id && entry.state === 'confirmed' && entry.prUrl === parent.pr.url && entry.actor?.id === parent.actor?.id && entry.codeHash && sha(entry.headSha)).sort((left, right) => (right.confirmedAt || '').localeCompare(left.confirmedAt || '') || right.id.localeCompare(left.id));
+  const repairedHeadSha = repairs[0]?.headSha || parent.repairedHeadSha;
+  return repairedHeadSha && sha(repairedHeadSha) ? { ...parent, repairedHeadSha } : parent;
+};
+export const followMergeRequest = (follow, parent) => `follow-${follow.id}${parent.repairedHeadSha ? `-${parent.repairedHeadSha.slice(0, 32)}` : ''}`;
 const repairKeys = (entry, scope, parent, args) => {
   if (entry.actor?.id !== scope.actor.id || entry.intentId !== args.intentId || entry.sessionId !== scope.sessionId || entry.runId !== scope.runId || parent?.id !== entry.intentId) throw conflict();
   if (entry.codeHash && args.edits && entry.codeHash !== taskHash(JSON.stringify(args.edits)) || !entry.codeHash && args.edits) throw conflict();
@@ -548,7 +556,8 @@ export class PullRequests {
       const claim = await this.store.prFollowClaim({ now: followTime(this.options.now), lease: 30000 });
       if (!claim) break;
       if (claim.skipped) continue;
-      const { follow, parent } = claim;
+      const { follow } = claim;
+      let parent = claim.parent;
       const scope = { sessionId: follow.sessionId, runId: follow.runId, generation: follow.generation, actor: follow.actor, shared: true, checkAdmission: () => this.options.admission?.()?.(follow.actor) };
       const validate = async () => {
         if (this.options.admission) await this.options.admission()?.(follow.actor);
@@ -574,19 +583,20 @@ export class PullRequests {
         try { return await this.store.prFollowSave(claim, outcome); }
         catch (error) { if (error instanceof ServiceError && error.status === 503) throw error; throw unavailable(); }
       };
-      let outcome;
+      let outcome; let observedParent;
       try {
         await validate();
         if (!parent?.pr || parent.id !== follow.intentId || parent.sessionId !== follow.sessionId || parent.runId !== follow.runId || parent.actor?.id !== follow.actor?.id || parent.pr.number !== follow.pr.number || parent.pr.url !== follow.pr.url || parent.headSha !== follow.headSha) throw conflict();
+        await this.store.prAccess({ ...scope, allowWaiting: true }, data => { parent = effectiveParent(data.entries, parent); });
         if (typeof this.githubPR?.status !== 'function') throw unavailable();
-        const value = { intentId: parent.id, repository: parent.repository, base: parent.base, head: parent.head, number: parent.pr.number, url: parent.pr.url, headSha: parent.headSha, actor: parent.actor };
+        const value = { intentId: parent.id, repository: parent.repository, base: parent.base, head: parent.head, number: parent.pr.number, url: parent.pr.url, headSha: parent.repairedHeadSha || parent.headSha, actor: parent.actor };
         let remote;
         try { remote = await this.githubPR.status(value); }
         catch (error) {
           if (await uncertain()) remote = undefined;
           else throw error;
         }
-        const safe = (await protectPR({ lifecycle: lifecycle(remote, parent.headSha) }, this.currentRedactor())).lifecycle;
+        const safe = (await protectPR({ lifecycle: lifecycle(remote, value.headSha) }, this.currentRedactor())).lifecycle;
         if (!this.policy.checks(parent.repository)) {
           safe.ci = 'unknown'; safe.checks = []; safe.gateBlockers = safe.gateBlockers.filter(item => !item.startsWith('checks_'));
         }
@@ -601,21 +611,23 @@ export class PullRequests {
         await validate();
         const timestamp = new Date(followTime(this.options.now)).toISOString();
         outcome = followOutcome(follow, safe, claim.failures || 0, this.options.now);
-        outcome.parent = { ...parent, lifecycle: { ...safe, observedAt: timestamp }, observation: { state: safe.state === 'head_changed' ? 'head_changed' : safe.ci, ci: safe.ci, headSha: parent.headSha, ...(safe.observedHeadSha ? { observedHeadSha: safe.observedHeadSha } : {}), observedAt: timestamp } };
+        outcome.parent = { ...parent, lifecycle: { ...safe, observedAt: timestamp }, observation: { state: safe.state === 'head_changed' ? 'head_changed' : safe.ci, ci: safe.ci, headSha: value.headSha, ...(safe.observedHeadSha ? { observedHeadSha: safe.observedHeadSha } : {}), observedAt: timestamp } };
+        observedParent = outcome.parent;
         const canMerge = automatic && typeof this.githubPR.merge === 'function' && typeof (this.githubPR.mergeFind || this.githubPR.findMerge) === 'function' && typeof (this.githubPR.mergeStatus || this.githubPR.status) === 'function';
         if (canMerge && (safe.state === 'open' || safe.state === 'merged' || await uncertain())) {
           try {
-            const merged = await this.merge({ intentId: parent.id, requestId: `follow-${follow.id}`, headSha: parent.headSha }, mergeScope());
+            const merged = await this.merge({ intentId: parent.id, requestId: followMergeRequest(follow, parent), headSha: value.headSha }, mergeScope());
             if (merged.state === 'confirmed') {
-              outcome = followOutcome(follow, { ...safe, state: 'merged', headSha: parent.headSha }, 0, this.options.now);
-              outcome.parent = { ...parent, lifecycle: { ...safe, state: 'merged', observedAt: timestamp }, observation: { state: safe.ci, ci: safe.ci, headSha: parent.headSha, observedAt: timestamp } };
+              outcome = followOutcome(follow, { ...safe, state: 'merged', headSha: value.headSha }, 0, this.options.now);
+              outcome.parent = { ...parent, lifecycle: { ...safe, state: 'merged', observedAt: timestamp }, observation: { state: safe.ci, ci: safe.ci, headSha: value.headSha, observedAt: timestamp } };
             } else if (merged.state === 'blocked') {
               const blockers = [...new Set([...(safe.gateBlockers || []), ...(merged.gateBlockers || [])])];
               if (safe.state === 'merged') {
                 outcome = followOutcome(follow, { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
-                outcome.parent = { ...parent, lifecycle: { ...safe, state: 'unknown', ci: 'unknown', observedAt: timestamp }, observation: { state: 'unknown', ci: 'unknown', headSha: parent.headSha, observedAt: timestamp } };
+                outcome.parent = { ...parent, lifecycle: { ...safe, state: 'unknown', ci: 'unknown', observedAt: timestamp }, observation: { state: 'unknown', ci: 'unknown', headSha: value.headSha, observedAt: timestamp } };
               } else {
                 outcome = followOutcome(follow, { ...safe, ...(blockers.includes('head_changed') ? { state: 'head_changed' } : {}), gateBlockers: blockers }, 0, this.options.now);
+                outcome.parent = observedParent;
                 if (outcome.parent) outcome.parent.lifecycle.gateBlockers = blockers;
               }
             } else {
@@ -623,6 +635,7 @@ export class PullRequests {
               outcome.parent = parent;
             }
           } catch (error) {
+            if (error instanceof ServiceError) console.error('PR follow merge failed:', error.status, error.message);
             if (error instanceof ServiceError && error.status === 403 && /not admitted|authorization expired/i.test(error.message)) throw error;
             const changed = error instanceof ServiceError && error.status === 409 && /head changed/i.test(error.message);
             outcome = followOutcome(follow, changed ? { state: 'head_changed', headSha: parent.headSha } : { state: 'unknown', ci: 'unknown' }, claim.failures || 0, this.options.now);
@@ -688,10 +701,11 @@ export class PullRequests {
           if (entry.state === 'confirmed') { action = 'done'; return; }
         } else parent = data.entries.find(item => item.sessionId === scope.sessionId && item.id === args.intentId && item.operation === 'pr_open');
         if (!parent) throw failure(404, 'Pull request intent not found.');
+        parent = effectiveParent(data.entries, parent);
         if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may merge.');
         if (scope.automatic && !this.policy.automatic(parent.actor, parent.repository)) throw failure(403, 'Automatic pull request merge is not configured for this author and repository.');
         if (!parent.pr) throw failure(409, 'Pull request is not linked.');
-        if (!sameSha(parent.headSha, args.headSha)) throw conflict();
+        if (!sameSha(parent.repairedHeadSha || parent.headSha, args.headSha)) throw conflict();
         if (!data.active) throw stale();
         if (!entry) {
           entry = { id: randomUUID(), sessionId: scope.sessionId, runId: scope.runId, operation: 'pr_merge', requestId: args.requestId, intentId: parent.id, actor: actor(scope.actor), headSha: args.headSha, fieldsHash: taskHash(JSON.stringify([parent.id, args.headSha.toLowerCase()])), state: 'pending', ...(scope.automatic ? { automatic: true } : {}), createdAt: new Date().toISOString() };
@@ -704,19 +718,19 @@ export class PullRequests {
       const status = adapter?.mergeStatus || adapter?.status;
       const send = adapter?.merge;
       if (typeof find !== 'function' || typeof status !== 'function' || typeof send !== 'function') throw unavailable();
-      const value = { intentId: parent.id, requestId: entry.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor };
+      const value = { intentId: parent.id, requestId: entry.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.repairedHeadSha || parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor };
       try {
         if (scope.wait) { await scope.wait(); waiting = true; }
         try { remote = await find.call(adapter, value); }
         catch (error) { if (error instanceof ServiceError && error.status === 409) { if (!entry.dispatched || /head changed/i.test(error.message)) await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
-        const found = mergeRemote(remote, parent, true);
+        const found = mergeRemote(remote, { ...parent, headSha: value.headSha }, true);
         if (found.found) return await this.mergeConfirm(entry, scope, found.mergedSha);
         if (found.found === undefined) return publicMerge(await protectPR(entry, this.currentRedactor()));
         if (scope.automatic && !this.policy.automatic(parent.actor, parent.repository)) throw failure(403, 'Automatic pull request merge is not configured for this author and repository.');
         let gates;
         try { gates = await status.call(adapter, value); }
         catch (error) { if (error instanceof ServiceError && error.status === 409) { await this.mergeBlock(entry, scope); throw error; } throw unavailable(); }
-        const blockers = mergeGates(gates, parent, !!scope.automatic, this.policy);
+        const blockers = mergeGates(gates, { ...parent, headSha: value.headSha }, !!scope.automatic, this.policy);
         if (blockers.length) return this.mergeBlock(entry, scope, blockers);
         if (scope.validate) await scope.validate();
         await this.store.prAccess(scope, async data => {
@@ -736,7 +750,7 @@ export class PullRequests {
           }
           return publicMerge(await protectPR(entry, this.currentRedactor()));
         }
-        const result = mergeRemote(response, parent);
+        const result = mergeRemote(response, { ...parent, headSha: value.headSha });
         if (result.found) return await this.mergeConfirm(entry, scope, result.mergedSha);
         return publicMerge(await protectPR(entry, this.currentRedactor()));
       } catch (error) {
@@ -885,6 +899,7 @@ export class PullRequests {
         if (parent.runId !== scope.runId || parent.actor?.id !== scope.actor.id) throw failure(403, 'Only the original pull request run author may repair.');
         if (!parent.pr) throw failure(409, 'Pull request is not linked.');
         if (!data.active) throw stale();
+        parent = effectiveParent(data.entries, parent);
         target = entry?.targetId ? data.entries.find(item => item.id === entry.targetId) : repairTarget(data.entries, parent);
         if (entry && target?.state === 'confirmed') { action = 'done'; return; }
         if (!entry) {
@@ -909,7 +924,7 @@ export class PullRequests {
             if (typeof adapter?.reviewRequest !== 'function' && typeof adapter?.requestReview !== 'function') throw unavailable();
           } else if (typeof adapter?.mergeFind !== 'function' && typeof adapter?.findMerge !== 'function' || typeof adapter?.mergeStatus !== 'function' && typeof adapter?.status !== 'function' || typeof adapter?.merge !== 'function') throw unavailable();
         } else if (typeof adapter?.status !== 'function') throw unavailable();
-        const value = { intentId: parent.id, requestId: target?.requestId || args.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, ...(reviewOperation(target || {}) ? { reviewer: target.reviewer } : {}) };
+        const value = { intentId: parent.id, requestId: target?.requestId || args.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.repairedHeadSha || parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, ...(reviewOperation(target || {}) ? { reviewer: target.reviewer } : {}) };
         if (reviewOperation(target || {}) && !reviewerLogin(value.reviewer)) throw unavailable();
         if (entry?.targetId && target?.state === 'confirmed') return this.repairFinish(entry, scope, 'confirmed');
         const known = target ? (mergeOperation(target) ? target.gateBlockers?.find(item => ['checks_failing', 'changes_requested', 'blocking_threads', 'head_changed'].includes(item)) : undefined) : undefined;
@@ -1054,6 +1069,10 @@ export class PullRequests {
       if (failure) current.failure = failure;
       if (headSha) current.headSha = headSha;
       if (state === 'confirmed') current.confirmedAt = new Date().toISOString();
+      if (state === 'confirmed' && headSha && current.codeHash) {
+        const parent = data.entries.find(item => item.id === current.intentId && item.operation === 'pr_open' && item.pr?.url === current.prUrl && item.actor?.id === current.actor?.id);
+        if (parent) { parent.repairedHeadSha = headSha; delete parent.lifecycle; delete parent.observation; }
+      }
       await data.save(); result = current;
     });
     return publicRepair(await protectPR(result, this.currentRedactor()));
@@ -1080,24 +1099,27 @@ export class PullRequests {
         if (!data.active) throw stale();
         entry = data.entries.find(item => item.sessionId === scope.sessionId && item.id === id && item.operation === 'pr_open');
         if (!entry) throw failure(404, 'Pull request intent not found.');
+        entry = effectiveParent(data.entries, entry);
       });
       if (!entry.pr) return publicPR(await protectPR(entry, this.currentRedactor()));
       if (typeof this.githubPR?.[method] !== 'function') throw unavailable();
       let remote;
-      try { remote = await this.githubPR[method]({ intentId: entry.id, repository: entry.repository, base: entry.base, head: entry.head, number: entry.pr.number, url: entry.pr.url, headSha: entry.headSha, actor: entry.actor }); }
+      const headSha = entry.repairedHeadSha || entry.headSha;
+      try { remote = await this.githubPR[method]({ intentId: entry.id, repository: entry.repository, base: entry.base, head: entry.head, number: entry.pr.number, url: entry.pr.url, headSha, actor: entry.actor }); }
       catch (error) { if (error instanceof ServiceError && error.status === 403) throw failure(403, 'GitHub pull request target is outside the author scratch repository or c5 branch.'); throw unavailable(); }
-      const safe = method === 'status' ? (await protectPR({ lifecycle: lifecycle(remote, entry.headSha) }, this.currentRedactor())).lifecycle : remoteObservation(remote, entry.headSha);
+      const safe = method === 'status' ? (await protectPR({ lifecycle: lifecycle(remote, headSha) }, this.currentRedactor())).lifecycle : remoteObservation(remote, headSha);
       let updated;
       await this.store.prReaderAccess(scope, async data => {
         if (!data.active) throw stale();
         const current = data.entries.find(item => item.sessionId === scope.sessionId && item.id === id && item.operation === 'pr_open');
         if (!current || !current.pr) throw failure(404, 'Pull request intent not found.');
         if (current.pr.number !== entry.pr.number || current.pr.url !== entry.pr.url || current.headSha !== entry.headSha) throw conflict();
+        if (entry.repairedHeadSha) current.repairedHeadSha = entry.repairedHeadSha;
         const timestamp = new Date().toISOString();
         if (method === 'status') {
           current.lifecycle = { ...safe, observedAt: timestamp };
           const state = safe.state === 'head_changed' ? 'head_changed' : safe.ci;
-          current.observation = { state, ci: safe.ci, headSha: entry.headSha, ...(safe.observedHeadSha ? { observedHeadSha: safe.observedHeadSha } : {}), observedAt: timestamp };
+          current.observation = { state, ci: safe.ci, headSha, ...(safe.observedHeadSha ? { observedHeadSha: safe.observedHeadSha } : {}), observedAt: timestamp };
         } else {
           current.observation = { ...safe, observedAt: timestamp };
           if (current.lifecycle) {

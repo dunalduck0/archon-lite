@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
+import { followOutcome, validId } from '../src/store/common.js';
+import { followMergeRequest } from '../src/pull-requests/index.js';
 import { temporary } from './helpers.js';
 
 const alice = { id: 'alice', login: 'dunalduck0' };
@@ -35,6 +37,14 @@ const setup = async (t, remote = github()) => {
 };
 const input = (c, requestId = 'repair') => ({ intentId: c.opened.id, requestId });
 const writes = c => c.remote.state.calls.filter(Array.isArray);
+
+test('M-46 failing CI remains actionable when a reviewer also leaves a blocking thread', () => {
+  const outcome = followOutcome({}, { state: 'open', gateBlockers: ['blocking_threads', 'checks_failing'] }, 0);
+  assert.equal(outcome.follow.blocker, 'checks_failing');
+  const follow = { id: 'bdfc66ad-9e91-4dfd-8626-f344de7170a0' };
+  assert.equal(validId(followMergeRequest(follow, { repairedHeadSha: 'f7ff1b325d92639da5ab0c943ec47e6acc2a426a' })), true);
+  assert.notEqual(followMergeRequest(follow, {}), followMergeRequest(follow, { repairedHeadSha: head }));
+});
 
 test('M-11 counts distinct CI/review failures, replays without spending and blocks a fourth dispatch', async t => {
   const c = await setup(t); const call = tools(c.adapter.calls[0]);
@@ -73,6 +83,9 @@ test('M-39 explicit model-selected code edits repair the original worktree and t
   const edits = [{ path: 'src/fix.js', content: 'safe fix\n' }];
   const repaired = await call.pr_repair({ ...input(c, 'code'), edits });
   assert.equal(repaired.state, 'confirmed'); assert.equal(repaired.headSha, 'c'.repeat(40));
+  const linked = (await c.sessions.pullRequests.list({}, { sessionId: c.id, actor: alice }))[0];
+  assert.equal(linked.originalHeadSha, head); assert.equal(linked.headSha, 'c'.repeat(40));
+  assert.equal((await tools(c.adapter.calls[0]).pr_status({ intentId: c.opened.id })).lifecycle.state, 'head_changed');
   assert.deepEqual(calls.map(value => value[0]), ['edit', 'commit', 'execute', 'push']);
   assert.equal(calls.every(value => value[1] === 'alice'), true);
   assert.deepEqual(calls[0][2], { operation: 'update', path: 'src/fix.js', content: 'safe fix\n' });
@@ -98,6 +111,7 @@ test('M-46 automatic feedback dispatch keeps the original model scope active thr
   assert.equal(await c.sessions.dispatchFeedback({ id: 'follow', sessionId: c.id, runId: c.run.id, generation: 0, actor: alice, intentId: c.opened.id, pr: { number: 3 }, headSha: head, blocker: 'changes_requested' }), true);
   const auto = c.adapter.calls[1];
   assert.equal(auto.task.includes('changes_requested'), true);
+  delete c.sessions.active.get(`${c.id}:${c.run.id}`).feedback;
   const status = await tools(auto).pr_status({ intentId: c.opened.id });
   assert.equal(status.lifecycle.reviews[0].body, 'Edit src/fix.js');
   const repaired = await tools(auto).pr_repair({ ...input(c, 'auto'), edits: [{ path: 'src/fix.js', content: 'fix' }] });
@@ -106,6 +120,22 @@ test('M-46 automatic feedback dispatch keeps the original model scope active thr
   assert.equal(calls.every(value => value[1] === 'alice'), true);
   await auto.cb({ type: 'result', text: 'fixed' });
   assert.equal((await c.sessions.load(c.id)).runs[0].state, 'waiting');
+});
+
+test('M-46 pending code repair resumes the original feedback after restart without a new marker', async t => {
+  const c = await setup(t);
+  c.sessions.worktree = { async edit() { throw new Error('interrupted edit'); }, async remoteHead() { return null; } };
+  c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }] };
+  await c.sessions.store.change(c.id, session => { session.runs[0].state = 'waiting'; session.runs[0].followId = 'follow'; });
+  await c.sessions.releaseFollowModel(c.id, c.run.id, 0);
+  const follow = { id: 'follow', sessionId: c.id, runId: c.run.id, generation: 0, actor: alice, intentId: c.opened.id, pr: { number: 3 }, headSha: head, blocker: 'checks_failing' };
+  assert.equal(await c.sessions.dispatchFeedback(follow), true);
+  await assert.rejects(tools(c.adapter.calls[1]).pr_repair({ ...input(c, 'retry'), edits: [{ path: 'src/fix.js', content: 'fix' }] }), /Agent tool unavailable/);
+  await c.sessions.store.change(c.id, session => { session.runs[0].state = 'waiting'; });
+  await c.sessions.releaseFollowModel(c.id, c.run.id, 0);
+  assert.equal(await c.sessions.dispatchFeedback(follow), true);
+  assert.equal(c.adapter.calls.length, 3);
+  assert.equal((await c.sessions.load(c.id)).runs[0].events.filter(item => item.text?.startsWith('PR feedback follow:')).length, 1);
 });
 
 test('M-46 code repair retries a lost push without re-editing or re-committing the tested head', async t => {

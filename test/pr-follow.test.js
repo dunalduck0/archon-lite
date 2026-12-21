@@ -358,6 +358,7 @@ test('M-19 fresh gates, loss, Stop and revocation fence auto dispatch and Bob ne
   for (const change of [value => { value.reviews = [{ author: 'reviewer', state: 'COMMENTED' }]; }, value => { value.reviews = [{ author: 'reviewer', state: 'APPROVED', headSha: 'b'.repeat(40) }]; }, value => { value.reviewRequests = [{ login: 'reviewer' }]; }, value => { value.blockingThreads = true; }, value => { value.checks[0].state = 'failing'; }, value => { value.mergeableState = 'behind'; }]) {
     c.state.gates = gates(); change(c.state.gates); c.advance();
     assert.notEqual((await c.sessions.pollFollows())[0].state, 'merged');
+    if (c.state.gates.checks[0].state === 'passing') assert.equal((await c.sessions.listPullRequests(c.id, {}, bob))[0].ci, 'passing');
   }
   assert.equal(c.state.calls.some(item => item[0] === 'merge'), false);
   c.state.gates = gates();
