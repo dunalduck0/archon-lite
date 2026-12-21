@@ -1132,6 +1132,24 @@ export async function sessions(config, onLoss = () => {}) {
         return { entry: recalledEntry(check, row, author), entries };
       } catch { return { entry: null, entries: [] }; }
     },
+    async searchMemory(actor, input) {
+      let author;
+      try {
+        author = admit(typeof actor === 'string' ? actor : actor?.author);
+        await store.check(author);
+      } catch { return null; }
+      try {
+        const term = typeof input === 'string' ? input : input?.term;
+        if (typeof term !== 'string' || term.includes('\0')) return null;
+        const listed = await store.matchAuthorEntries(author, admit, term);
+        const matches = [];
+        for (const item of Array.isArray(listed) ? listed : []) {
+          const safe = recalledEntry(check, item, author);
+          if (safe) matches.push(safe);
+        }
+        return term === '' ? matches : matches.length ? matches : null;
+      } catch { return null; }
+    },
     async proveTool({ author, login, prompt }) {
       if (!config.github || !config.exclusive || typeof config.clientFactory !== 'function') throw Error('Copilot denied');
       admit(author);

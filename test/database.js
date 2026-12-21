@@ -4584,6 +4584,31 @@ async function proveShared() {
         VALUES('canary-run','recall-alice',$2,$1,'finished',true)`, [alice, 'secret-canary\n']);
       await recallSeed.query(`INSERT INTO memory(id, text, author, request_id)
         VALUES('canary-id',$2,$1,'canary-run')`, [alice, 'secret-canary\n']);
+      for (let i = 0; i < 22; i++) {
+        const n = String(i).padStart(2, '0');
+        const requestId = `search-run-${n}`;
+        const id = `zz-search-${n}`;
+        const text = `bound-search token ${n}\n`;
+        await recallSeed.query(`INSERT INTO runs(request_id, session_id, text, author, status, detached)
+          VALUES($1,'recall-alice',$2,$3,'finished',true)`, [requestId, text, alice]);
+        await recallSeed.query(`INSERT INTO memory(id, text, author, request_id) VALUES($1,$2,$3,$4)`, [id, text, alice, requestId]);
+      }
+      for (const [id, text, requestId] of [
+        ['zz-case', 'CaseMarker', 'search-case'],
+        ['zz-lower', 'casemarker', 'search-lower'],
+        ['zz-pad', '  spaced term  ', 'search-pad'],
+        ['zz-core', 'spaced term', 'search-core'],
+        ['zz-percent', 'percent % only', 'search-percent'],
+        ['zz-under', 'under _ only', 'search-under']
+      ]) {
+        await recallSeed.query(`INSERT INTO runs(request_id, session_id, text, author, status, detached)
+          VALUES($1,'recall-alice',$2,$3,'finished',true)`, [requestId, text, alice]);
+        await recallSeed.query(`INSERT INTO memory(id, text, author, request_id) VALUES($1,$2,$3,$4)`, [id, text, alice, requestId]);
+      }
+      await recallSeed.query(`INSERT INTO runs(request_id, session_id, text, author, status, detached)
+        VALUES('bob-search-run','bob-session',$2,$1,'finished',true)`, [bob, 'bob-only-marker bound-search token\n']);
+      await recallSeed.query(`INSERT INTO memory(id, text, author, request_id)
+        VALUES('zz-bob-only',$2,$1,'bob-search-run')`, [bob, 'bob-only-marker bound-search token\n']);
       await recallSeed.query('DELETE FROM github_grants WHERE author IN ($1,$2)', [alice, bob]);
     } finally { await recallSeed.end(); }
     async function persisted() {
@@ -4622,6 +4647,57 @@ async function proveShared() {
       await recallStore.readAuthorEntry('missing-id', bob, admit);
       await recallStore.queryAuthorEntries(alice, admit);
       await recallStore.queryAuthorEntries(bob, admit);
+      const aliceHits = await recallStore.matchAuthorEntries(alice, admit, 'bound-search token');
+      assert.equal(aliceHits.length > 21, true);
+      assert.equal(aliceHits.every(row => row.author === alice), true);
+      assert.equal(aliceHits.some(row => row.author === bob || row.runId === 'omitted-attempt'), false);
+      const late = aliceHits.find(row => row.id === 'zz-search-21');
+      assert.equal(late.text, 'bound-search token 21\n');
+      assert.equal(late.author, alice);
+      assert.equal(late.runId, 'search-run-21');
+      assert.equal(Object.hasOwn(late, 'rank'), false);
+      const folded = await recallStore.matchAuthorEntries(alice, admit, 'CaseMarker');
+      assert.equal(folded.length, 1);
+      assert.equal(folded[0].id, 'zz-case');
+      assert.equal(folded[0].text, 'CaseMarker');
+      assert.equal((await recallStore.matchAuthorEntries(alice, admit, 'casemarker'))[0].id, 'zz-lower');
+      const padded = await recallStore.matchAuthorEntries(alice, admit, '  spaced term  ');
+      assert.equal(padded.length, 1);
+      assert.equal(padded[0].id, 'zz-pad');
+      assert.equal(padded[0].text, '  spaced term  ');
+      const core = await recallStore.matchAuthorEntries(alice, admit, 'spaced term');
+      assert.equal(core.some(row => row.id === 'zz-pad'), true);
+      assert.equal(core.some(row => row.id === 'zz-core'), true);
+      const spaces = await recallStore.matchAuthorEntries(alice, admit, ' ');
+      assert.equal(Array.isArray(spaces), true);
+      assert.equal(spaces.every(row => row.author === alice && row.text.includes(' ')), true);
+      assert.equal(spaces.some(row => row.id === beyondId), true);
+      assert.notDeepEqual(spaces, page);
+      const percent = await recallStore.matchAuthorEntries(alice, admit, '%');
+      assert.equal(percent.length, 1);
+      assert.equal(percent[0].id, 'zz-percent');
+      assert.equal(percent[0].text, 'percent % only');
+      const under = await recallStore.matchAuthorEntries(alice, admit, '_');
+      assert.equal(under.length, 1);
+      assert.equal(under[0].id, 'zz-under');
+      assert.equal(under[0].text, 'under _ only');
+      assert.deepEqual(await recallStore.matchAuthorEntries(alice, admit, ''), page);
+      assert.deepEqual(await recallStore.matchAuthorEntries(bob, admit, ''), await recallStore.queryAuthorEntries(bob, admit));
+      const bobHits = await recallStore.matchAuthorEntries(bob, admit, 'bound-search token');
+      assert.equal(bobHits.length, 1);
+      assert.equal(bobHits[0].id, 'zz-bob-only');
+      assert.equal(bobHits[0].author, bob);
+      assert.equal(bobHits[0].text, 'bob-only-marker bound-search token\n');
+      assert.equal(bobHits[0].runId, 'bob-search-run');
+      assert.equal(await recallStore.matchAuthorEntries(alice, admit, 'bob-only-marker'), null);
+      assert.equal(await recallStore.matchAuthorEntries(bob, admit, 'CaseMarker'), null);
+      assert.equal(await recallStore.matchAuthorEntries(alice, admit, 'omitted'), null);
+      assert.equal(await recallStore.matchAuthorEntries(bob, admit, 'bob-omitted'), null);
+      assert.equal(await recallStore.matchAuthorEntries(alice, admit, 'missing-marker'), null);
+      await recallStore.matchAuthorEntries(alice, admit, 'bound-search token');
+      await recallStore.matchAuthorEntries(alice, admit, 'missing-marker');
+      await recallStore.matchAuthorEntries(alice, admit, '');
+      await recallStore.matchAuthorEntries(bob, admit, ' ');
       assert.deepEqual(await persisted(), before);
     } finally {
       await recallStore.close();
@@ -4671,6 +4747,49 @@ async function proveShared() {
       }
       await recallApp.recallMemory(alice, { id: beyondId });
       await recallApp.recallMemory(bob, { id: 'missing-id', author: alice });
+      const searched = await recallApp.searchMemory(alice, {
+        term: 'bound-search token', author: bob, filter: bob, owner: bob, holder: bob, grant: aliceToken
+      });
+      assert.equal(searched.length > 21, true);
+      assert.equal(searched.every(row => row.author === alice && row.text.includes('bound-search token')), true);
+      assert.equal(searched.some(row => row.author === bob || row.id === 'canary-id' || row.runId === 'omitted-attempt'), false);
+      const lateMatch = searched.find(row => row.id === 'zz-search-21');
+      assert.equal(lateMatch.text, 'bound-search token 21\n');
+      assert.equal(lateMatch.author, alice);
+      assert.equal(lateMatch.runId, 'search-run-21');
+      assert.equal(Object.hasOwn(lateMatch, 'rank'), false);
+      const bobSearched = await recallApp.searchMemory(bob, {
+        term: 'bound-search token', author: alice, filter: alice, owner: alice, holder: alice, grant: bobToken
+      });
+      assert.equal(bobSearched.length, 1);
+      assert.equal(bobSearched[0].text, 'bob-only-marker bound-search token\n');
+      assert.equal(bobSearched[0].author, bob);
+      assert.equal(bobSearched[0].runId, 'bob-search-run');
+      assert.equal(await recallApp.searchMemory(alice, { term: 'bob-only-marker', author: bob }), null);
+      assert.equal(await recallApp.searchMemory(bob, { term: 'CaseMarker', author: alice }), null);
+      const emptySearch = await recallApp.searchMemory(alice, { term: '', author: bob, filter: bob, grant: aliceToken });
+      assert.deepEqual(emptySearch, seen.entries);
+      assert.equal(emptySearch.some(row => row.id === beyondId || row.id === 'canary-id' || row.runId === 'omitted-attempt'), false);
+      const spaced = await recallApp.searchMemory(alice, { term: ' ', author: '' });
+      assert.notDeepEqual(spaced, emptySearch);
+      assert.equal(spaced.some(row => row.id === beyondId && row.author === alice), true);
+      assert.equal(await recallApp.searchMemory(alice, { term: 'omitted', author: bob }), null);
+      assert.equal(await recallApp.searchMemory(alice, { term: 'missing-marker' }), null);
+      const hiddenSearch = await recallApp.searchMemory(alice, { term: 'secret-canary', author: alice, grant: aliceToken });
+      assert.equal(hiddenSearch, null);
+      assert.equal(JSON.stringify(hiddenSearch).includes('secret-canary'), false);
+      assert.equal(JSON.stringify(searched).includes('secret-canary'), false);
+      assert.equal(JSON.stringify(searched).includes(aliceToken), false);
+      assert.equal(JSON.stringify(bobSearched).includes(bobToken), false);
+      for (const actor of ['999', 'nope', null, { author: '1' }]) {
+        const missedTerm = await recallApp.searchMemory(actor, { term: 'bound-search token', author: alice, grant: aliceToken });
+        const missedEmpty = await recallApp.searchMemory(actor, { term: '', author: alice, grant: aliceToken });
+        assert.equal(missedTerm, null);
+        assert.equal(missedEmpty, null);
+      }
+      await recallApp.searchMemory(alice, { term: 'bound-search token' });
+      await recallApp.searchMemory(alice, { term: 'missing-marker', author: bob });
+      await recallApp.searchMemory(bob, { term: '', author: alice });
       assert.equal(recallClients, 0);
       assert.equal(githubCalls.length, callsBefore);
       assert.equal(gitCalls.length, gitBefore);
@@ -4681,9 +4800,15 @@ async function proveShared() {
       const unbound = await recallApp.recallMemory(alice, { id: beyondId, author: alice, grant: aliceToken });
       assert.equal(unbound.entry, null);
       assert.equal(unbound.entries.length, 0);
+      assert.equal(await recallApp.searchMemory(alice, { term: 'bound-search token', author: alice, grant: aliceToken }), null);
+      assert.equal(await recallApp.searchMemory(alice, { term: '', author: bob, grant: aliceToken }), null);
       const bobStill = await recallApp.recallMemory(bob, { id: 'bob-memory' });
       assert.equal(bobStill.entry.text, 'bob other entry\n');
       assert.equal(bobStill.entry.author, bob);
+      const bobSearchStill = await recallApp.searchMemory(bob, { term: 'bob-only-marker', author: alice, grant: aliceToken });
+      assert.equal(bobSearchStill[0].text, 'bob-only-marker bound-search token\n');
+      assert.equal(bobSearchStill[0].author, bob);
+      assert.equal(bobSearchStill[0].runId, 'bob-search-run');
       assert.equal(recallClients, 0);
       assert.equal(githubCalls.length, callsBefore);
       assert.equal(gitCalls.length, gitBefore);

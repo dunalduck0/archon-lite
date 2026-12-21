@@ -51,6 +51,15 @@ export async function searchMemory(rows, author, text) {
     ORDER BY m.id COLLATE "C" LIMIT 21`, [author ?? null, text ?? '']);
 }
 
+// Literal body match for one stored author. Empty text is not this query.
+// No case fold, trim, wildcard, rank, or row cap.
+export async function matchMemory(rows, author, text) {
+  if (typeof author !== 'string' || !/^[1-9]\d{0,19}$/.test(author)) return null;
+  if (typeof text !== 'string' || text.length === 0) return null;
+  const found = await rows(`${memory} WHERE m.author=$1 AND strpos(m.text,$2)>0 ORDER BY m.id COLLATE "C"`, [author, text]);
+  return found.length ? found : null;
+}
+
 // Fresh read of one committed row. Id and author are both required. No limit, receipt, or grant.
 export async function readMemory(rows, id, author) {
   if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id)) return null;

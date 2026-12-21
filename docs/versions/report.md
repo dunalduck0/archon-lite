@@ -217,3 +217,11 @@ Continued from v1.19 at `905d3c4`. Sessions can recall one committed Memory entr
 Windows Node 24.24.0 `node test/remote.js shared-test` passed. Ubuntu `npm test` 51/51, then disposable `shared-test` passed, including owned cleanup. A known id returned the stored body, author, and source run. An unknown id and both cross-author directions returned none. The no-term query returned only that author's committed rows, never the stopped omitted attempt. A missing binding returned none and made zero SDK and zero GitHub calls. Repeated reads wrote nothing. No prompt was sent. `shared-once` was not run. `c2-grants-db` stayed up.
 
 Simplification review stayed with the contestant. A matched live shared entry, search, update, session notes, merging #25, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.21 | 10:41:20–10:58:04 | Bound memory search | 2967 design / 21648 plan words
+
+Continued from v1.20 at `97b5cca`. A non-empty search term is a case-sensitive substring of one author's stored body. It does not trim, fold case, rank, or cap at 21 rows. An empty term remains the existing author query. Misses return none and write nothing.
+
+Windows Node 24.24.0 `node test/remote.js shared-test` passed. Ubuntu `npm test` 51/51, then disposable `shared-test` passed, including owned cleanup. More than 21 literal matches included the late stored text. Case, surrounding spaces, spaces alone, and literal `%` and `_` stayed distinct. Neither author received the other's rows or the omitted attempt. Missing actor and removed account binding returned none. Repeated hits and misses wrote nothing. Zero SDK, GitHub, and git calls. No prompt was sent. `shared-once` was not run. `c2-grants-db` stayed up.
+
+Simplification review stayed with the contestant. A matched live shared entry, update, session notes, merging #25, and the remaining target scenarios remain open. This is not full conformance.

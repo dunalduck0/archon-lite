@@ -213,3 +213,13 @@
 - Assumptions? Yes. No current page lists memory, so do not attach the read to a page. Absence of a committed row is assumed from the tool not being invoked, not re-measured. Publication ids and the completed Edge sequence remain the user's record.
 - Edge and sign-in? Done and out of this version. Do not issue another code. Alice is at the ten-token limit. The user is not present for a new sign-in.
 - Approve M-54 and M-55 as written? Yes. Offline and synthetic proof only. The parent runs no live prompt after the gates. Do not run `shared-once`. If a test would send a prompt, stop.
+
+## v1.21
+
+- Approve the presented bound-author memory search? Yes. Search is the only new operation. No new model tool, Copilot prompt, GitHub write, git operation, device flow, or browser screen. A search term returns only that author's committed entries whose stored body contains the term. An empty term is the existing author query, not a second implementation. No match returns none and writes nothing. A retry does not write and cannot change run state. Search does not receive a grant.
+- Match shape and term rule? Yes. A match returns the stored body, author, and source run, with no ranking. A non-empty term is a case-sensitive substring. Do not fold case, trim, treat spaces as empty, or adopt the 21-row cap.
+- Cross-author and missing binding? Yes. Alice cannot receive an entry attributed only to Bob, and Bob cannot receive an entry attributed only to Alice. A missing author binding returns none and makes zero SDK and zero GitHub calls.
+- Omitted attempt? It is not searchable and must not be invented. Unsafe stored text stays withheld. v1.21's live result is none. If a test would send a prompt, stop.
+- Approve M-56 and M-57 as written? Yes. Offline and synthetic proof only. The parent runs no live prompt after the gates. Do not run `shared-once`.
+- Simplification review? The author model family is unknown, so no different-family reviewer can be selected. The contestant retains that review. The verified `shared-test` is the version evidence. Mark M-56 and M-57 done on that basis.
+- Alice GitHub quota? Exhausted until 19:12:14Z. That is throttling, not revocation. Do not request a new Alice sign-in. Do not poll GitHub as Alice before the reset. Live Alice proofs wait.

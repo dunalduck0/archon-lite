@@ -1,7 +1,7 @@
 import pg from 'pg';
 import { simulator } from './service.js';
 import { randomUUID } from 'node:crypto';
-import { act, commitShared, readMemory, schema, searchMemory } from './actions.js';
+import { act, commitShared, matchMemory, readMemory, schema, searchMemory } from './actions.js';
 import { deliveryStore, reconcileIntents, schema as deliverySchema } from './delivery.js';
 import { accessStore, acceptProbeAttempt, bootstrap, claimProbeAttempt, claimProbeMerge, claimProbeUpdate, claimRepairOpen, finishProbeMerge, finishProbeUpdate, finishRepairOpen, loadCopilotGrant, loadGithubGrant, loadProbeGrant, prepareRepositoryEvidence, readProbeAttempt, readProbeMerge, readProbeUpdate, readRepair, readRepairOpen, readRepositoryEvidence, saveRepair, watchProbeUpdate, schema as accessSchema } from './access.js';
 
@@ -284,6 +284,10 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       WHERE session_id=$1 AND status='finished' ORDER BY seq`, [id]);
     return successes(turns);
   }
+  const queryAuthorEntries = (author, admit) => serial(async () => {
+    const bound = await boundMemoryAuthor(author, admit);
+    return searchMemory(rows, bound, undefined);
+  });
   return {
     ...accessStore(db, one, transaction, serial, member, policy),
     ...deliveryStore(db, transaction, authorize, publish, one, scope, service),
@@ -606,10 +610,13 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       const bound = await boundMemoryAuthor(author, admit);
       return readMemory(rows, id, bound);
     }),
-    queryAuthorEntries: (author, admit) => serial(async () => {
-      const bound = await boundMemoryAuthor(author, admit);
-      return searchMemory(rows, bound, undefined);
-    }),
+    queryAuthorEntries,
+    matchAuthorEntries: (author, admit, text) => text === ''
+      ? queryAuthorEntries(author, admit)
+      : serial(async () => {
+        const bound = await boundMemoryAuthor(author, admit);
+        return matchMemory(rows, bound, text);
+      }),
     async close() {
       closed = true;
       await tail;
