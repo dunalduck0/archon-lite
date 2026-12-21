@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -16,8 +16,8 @@ const execute = promisify(execFile);
 const command = action => `NODE_EXTRA_CA_CERTS=${root}-data/tls.crt node ${root}/source/scripts/live-gaps.js ${id} ${action}`;
 const evidence = join(process.cwd(), 'docs', 'versions', 'evidence', 'e2e');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const nonce = randomUUID().slice(0, 8);
-const records = {};
+let nonce = randomUUID().slice(0, 8);
+let records = {};
 const wait = async (fn, ms = 240000) => { const until = Date.now() + ms; let last; while (Date.now() < until) { try { const value = await fn(); if (value) return value; } catch (error) { last = error; } await delay(350); } throw last || new Error('E2E state timeout'); };
 async function shot(page, scenario, step, name) {
   const folder = join(evidence, scenario); await mkdir(folder, { recursive: true });
@@ -168,6 +168,11 @@ async function historical() {
   await shot(tab, '08-pr', 3, 'github-bob-pr');
   await tab.close();
   records.bobPR = { session: bobSession, url: 'https://github.com/dunalduck2/archon-lite-arena-bob/pull/4' };
+  const blocked = bob.page.locator('#pr-list li').filter({ hasText: 'dunalduck2/archon-lite-arena-bob#7' });
+  await blocked.getByText('Last confirmed step:', { exact: true }).waitFor();
+  await shot(bob.page, '08-pr', 5, 'bob-blocked-last-step');
+  records.bobBlocked = { session: bobSession, url: 'https://github.com/dunalduck2/archon-lite-arena-bob/pull/7', text: await blocked.innerText() };
+  if (mode === 'bob-historical') return;
   const aliceSession = 'bb93abff-ad29-4055-b6ba-86dce042d9e9';
   await alice.page.goto(`${origin}/sessions/${aliceSession}`);
   const alicePRs = alice.page.getByRole('button', { name: /PRs \(/ });
@@ -181,8 +186,12 @@ async function historical() {
   await shot(alice.page, '10-account', 1, 'account-menu');
 }
 try {
+  if (mode === 'historical' || mode === 'bob-historical') {
+    const saved = JSON.parse(await readFile(join(evidence, 'state.json'), 'utf8')); nonce = saved.nonce; records = saved; delete records.nonce;
+    if (mode === 'historical') alice = await browser('dunalduck0'); bob = await browser('dunalduck2'); await historical();
+  }
   if (mode === 'main') await main();
-  else throw new Error(`Unknown mode ${mode}`);
+  else if (!['historical', 'bob-historical'].includes(mode)) throw new Error(`Unknown mode ${mode}`);
 } finally {
   await mkdir(evidence, { recursive: true });
   await writeFile(join(evidence, 'state.json'), JSON.stringify({ nonce, ...records }, null, 2));

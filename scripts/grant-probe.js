@@ -24,6 +24,6 @@ try {
     const grant = JSON.parse(Buffer.concat([cipher.update(raw.subarray(28)), cipher.final()]).toString('utf8'));
     const response = await fetch('https://api.github.com/user', { headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${grant.token}`, 'User-Agent': 'Archon-Lite' }, signal: AbortSignal.timeout(12000) });
     const value = await response.json().catch(() => ({}));
-    console.log(JSON.stringify({ account, status: response.status, login: value.login, matched: String(value.id) === account && value.login?.toLowerCase() === (account === '51274745' ? 'dunalduck0' : account === '371530974' ? 'dunalduck2' : undefined), expiryKnown: grant.expiryKnown ?? null, refreshToken: !!grant.refreshToken, storedExpiry: grant.expiresAt || null }));
+    console.log(JSON.stringify({ account, status: response.status, login: value.login, message: value.message, matched: String(value.id) === account && value.login?.toLowerCase() === (account === '51274745' ? 'dunalduck0' : account === '371530974' ? 'dunalduck2' : undefined), expiryKnown: grant.expiryKnown ?? null, refreshToken: !!grant.refreshToken, storedExpiry: grant.expiresAt || null }));
   }
 } finally { await client.end(); }

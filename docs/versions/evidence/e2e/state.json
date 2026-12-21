@@ -16,5 +16,10 @@
   "alicePR": {
     "session": "bb93abff-ad29-4055-b6ba-86dce042d9e9",
     "url": "https://github.com/dunalduck0/archon-lite-arena/pull/24"
+  },
+  "bobBlocked": {
+    "session": "e32f6d6e-b3a4-43ee-a7c5-26a13a92a98b",
+    "url": "https://github.com/dunalduck2/archon-lite-arena-bob/pull/7",
+    "text": "dunalduck2/archon-lite-arena-bob#7\nc5 menu f2c03882Open\nState:\nlinked\nPR state:\nopen\nCI:\npassing\nActor:\ndunalduck2\nHead:\n3bee23f770d540c4c25005b42d2c93994f24cdd2\n\nFollow:\nblocked\nLast confirmed step:\nPR #7 opened at 3bee23f770d540c4c25005b42d2c93994f24cdd2\nBlocker:\nchanges_requested\nNext action:\nwait\nFollow observed head:\n3bee23f770d540c4c25005b42d2c93994f24cdd2\n\nChecks\nRequired\ntest\npassing\nReviews\ngithub-actions[bot]\nCHANGES_REQUESTED\nReview requests\n\nNone reported\n\nBlockers\nchanges_requested"
   }
 }

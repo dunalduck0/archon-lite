@@ -5,9 +5,9 @@ This grades all 212 distinct requirements of the read-only [design](../target/de
 | Grade | Count |
 |---|---:|
 | HUMAN-GATED | 5 |
-| PARTIAL | 9 |
-| REAL | 195 |
-| STAND-IN | 3 |
+| PARTIAL | 7 |
+| REAL | 198 |
+| STAND-IN | 2 |
 
 **REAL** means the actual product surface or external effect was verified; **PARTIAL** means only part of the requirement or proof exists; **STAND-IN** means fixture/injected external behavior; **MISSING** means unimplemented; **HUMAN-GATED** means real accounts or explicit operator actions are needed. The 20 reviewer gaps and remaining proof are not silently treated as N/A. The real [Edge walkthrough](evidence/e2e/README.md) captures current Alice/Bob UI; historical raw live outputs are in [evidence](evidence/).
 
@@ -36,7 +36,7 @@ Human gates remain: 34 (ten-account race), 115 (owner-approved expansion), 144 a
 | 19 | Sessions and Memory tools return redacted results | REAL | Redaction on Sessions/Memory reads/writes (`redaction.test.js`, `identity-postgres.js` real PostgreSQL redaction assertions) |
 | 20 | Both prevent duplicate writes on retry | REAL | requestId idempotency; live note retry returned same ID `7ba769a9…` (`live-other.log`) |
 | 21 | Builds and tests run inside the dev container | REAL | `src/agent/worktree.js` `dockerArguments`; live `Verification: worktree_test=passed` in real Docker (`live-product.log`, `live-container.log`) |
-| 22 | Container startup failure blocks execution with no host fallback | STAND-IN | An injected startup failure blocks; the real Docker test is now enabled in CI and the default image is digest-pinned. No live failed Docker start is committed yet. |
+| 22 | Container startup failure blocks execution with no host fallback | REAL | Owned Ubuntu Docker returned 125 for a deliberately nonexistent digest; the real Bob SDK run failed with product 503 `Worktree container startup is unavailable.`, unchanged Git HEAD/status and no host execution. `evidence/live-container-failure.log`; Linux CI enables M-29. |
 | 23 | CI and reviews are read for the current head; a changed head needs fresh validation; an old green result is never reused | REAL | PR gates read for the current head; `head_changed` blocker; live Bob #3 external head advance blocked (`live-merge.log`), #24 re-validated at `997502cf` |
 | 24 | Intent is recorded through Sessions before **each** GitHub write, and the outcome reported back | REAL | Durable PR intents (`pending/dispatched`) before each write; live open/merge intent rows in `live-loss.log`/`live-loss-merge.log` |
 | 25 | Uncertain results are resolved before retrying | REAL | Live dropped GitHub 201 (PR open) and 200 (merge) reconciled before retry: `live-loss.log` remote=1, `live-loss-merge.log` merge `0f6648a8` |
@@ -79,7 +79,7 @@ Human gates remain: 34 (ten-account race), 115 (owner-approved expansion), 144 a
 | 62 | Waiting releases execution capacity and the model request | REAL | Waiting releases capacity (`releaseCapacity`) and model request; Bob ran while Alice waited (`live-other.log`) |
 | 63 | Continues when the answer or result arrives, unless stopped | REAL | Answer → `active` → completed (`live-other.log`); follow resumes on CI/review (`live-merge.log`) |
 | 64 | **Stopped:** only its author may resume, when the session is free | REAL | Author-only Resume; live Resume → `waiting` (`live-other.log`, `live-blocked-control.log`) |
-| 65 | **Blocked:** show the **last confirmed step** | PARTIAL | Blocked runs expose a durable last confirmed test/push/PR event in `publicRun`; the PR panel shows linked PR/head. A live blocked-run example with the new field still needs capture. |
+| 65 | **Blocked:** show the **last confirmed step** | REAL | Bob #7 follow shows `blocked`, `changes_requested`, and `Last confirmed step: PR #7 opened at 3bee23f770d540c4c25005b42d2c93994f24cdd2` in real Edge: `evidence/e2e/08-pr/05-bob-blocked-last-step.png`, `evidence/e2e/state.json`. Historical live [blocked control](evidence/live-blocked-control.log) also records the real Bob SDK run blocked after changes requested. |
 | 66 | Blocked: show the reason and next action | REAL | `blocker` + `nextAction` (wait/retry/signin/review/stop, `store/common.js` L208/L217) shown in PR panel (`live-menu-edge.log`) |
 | 67 | No loop or silent repeat of the task | REAL | Repair attempt limit; live Bob #4 `attempt_limit` after 3 attempts (`live-fourth.log`) |
 | 68 | **Finished:** verified success or a specific failure | REAL | Completed / specific failure states with sanitized reasons; live completed runs |
@@ -164,7 +164,7 @@ Human gates remain: 34 (ten-account race), 115 (owner-approved expansion), 144 a
 | 147 | Alice loses Copilot access while Bob works in another session; her next SDK call fails; Bob continues; no host fallback | HUMAN-GATED | Per-author failure/no-fallback implemented and tested with injected revocation; needs a live Copilot access revocation on a real account |
 | 148 | All Search/Query/Read/Write in both domains; retrying a note creates no duplicate; author filter without a search term | REAL | Fresh real SDK walkthrough calls all four Sessions operations and all four Memory operations. Bob updates Alice’s existing entry in a separate real SDK run; independent Ubuntu SQL confirms Bob as acting author and source-run owner. `evidence/e2e/05-memory/03-bob-updates-alice-entry.png`, `evidence/e2e/sql.log`, `evidence/e2e/state.json`. |
 | 149 | Closing Edge does not stop work; server restart **or host reboot** keeps authorship and queue; stopped stays stopped; stale callbacks cannot write | PARTIAL | Owned service process restart is proven and persistent service is running again; no physical Ubuntu host reboot with an active/queued/question set has been performed. |
-| 150 | Bob resumes after container removal; edits survive; new isolated container; startup failure blocks | PARTIAL | Bob retained edits and a new isolated Docker container are proven; live Docker startup failure remains unproven. CI now pre-pulls the pinned image and enables M-29. |
+| 150 | Bob resumes after container removal; edits survive; new isolated container; startup failure blocks | REAL | Bob retained edits and a new isolated Docker container are in `evidence/live-container.log`; a new real Docker run with a nonexistent digest failed with code 125 and product 503 without host fallback in `evidence/live-container-failure.log`. Linux CI pre-pulls the pinned image and enables M-29. |
 | 151 | CI failure **and** requested changes fixed on the same PR, then merged; required review leaves capacity; fourth repair → blocker | REAL | #24 CI failure + requested changes fixed on same PR then merged (gh verified); waiting released capacity (`live-capacity.log`); fourth repair → blocker (`live-fourth.log`) |
 | 152 | New push before merge or lost response: never merge unverified; check the remote before retrying; no duplicate or wrongly attributed write | REAL | Bob #3 head change blocked; dropped open/merge responses reconciled with no duplicate; author attribution checked (`live-merge.log`, `live-loss*.log`) |
 | 153 | Collapsible left sidebar on every page | REAL | Rail with collapse toggle on all pages (`web/assets/rail.js`); CI Edge |

@@ -9,9 +9,12 @@ import pg from 'pg';
 import { startServer } from '../src/web/server.js';
 import { createStore } from '../src/store/index.js';
 import { GitHubOAuth, Identity, grantCipher } from '../src/identity/index.js';
+import { Sessions } from '../src/sessions/index.js';
+import { createAdapter } from '../src/agent/index.js';
+import { createDockerAdapter, createWorktree } from '../src/agent/worktree.js';
 
 const [id, action, selected] = process.argv.slice(2);
-if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
+if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'container-failure', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
 const root = join(homedir(), 'arena', 'c5', id); const data = `${root}-data`;
 const database = JSON.parse(await readFile(join(root, 'database.json'), 'utf8'));
 const secret = JSON.parse(await readFile(join(root, 'database.secret'), 'utf8'));
@@ -351,6 +354,35 @@ if (action === 'cookie') {
   const account = accounts.find(item => item.login === selected) || accounts[0];
   try { process.stdout.write(`\n${await cookie({ identity }, account)}\n`); }
   finally { await store.close(); await observer.end(); }
+  process.exit(0);
+}
+if (action === 'container-failure') {
+  const store = createStore({ backend: 'postgres', url: db, directory: data }); await store.init();
+  const identity = new Identity(store, { oauth: new GitHubOAuth({ device: true, clientId: env.GITHUB_CLIENT_ID }), origin, cipher: await grantCipher(data) });
+  const calls = [];
+  const invoke = async (command, args, options) => {
+    try { const value = await execute(command, args, options); return { code: 0, stdout: value.stdout, stderr: value.stderr }; }
+    catch (error) { const value = { code: Number(error.code) || 125, stdout: error.stdout || '', stderr: error.stderr || '' }; if (args[0] === 'run') calls.push({ command, args: args.slice(0, 2), image: args.at(-3), code: value.code, stderr: value.stderr }); return value; }
+  };
+  const docker = createDockerAdapter({ image: `node@sha256:${'0'.repeat(64)}`, command: invoke });
+  const worktree = createWorktree({ store, root: join(data, 'worktrees'), sources, policy: accounts, docker });
+  const executeWorktree = worktree.execute; const failures = [];
+  worktree.execute = async (...args) => { try { return await executeWorktree(...args); } catch (error) { failures.push({ status: error.status, message: error.message }); throw error; } };
+  const sessions = new Sessions(store, createAdapter({ mode: 'sdk', shared: true, baseDirectory: join(data, 'sdk') }), { shared: true, identity, policy: accounts, worktree });
+  const account = accounts[1]; const nonce = randomUUID().slice(0, 8);
+  try {
+    const session = await sessions.create(account);
+    const run = await sessions.submit(session.id, `Use only worktree_test in your scoped Bob worktree for disposable container failure ${nonce}. Do not edit, commit, push, or call GitHub. Return the exact tool error.`, `container-failure-${nonce}`, account);
+    const final = await wait(async () => { const value = (await sessions.load(session.id)).runs.find(item => item.id === run.id); return ['completed', 'failed', 'blocked'].includes(value.state) ? value : null; }, 240000);
+    assert.equal(final.state, 'failed'); assert.ok(calls.length); assert.ok([125, 126, 127].includes(calls[0].code)); assert.match(calls[0].stderr, /manifest unknown|not found|denied|failed to resolve/i);
+    assert.equal(failures[0].status, 503); assert.match(failures[0].message, /container startup is unavailable/);
+    const scope = { sessionId: session.id, runId: run.id, generation: 0, actor: account, repository: account.repository };
+    const allocation = await worktree.allocate(scope);
+    const head = (await execute('git', ['-C', allocation.path, 'rev-parse', 'HEAD'])).stdout.trim();
+    const status = (await execute('git', ['-C', allocation.path, 'status', '--short'])).stdout.trim();
+    assert.equal(status, '');
+    output('container-failure', { session: session.id, run: run.id, state: final.state, reason: final.reason, events: final.events, docker: calls, failure: failures[0], head, status, hostExecution: false });
+  } finally { await sessions.close(); await observer.end(); }
   process.exit(0);
 }
 const service = await startServer({ env });
