@@ -5,6 +5,7 @@ import { Store } from '../src/store/index.js';
 import { Identity } from '../src/identity/index.js';
 import { createAdapter } from '../src/agent/index.js';
 import { temporary } from './helpers.js';
+import { Capacity, measuredCapacity } from '../src/sessions/capacity.js';
 
 const alice = { id: 'alice', login: 'Alice' };
 const bob = { id: 'bob', login: 'Bob' };
@@ -13,6 +14,35 @@ function controlled() {
   return { calls, select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author) { const call = { task, cb, author }; calls.push(call); return { cancel() { call.cancelled = true; } }; } };
 }
 function fakeStore(t) { return temporary(t).then(path => new Store(path)); }
+
+test('M-41 host-measured global capacity queues across sessions and releases FIFO without blocking another session', async t => {
+  const store = await fakeStore(t); const adapter = controlled(); let limit = 2;
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { async admitted() { return true; } }, capacity: () => limit });
+  assert.ok(measuredCapacity() >= 1);
+  const capacity = new Capacity(() => 2);
+  assert.equal(capacity.acquire('a'), true); assert.equal(capacity.acquire('a'), true);
+  assert.equal(capacity.acquire('b'), true); assert.equal(capacity.acquire('c'), false);
+  capacity.release('a'); assert.equal(capacity.acquire('c'), true);
+  assert.throws(() => new Capacity(() => 0).limit(), /could not be measured/);
+  const a = (await sessions.create(alice)).id; const b = (await sessions.create(bob)).id; const c = (await sessions.create(alice)).id;
+  const first = await sessions.submit(a, 'a', undefined, alice);
+  const second = await sessions.submit(b, 'b', undefined, bob);
+  const third = await sessions.submit(c, 'c', undefined, alice);
+  assert.equal(first.state, 'active'); assert.equal(second.state, 'active'); assert.equal(third.state, 'queued');
+  assert.deepEqual(adapter.calls.map(item => item.task), ['a', 'b']);
+  await sessions.stop(b, second.id, bob);
+  await new Promise(resolve => setImmediate(resolve));
+  await sessions.drainGlobal();
+  assert.deepEqual(adapter.calls.map(item => item.task), ['a', 'b', 'c']);
+  assert.equal((await sessions.load(c)).runs[0].state, 'active');
+  await adapter.calls[0].cb({ type: 'result', text: 'done' });
+  await adapter.calls[2].cb({ type: 'result', text: 'done' });
+  limit = 1;
+  const d = (await sessions.create(alice)).id; const e = (await sessions.create(bob)).id;
+  await sessions.submit(d, 'd', undefined, alice);
+  assert.equal((await sessions.submit(e, 'e', undefined, bob)).state, 'queued');
+  await sessions.close();
+});
 
 test('A-01 A-02 A-09 shared turns, FIFO, retry and stale Resume callbacks', async t => {
   const store = await fakeStore(t);

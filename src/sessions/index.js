@@ -5,10 +5,11 @@ import { createAdapter } from '../agent/index.js';
 import { createAgentTools } from '../agent/tools/index.js';
 import { Artifacts } from '../artifacts/index.js';
 import { GitHubPR, PullRequests } from '../pull-requests/index.js';
+import { Capacity } from './capacity.js';
 
 export { ServiceError } from '../store/index.js';
-export function createSessions({ backend, url, directory, agent, shared = false, redactor, githubPR, worktree } = {}) {
-  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR, worktree });
+export function createSessions({ backend, url, directory, agent, shared = false, redactor, githubPR, worktree, capacity } = {}) {
+  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR, worktree, capacity });
 }
 
 const failure = 'Agent execution failed. Please retry with a new task.';
@@ -21,6 +22,7 @@ const runFor = (session, id) => {
 };
 const queue = session => session.runs.filter(run => run.state === 'queued').sort((a, b) => (a.queueOrder ?? 0) - (b.queueOrder ?? 0));
 const queueOrder = session => Math.max(0, ...session.runs.map(run => run.queueOrder || 0)) + 1;
+const enqueue = (session, run) => { run.state = 'queued'; run.queueOrder = queueOrder(session); };
 const cancel = handle => { try { handle?.cancel?.(); } catch {} };
 const standalone = { id: 'operator', login: 'Standalone operator' };
 const authorRepository = actor => actor?.id === '51274745' || actor?.login?.toLowerCase() === 'dunalduck0' || actor?.id === 'alice' ? 'dunalduck0/archon-lite-arena' : actor?.id === '371530974' || actor?.login?.toLowerCase() === 'dunalduck2' || actor?.id === 'bob' ? 'dunalduck2/archon-lite-arena-bob' : undefined;
@@ -32,8 +34,9 @@ const taskRepository = (actor, value) => {
 };
 
 export class Sessions {
-  constructor(store, adapter, { shared = false, identity, redactor, githubPR, now, worktree } = {}) {
+  constructor(store, adapter, { shared = false, identity, redactor, githubPR, now, worktree, capacity } = {}) {
     this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
+    this.capacity = new Capacity(capacity);
     this.worktree = worktree;
     this.redactor = redactor || store?.redactor || redact;
     if (store) store.redactor = this.redactor;
@@ -45,6 +48,7 @@ export class Sessions {
   }
   attachIdentity(identity) { this.identity = identity; this.shared = true; if (this.adapter) this.adapter.identity = identity; if (!this.pullRequests.githubPR) this.pullRequests.githubPR = new GitHubPR({ identity }); }
   async init() {
+    this.closed = false;
     await this.store.recover();
     await this.pullRequests.recover();
     await this.worktree?.recover?.();
@@ -52,13 +56,30 @@ export class Sessions {
       if (this.adapter.select?.().mode === 'fixture') continue;
       const value = await this.store.raw(id, true);
       const run = value.runs.find(item => item.state === 'active' && value.sdkFiles?.some(file => file.runId === item.id && file.actor?.id === (item.author?.id || 'operator')));
-      if (run) this.dispatch(id, run, undefined, true);
+      if (run) await this.dispatch(id, run, undefined, true);
       else {
         const active = value.runs.find(item => item.state === 'active');
-        if (active) this.dispatch(id, active, undefined, true);
+        if (active) await this.dispatch(id, active, undefined, true);
       }
     }
-    if (this.shared && this.store.queued) for (const id of await this.store.queued()) await this.drain(id);
+    if (this.store.queued) await this.drainGlobal();
+  }
+  async drainGlobal() {
+    if (this.closed || !this.store.queued) return;
+    const previous = this.globalDrain || Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      const ids = await this.store.queued();
+      const values = await Promise.all(ids.map(id => this.store.raw(id, true)));
+      const candidates = values.map(value => ({ id: value.id, run: queue(value)[0] })).filter(item => item.run);
+      candidates.sort((a, b) => (a.run.createdAt || '').localeCompare(b.run.createdAt || '') || a.id.localeCompare(b.id));
+      for (const item of candidates) { if (this.closed) return; await this.drain(item.id); }
+    });
+    this.globalDrain = next;
+    try { await next; } finally { if (this.globalDrain === next) this.globalDrain = undefined; }
+  }
+  releaseCapacity(key) {
+    this.capacity.release(key);
+    if (!this.closed) setImmediate(() => { this.drainGlobal().catch(() => {}); });
   }
   startPolling() {
     if (!this.shared || !this.identity || !this.store.prFollowClaim || this.pollTimer || this.pollClosed) return;
@@ -101,7 +122,7 @@ export class Sessions {
     if (this.shared) for (const run of value.runs) {
       const key = `${id}:${run.id}`; const handle = this.active.get(key);
       if (handle && (!['active', 'waiting'].includes(run.state) || (run.generation || 0) !== handle.generation)) {
-        handle.cancelled = true; cancel(handle); this.active.delete(key);
+        handle.cancelled = true; cancel(handle); this.active.delete(key); this.releaseCapacity(key);
       }
     }
     return publicSession(value);
@@ -180,6 +201,7 @@ export class Sessions {
     if (released) {
       const key = `${id}:${runId}`; const handle = this.active.get(key);
       if (handle?.generation === generation) { handle.cancelled = true; this.active.delete(key); cancel(handle); }
+      this.releaseCapacity(key);
       await this.drain(id);
     }
     const { contentHash, ...value } = result;
@@ -209,7 +231,7 @@ export class Sessions {
       question.state = 'answered'; run.blocker = undefined;
       changed = true;
       if (session.runs.some(item => item.state === 'active') || this.shared && queue(session).length) {
-        run.state = 'queued'; run.queueOrder = queueOrder(session);
+        enqueue(session, run);
       } else { run.state = 'active'; run.queueOrder = undefined; question.delivered = true; continuation = question; dispatch = run; }
     });
     if (dispatch) this.dispatch(id, dispatch, continuation);
@@ -251,6 +273,7 @@ export class Sessions {
     if (handle?.generation === generation) {
       handle.cancelled = true; this.active.delete(key);
       setImmediate(() => cancel(handle));
+      this.releaseCapacity(key);
     }
     await this.drain(id);
   }
@@ -361,16 +384,18 @@ export class Sessions {
         if (duplicate) return;
       }
       if (this.shared && session.turnHolder?.id !== actor.id) throw new ServiceError(403, 'Only the turn holder may submit a task.');
-      if (session.runs.some(item => item.state === 'active' || !this.shared && item.state === 'waiting' && item.blocker !== 'author_answer')) {
+      if (!selection.unavailable && session.runs.some(item => item.state === 'active' || !this.shared && item.state === 'waiting' && item.blocker !== 'author_answer')) {
         if (!this.shared) throw new ServiceError(409, 'A run is already active; stop it before submitting another task.');
-        run.state = 'queued'; run.queueOrder = queueOrder(session);
-      } else if (this.shared && queue(session).length) { run.state = 'queued'; run.queueOrder = queueOrder(session); }
+        enqueue(session, run);
+      } else if (!selection.unavailable && (this.shared && queue(session).length || this.capacity.running.size >= this.capacity.limit())) { enqueue(session, run); }
       session.runs.push(run);
       accepted = true;
     });
     if (duplicate) return this.duplicate(value.runs.find(item => item.id === duplicate.id), hash, actor, target);
-    if (accepted && run.state === 'active') this.dispatch(id, run);
-    else if (accepted && this.shared) await this.drain(id);
+    if (accepted && run.state === 'active') {
+      const dispatched = await this.dispatch(id, run);
+      if (dispatched) return publicRun(runFor(dispatched, run.id));
+    } else if (accepted) await this.drain(id);
     return publicRun(runFor(value, run.id));
   }
   duplicate(run, hash, actor, repository) {
@@ -382,6 +407,12 @@ export class Sessions {
     const generation = run.generation || 0;
     const old = this.active.get(key);
     if (old?.generation === generation) return;
+    if (!this.capacity.acquire(key)) {
+      return this.store.change(id, session => {
+        const current = runFor(session, run.id);
+        if (current.state === 'active') enqueue(session, current);
+      });
+    }
     if (old) { old.cancelled = true; cancel(old); this.active.delete(key); }
     const placeholder = { generation };
     this.active.set(key, placeholder);
@@ -416,7 +447,7 @@ export class Sessions {
             const current = runFor(session, run.id);
             if (this.active.get(key) !== placeholder) return;
             if ((current.generation || 0) !== generation || !['active', 'waiting'].includes(current.state)) {
-              placeholder.cancelled = true; cancel(placeholder); this.active.delete(key); return;
+              placeholder.cancelled = true; cancel(placeholder); this.active.delete(key); this.releaseCapacity(key); return;
             }
             if (event.type === 'progress') {
               if (current.state === 'waiting') return;
@@ -440,6 +471,7 @@ export class Sessions {
         }
         if (terminal && this.active.get(key) === placeholder) {
           this.active.delete(key);
+          this.releaseCapacity(key);
           await this.drain(id).catch(() => {});
         }
       };
@@ -450,6 +482,7 @@ export class Sessions {
     }, this.shared ? run.author : undefined, tools, { sdkSessionId, resume }); }
     catch {
       this.active.delete(key);
+      this.releaseCapacity(key);
       this.store.change(id, session => {
         const current = runFor(session, run.id);
         if ((current.generation || 0) !== generation || !['active', 'waiting'].includes(current.state)) return;
@@ -470,6 +503,7 @@ export class Sessions {
           if (session.runs.some(run => run.state === 'active')) return;
           const nextRun = queue(session)[0];
           if (!nextRun) return;
+          if (this.capacity.running.size >= this.capacity.limit()) return;
           if (this.identity?.admitted) { denied = nextRun; return; }
           nextRun.state = 'active'; selected = nextRun;
           const question = nextRun.questions?.at(-1);
@@ -481,6 +515,7 @@ export class Sessions {
             if (session.runs.some(run => run.state === 'active')) return;
             const latest = queue(session)[0];
             if (!latest || latest.id !== denied.id) return;
+            if (this.capacity.running.size >= this.capacity.limit()) return;
             if (admitted) { latest.state = 'active'; selected = latest; const question = latest.questions?.at(-1); if (question?.answer && !question.delivered) { question.delivered = true; continuation = question; } }
             else { latest.state = 'failed'; latest.reason = 'Not admitted.'; }
           });
@@ -509,6 +544,7 @@ export class Sessions {
     });
     const handle = this.active.get(key);
     if (handle) { handle.cancelled = true; cancel(handle); this.active.delete(key); }
+    this.releaseCapacity(key);
     if (this.worktree?.cancel) await this.worktree.cancel({ sessionId: id, runId, generation: existing.generation || 0, actor });
     await this.drain(id);
     return publicRun(runFor(value, runId));
@@ -528,8 +564,8 @@ export class Sessions {
       run.generation = (run.generation || 0) + 1;
       run.reason = undefined;
       if (run.followId || run.blocker === 'author_answer') { run.state = 'waiting'; run.queueOrder = undefined; }
-      else if (session.runs.some(item => item.state === 'active') || queue(session).length) {
-        run.state = 'queued'; run.queueOrder = queueOrder(session);
+      else if (session.runs.some(item => item.state === 'active') || queue(session).length || this.capacity.running.size >= this.capacity.limit()) {
+        enqueue(session, run);
       } else { run.state = 'active'; run.queueOrder = undefined; dispatch = run; }
     });
     if (dispatch) this.dispatch(id, dispatch);
@@ -537,9 +573,11 @@ export class Sessions {
     return publicRun(runFor(value, runId));
   }
   async close() {
+    this.closed = true;
     await this.stopPolling();
     for (const handle of this.active.values()) cancel(handle);
     this.active.clear();
+    this.capacity.running.clear();
     await this.adapter.close?.();
     await this.store.close?.();
   }
