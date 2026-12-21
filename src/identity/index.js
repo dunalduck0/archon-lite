@@ -75,6 +75,12 @@ export function browserAccess(store, identity) {
 }
 
 export const githubClientId = 'Ov23lir7EqEd0valI9UY';
+export function selectedGithubClientId(env = process.env) {
+  const configured = env.C2_GITHUB_CLIENT_ID;
+  const id = configured == null || configured === '' ? githubClientId : String(configured);
+  if (!/^[A-Za-z0-9]{8,64}$/.test(id)) throw Error('Invalid GitHub client ID');
+  return id;
+}
 export const githubScope = 'read:user repo';
 export const verificationUrl = 'https://github.com/login/device';
 export const scratchRepositories = Object.freeze({
@@ -131,7 +137,7 @@ async function providerRequest(fetchImpl, url, body, headers) {
 
 export async function issueDeviceCode(fetchImpl, baseUrl) {
   const body = await providerRequest(fetchImpl, githubEndpoints(baseUrl).device, new URLSearchParams({
-    client_id: githubClientId, scope: githubScope
+    client_id: selectedGithubClientId(), scope: githubScope
   }), {
     Accept: 'application/json, application/x-www-form-urlencoded',
     'Content-Type': 'application/x-www-form-urlencoded'
@@ -145,7 +151,7 @@ export async function issueDeviceCode(fetchImpl, baseUrl) {
 
 export async function pollDeviceToken(fetchImpl, baseUrl, deviceCode) {
   const body = await providerRequest(fetchImpl, githubEndpoints(baseUrl).token, new URLSearchParams({
-    client_id: githubClientId, device_code: deviceCode,
+    client_id: selectedGithubClientId(), device_code: deviceCode,
     grant_type: 'urn:ietf:params:oauth:grant-type:device_code'
   }), {
     Accept: 'application/json, application/x-www-form-urlencoded',

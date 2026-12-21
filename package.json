@@ -12,7 +12,7 @@
     "restore": "node test/deploy.js restore",
     "teardown": "node test/deploy.js teardown",
     "fixture": "node test/deploy.js fixture",
-    "test": "node --experimental-vm-modules --test test/imports.test.js test/model.test.js test/policy.test.js",
+    "test": "node --experimental-vm-modules --test test/imports.test.js test/model.test.js test/policy.test.js test/client-id.test.js",
     "test:postgres": "node test/database.js test",
     "remote": "node test/remote.js",
     "edge": "node test/browser.js",

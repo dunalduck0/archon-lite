@@ -73,4 +73,4 @@ This repository has no secret, client ID, or grant.
 
 Future Alice scratch writes, checks, reviews, and live proofs use `dunalduck0/archon-lite-arena-c2`. Bob's author-bound denial remains `dunalduck2/archon-lite-arena-bob`. Product constants still name the shared repository until the in-progress v1.21 edit of `src/store/index.js` is released. Do not retarget those files underneath that edit.
 
-The device-flow client ID stays configurable. The current value is the shared app. Switching waits for the contestant's own client ID, then one batched Alice and Bob sign-in. Do not issue a device code before that ID arrives and the user is present.
+The device-flow client ID stays configurable through `C2_GITHUB_CLIENT_ID`. An empty value keeps the shared app `Ov23lir7EqEd0valI9UY`. Switching waits for the contestant's own client ID, then one batched Alice and Bob sign-in. Do not issue a device code before that ID arrives and the user is present.

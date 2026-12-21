@@ -5,7 +5,7 @@ c2's scratch repository is [`dunalduck0/archon-lite-arena-c2`](https://github.co
 
 ## Product sign-in
 
-`npm start` without stand-in variables starts GitHub device flow. The public client is `Ov23lir7EqEd0valI9UY`, the scope is `read:user repo`, and there is no client secret or refresh. Identity calls GitHub; the browser shows `https://github.com/login/device` and a one-time user code, then polls Lite only. The access token stays in Identity-owned PostgreSQL. Initial logins are `dunalduck0` (owner) and `dunalduck2`. This is not a live fake and cannot be switched to one.
+`npm start` without stand-in variables starts GitHub device flow. The public client defaults to `Ov23lir7EqEd0valI9UY` and can be replaced with `C2_GITHUB_CLIENT_ID` before a sign-in. The scope is `read:user repo`, and there is no client secret or refresh. Identity calls GitHub; the browser shows `https://github.com/login/device` and a one-time user code, then polls Lite only. The access token stays in Identity-owned PostgreSQL. Initial logins are `dunalduck0` (owner) and `dunalduck2`. This is not a live fake and cannot be switched to one.
 
 Stand-in launches still set `C2_OAUTH=standin` together with the other stand-ins below. Those accounts are deterministic fixtures, **not real authentication or Copilot access**. Anyone with access to the fixture can choose a member. Use only synthetic data. SDK tools remain disabled. Serialized input including successful history, answers and tool results over 16 KiB is rejected rather than shortened.
 
