@@ -28,4 +28,12 @@ gh workflow run review -R dunalduck0/archon-lite-arena-c5 -f pr=1 -f event=REQUE
 gh workflow run review -R dunalduck0/archon-lite-arena-c5 -f pr=1 -f event=APPROVE -f body='The exact head passed.'
 ```
 
+For two-account scenarios against Alice's owned fixture, Bob is invited with `push` permission and accepts using his own stored grant (never Alice's token):
+
+```sh
+node scripts/live-gaps.js <owned-deployment-id> collaborator
+```
+
+This operator helper uses `PUT /repos/dunalduck0/archon-lite-arena-c5/collaborators/dunalduck2` as Alice, then `GET /user/repository_invitations` and `PATCH /user/repository_invitations/{id}` as Bob. It verifies access if the invitation was already accepted. This does not make Bob an owner or a reviewer eligible under Alice's configured policy.
+
 Future live configuration uses Alice's owned repository and an isolated `scratch-sources/alice-c5` checkout; Bob's checkout remains separate. The current `:4501` process is not redeployed by setup. `GITHUB_CLIENT_ID` remains configurable; when the coordinator supplies the contestant-specific OAuth app, Alice and Bob must each perform one fresh sign-in for that app.

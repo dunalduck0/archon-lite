@@ -6,8 +6,7 @@ This grades all 212 distinct requirements of the read-only [design](../target/de
 |---|---:|
 | HUMAN-GATED | 5 |
 | PARTIAL | 7 |
-| REAL | 199 |
-| STAND-IN | 1 |
+| REAL | 200 |
 
 **REAL** means the actual product surface or external effect was verified; **PARTIAL** means only part of the requirement or proof exists; **STAND-IN** means fixture/injected external behavior; **MISSING** means unimplemented; **HUMAN-GATED** means real accounts or explicit operator actions are needed. The 20 reviewer gaps and remaining proof are not silently treated as N/A. The real [Edge walkthrough](evidence/e2e/README.md) captures current Alice/Bob UI; historical raw live outputs are in [evidence](evidence/).
 
@@ -100,7 +99,7 @@ Human gates remain: 34 (ten-account race), 115 (owner-approved expansion), 144 a
 | 83 | After Stop, the next queued task starts in submission order | REAL | Stop drains queue in `queueOrder` (`sessions` L371); live Bob completed after Alice Stop |
 | 84 | Stop discards no tasks; a resumed run does not interrupt others | REAL | Stop keeps other queued tasks; Alice Resume did not interrupt Bob (`live-other.log`) |
 | 85 | After a PR-create crash, find the PR by repo, branch and intent, then continue | REAL | Live dropped PR-create 201 reconciled to the one matching PR (#5 on dunalduck2/archon-lite-arena-bob, remote=1) (`live-loss.log`) |
-| 86 | An ambiguous outcome blocks instead of opening a second PR | STAND-IN | Ambiguous/foreign candidate PRs → blocked is implemented and unit-tested (offline.log 'refuses ambiguous or foreign linked PRs'), but only with simulated GitHub; no live ambiguous case |
+| 86 | An ambiguous outcome blocks instead of opening a second PR | REAL | In Alice’s own fixture, the real SDK created PR #2 at `17ecbbc4ba2e51a6ff78352b16b2679497f7862c`; the product response was deliberately dropped. The operator closed #2 and opened #3 at the identical SHA/title/body; the original SDK retried the exact request and durably blocked without a third PR. `evidence/live-ambiguous-open.log`. |
 | 87 | After local checks, push the tested commit and open a PR | REAL | Docker test passed → `git push` tested commit → PR (`live-product.log`) |
 | 88 | Sessions records repo, PR number and commit SHA | REAL | Sessions records repository, PR number/URL, head SHA (`live-merge.log` reader lines; PR panel Head) |
 | 89 | Before each GitHub write, check that the run may still act | REAL | Generation/author/admission checked in the PR write transaction (`store/postgres` L269, L232); live Bob 403 / stale scope |

@@ -12,10 +12,11 @@ import { GitHubOAuth, Identity, grantCipher } from '../src/identity/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { createAdapter } from '../src/agent/index.js';
 import { createDockerAdapter, createWorktree } from '../src/agent/worktree.js';
+import { GitHubPR } from '../src/pull-requests/index.js';
 import { aliceRepository, bobRepository } from './scratch.js';
 
 const [id, action, selected] = process.argv.slice(2);
-if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'other', 'capacity', 'container', 'container-failure', 'reply-only', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
+if (!/^c5-[a-f0-9]{32}$/.test(id || '') || !['fourth', 'loss', 'loss-merge', 'ambiguous-open', 'collaborator', 'other', 'capacity', 'container', 'container-failure', 'reply-only', 'blocked-control', 'crash', 'crash-recover', 'menu', 'menu-red', 'menu-observe', 'cookie', 'serve', 'e2e-sql'].includes(action)) throw new Error('Use an owned ID and an available live action.');
 const root = join(homedir(), 'arena', 'c5', id); const data = `${root}-data`;
 const database = JSON.parse(await readFile(join(root, 'database.json'), 'utf8'));
 const secret = JSON.parse(await readFile(join(root, 'database.secret'), 'utf8'));
@@ -355,6 +356,88 @@ if (action === 'cookie') {
   const account = accounts.find(item => item.login === selected) || accounts[0];
   try { process.stdout.write(`\n${await cookie({ identity }, account)}\n`); }
   finally { await store.close(); await observer.end(); }
+  process.exit(0);
+}
+if (action === 'collaborator') {
+  const store = createStore({ backend: 'postgres', url: db, directory: data }); await store.init();
+  const identity = new Identity(store, { oauth: new GitHubOAuth({ device: true, clientId: env.GITHUB_CLIENT_ID }), origin, cipher: await grantCipher(data) });
+  try {
+    const [alice, bob] = accounts;
+    const invited = await github({ identity }, alice, `/collaborators/${bob.login}`, 'PUT', { permission: 'push' });
+    assert.ok([201, 204].includes(invited.status), JSON.stringify(invited));
+    const token = (await identity.credential(bob.id)).token;
+    const call = async (path, method = 'GET') => {
+      const response = await fetch(`https://api.github.com${path}`, { method, headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'User-Agent': 'Archon-Lite' }, signal: AbortSignal.timeout(15000) });
+      return { status: response.status, value: response.status === 204 ? null : await response.json() };
+    };
+    const invitations = await call('/user/repository_invitations?per_page=100');
+    assert.equal(invitations.status, 200, JSON.stringify(invitations.value));
+    const invite = invitations.value.find(item => item.repository?.full_name === alice.repository);
+    if (invite) {
+      const accepted = await call(`/user/repository_invitations/${invite.id}`, 'PATCH');
+      assert.equal(accepted.status, 204, JSON.stringify(accepted.value));
+      output('collaborator-accepted', { repository: alice.repository, actor: bob.login, invitation: invite.id, status: accepted.status });
+    } else {
+      const access = await call(`/repos/${alice.repository}/collaborators/${bob.login}/permission`);
+      assert.equal(access.status, 200, JSON.stringify(access.value)); assert.ok(['write', 'admin'].includes(access.value.permission), JSON.stringify(access.value));
+      output('collaborator-existing', { repository: alice.repository, actor: bob.login, permission: access.value.permission });
+    }
+  } finally { await store.close(); await observer.end(); }
+  process.exit(0);
+}
+if (action === 'ambiguous-open') {
+  const store = createStore({ backend: 'postgres', url: db, directory: data }); await store.init();
+  const identity = new Identity(store, { oauth: new GitHubOAuth({ device: true, clientId: env.GITHUB_CLIENT_ID }), origin, cipher: await grantCipher(data) });
+  const worktree = createWorktree({ store, root: join(data, 'worktrees'), sources, policy: accounts });
+  const githubPR = new GitHubPR({ identity, policy: accounts });
+  const original = githubPR.fetcher; let dropped;
+  githubPR.fetcher = async (url, options) => {
+    const response = await original(url, options);
+    if (!dropped && String(url).endsWith(`/repos/${accounts[0].repository}/pulls`) && options.method === 'POST' && response.ok) {
+      dropped = await response.clone().json();
+      output('ambiguous-first-remote-write', { status: response.status, number: dropped.number, sha: dropped.head?.sha });
+      await sleep(1000);
+      throw new Error('Injected transport loss after product-created GitHub PR.');
+    }
+    return response;
+  };
+  const sessions = new Sessions(store, createAdapter({ mode: 'sdk', shared: true, baseDirectory: join(data, 'sdk') }), { shared: true, identity, policy: accounts, worktree, githubPR });
+  sessions.attachIdentity(identity);
+  sessions.drainGlobal = async () => {};
+  const account = accounts[0]; const nonce = randomUUID().slice(0, 8); const branch = `c5/ambiguous-${nonce}`; const file = `c5-ambiguous-${nonce}.test.cjs`;
+  const title = `c5 ambiguous ${nonce}`; const body = `Disposable ambiguous reconciliation from the original Alice SDK; nonce ${nonce}.`;
+  const requestId = `ambiguous-open-${nonce}`;
+  try {
+    const session = await sessions.create(account);
+    const prompt = `In ${account.repository}, use only scoped worktree and PR tools. Create ${file} with node:test content that asserts 1+1=2; do not edit package.json. Call worktree_commit once for ${file}, worktree_test on its exact returned headSha, then worktree_push once for branch ${branch} at that exact headSha. Call pr_open with ${JSON.stringify({ requestId, repository: account.repository, base: 'main', head: branch, title, body })} plus the exact headSha. If it returns 503 OR a generic "Tool execution failed" error, treat it as a lost response: call session_question once with requestId ambiguous-question-${nonce} and text "The first GitHub response was lost; wait for the operator to prepare the ambiguous remote inventory." Then wait for the author's answer. After the answer, retry the identical pr_open call once with the same requestId and exact arguments. If it returns 409 OR a generic "Tool execution failed" error, report that blocker and do not open or push another PR.`;
+    const run = await sessions.submit(session.id, prompt, `ambiguous-run-${nonce}`, account);
+    output('ambiguous-start', { session: session.id, run: run.id, branch, requestId });
+    const question = await wait(async () => {
+      const current = (await sessions.load(session.id)).runs.find(item => item.id === run.id);
+      if (current.state === 'waiting' && current.blocker === 'author_answer') return current;
+      if (['failed', 'blocked', 'completed'].includes(current.state)) throw new Error(`Alice ambiguous SDK stopped: ${current.reason} ${current.events?.map(item => item.text).filter(Boolean).slice(-6).join(' | ')}`);
+      return null;
+    }, 420000);
+    assert.ok(dropped?.number);
+    const closed = await github({ identity }, account, `/pulls/${dropped.number}`, 'PATCH', { state: 'closed' }); assert.equal(closed.status, 200);
+    const second = await github({ identity }, account, '/pulls', 'POST', { base: 'main', head: branch, title, body });
+    assert.equal(second.status, 201, JSON.stringify(second.value)); assert.notEqual(second.value.number, dropped.number);
+    const inventory = await github({ identity }, account, `/pulls?state=all&base=main&head=${encodeURIComponent(`${account.login}:${branch}`)}&per_page=100`);
+    assert.equal(inventory.status, 200); assert.equal(inventory.value.length, 2);
+    output('ambiguous-real-candidates', { first: dropped.number, second: second.value.number, inventory: inventory.value.map(item => ({ number: item.number, state: item.state, sha: item.head.sha, title: item.title, body: item.body })) });
+    await sessions.answer(session.id, run.id, `ambiguous-answer-${nonce}`, 'Remote inventory prepared: retry the exact same pr_open request ID now. Do not open a third PR.', account);
+    const final = await wait(async () => {
+      const current = (await sessions.load(session.id)).runs.find(item => item.id === run.id);
+      const rows = (await observer.query("SELECT id,state,data FROM c5_pull_requests WHERE session_id=$1 AND operation='pr_open'", [session.id])).rows;
+      if (rows.some(item => item.state === 'blocked') && ['completed', 'failed', 'blocked'].includes(current.state)) return { current, row: rows.find(item => item.state === 'blocked') };
+      if (['failed', 'blocked', 'completed'].includes(current.state)) throw new Error(`Alice ambiguity result: ${current.reason} ${JSON.stringify(rows)} ${current.events?.map(item => item.text).filter(Boolean).slice(-8).join(' | ')}`);
+      return null;
+    }, 420000);
+    const remote = await github({ identity }, account, `/pulls?state=all&base=main&head=${encodeURIComponent(`${account.login}:${branch}`)}&per_page=100`);
+    assert.equal(remote.status, 200); assert.equal(remote.value.length, 2);
+    assert.equal(final.row.data.requestId, requestId); assert.equal(final.row.state, 'blocked'); assert.ok(!final.row.data.pr);
+    output('ambiguous-complete', { session: session.id, run: run.id, question: question.questions[0].requestId, state: final.current.state, blocker: final.row.state, candidates: remote.value.map(item => ({ number: item.number, state: item.state, sha: item.head.sha })), events: final.current.events?.map(item => item.text).filter(Boolean).slice(-8) });
+  } finally { await sessions.close(); await observer.end(); }
   process.exit(0);
 }
 if (action === 'container-failure') {
