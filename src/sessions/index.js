@@ -7,8 +7,8 @@ import { Artifacts } from '../artifacts/index.js';
 import { GitHubPR, PullRequests } from '../pull-requests/index.js';
 
 export { ServiceError } from '../store/index.js';
-export function createSessions({ backend, url, directory, agent, shared = false, redactor, githubPR } = {}) {
-  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR });
+export function createSessions({ backend, url, directory, agent, shared = false, redactor, githubPR, worktree } = {}) {
+  return new Sessions(createStore({ backend, url, directory, redactor }), createAdapter({ ...agent, shared }), { shared, redactor, githubPR, worktree });
 }
 
 const failure = 'Agent execution failed. Please retry with a new task.';
@@ -23,10 +23,18 @@ const queue = session => session.runs.filter(run => run.state === 'queued').sort
 const queueOrder = session => Math.max(0, ...session.runs.map(run => run.queueOrder || 0)) + 1;
 const cancel = handle => { try { handle?.cancel?.(); } catch {} };
 const standalone = { id: 'operator', login: 'Standalone operator' };
+const authorRepository = actor => actor?.id === '51274745' || actor?.login?.toLowerCase() === 'dunalduck0' || actor?.id === 'alice' ? 'dunalduck0/archon-lite-arena' : actor?.id === '371530974' || actor?.login?.toLowerCase() === 'dunalduck2' || actor?.id === 'bob' ? 'dunalduck2/archon-lite-arena-bob' : undefined;
+const taskRepository = (actor, value) => {
+  if (value !== undefined && (typeof value !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) || value.length > 200)) throw new ServiceError(400, 'Invalid task repository.');
+  const expected = authorRepository(actor);
+  if (value !== undefined && (!expected || value.toLowerCase() !== expected)) throw new ServiceError(403, 'Task repository is outside the author scratch repository.');
+  return value === undefined ? actor?.id === '51274745' || actor?.id === '371530974' || ['dunalduck0', 'dunalduck2'].includes(actor?.login?.toLowerCase()) ? expected : undefined : expected;
+};
 
 export class Sessions {
-  constructor(store, adapter, { shared = false, identity, redactor, githubPR, now } = {}) {
+  constructor(store, adapter, { shared = false, identity, redactor, githubPR, now, worktree } = {}) {
     this.store = store; this.adapter = adapter; this.shared = shared || !!identity; this.identity = identity;
+    this.worktree = worktree;
     this.redactor = redactor || store?.redactor || redact;
     if (store) store.redactor = this.redactor;
     this.artifacts = new Artifacts(store, { get: () => this.redactor });
@@ -39,6 +47,7 @@ export class Sessions {
   async init() {
     await this.store.recover();
     await this.pullRequests.recover();
+    await this.worktree?.recover?.();
     if (this.shared && this.store.queued) for (const id of await this.store.queued()) await this.drain(id);
   }
   startPolling() {
@@ -142,6 +151,11 @@ export class Sessions {
   async prScope(id, runId, generation, actor) {
     return this.artifactScope(id, runId, generation, actor);
   }
+  async worktreeScope(id, runId, generation, actor) {
+    await this.toolScope(id, runId, generation, actor);
+    const run = runFor(await this.store.raw(id, true), runId);
+    return { sessionId: id, runId, generation, actor, ...(run.repository || authorRepository(actor) ? { repository: run.repository || authorRepository(actor) } : {}), active: () => this.toolScope(id, runId, generation, actor).then(() => true, () => false) };
+  }
   async prFollow(id, runId, generation, actor, input) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (!this.shared) throw new ServiceError(503, 'Pull request follow requires shared PostgreSQL.');
@@ -222,6 +236,8 @@ export class Sessions {
   }
   async listArtifacts(id, options = {}, actor) { return this.artifacts.list(options, await this.artifactReader(id, actor)); }
   async readArtifact(id, artifactId, actor) { return this.artifacts.read({ id: artifactId }, await this.artifactReader(id, actor)); }
+  async listFiles(id, actor) { return this.artifacts.listFiles(await this.artifactReader(id, actor)); }
+  async readFile(id, fileId, mode, actor) { return this.artifacts.openFile(await this.artifactReader(id, actor), fileId, mode); }
   async claim(id, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (!this.shared) throw new ServiceError(404, 'Not found.');
@@ -230,20 +246,21 @@ export class Sessions {
     await this.drain(id);
     return publicSession(value);
   }
-  async submit(id, task, requestId, actor) {
+  async submit(id, task, requestId, actor, repository) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (typeof task !== 'string' || !task.trim() || task.length > 4000) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     if (requestId !== undefined && (typeof requestId !== 'string' || !validId(requestId))) throw new ServiceError(400, 'Invalid request ID.');
     if (this.shared) actor = await this.actor(actor);
+    const target = this.shared ? taskRepository(actor, repository) : repository === undefined ? undefined : (() => { throw new ServiceError(403, 'Standalone task repository is not configured.'); })();
     const hash = taskHash(task);
     const safeTask = await sanitized(task, this.redactor);
     if (requestId) {
       const current = await this.store.raw(id, true);
       const existing = current.runs.find(run => run.requestId === requestId);
-      if (existing) return this.duplicate(existing, hash, actor);
+      if (existing) return this.duplicate(existing, hash, actor, target);
     }
     const selection = this.shared ? this.adapter.select() : await this.adapter.ready?.() || this.adapter.select();
-    const run = { id: randomUUID(), requestId, task: safeTask, taskHash: hash, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString(), ...(this.shared ? { author: actor } : {}) };
+    const run = { id: randomUUID(), requestId, task: safeTask, taskHash: hash, state: 'active', mode: selection.mode, reason: selection.reason, events: [], createdAt: new Date().toISOString(), ...(this.shared ? { author: actor } : {}), ...(target ? { repository: target } : {}) };
     if (selection.unavailable) { run.state = 'failed'; run.reason = selection.reason; }
     let accepted = false;
     let duplicate;
@@ -260,13 +277,13 @@ export class Sessions {
       session.runs.push(run);
       accepted = true;
     });
-    if (duplicate) return this.duplicate(value.runs.find(item => item.id === duplicate.id), hash, actor);
+    if (duplicate) return this.duplicate(value.runs.find(item => item.id === duplicate.id), hash, actor, target);
     if (accepted && run.state === 'active') this.dispatch(id, run);
     else if (accepted && this.shared) await this.drain(id);
     return publicRun(runFor(value, run.id));
   }
-  duplicate(run, hash, actor) {
-    if (this.shared && (run.author?.id !== actor.id || (run.taskHash || taskHash(run.task)) !== hash)) throw new ServiceError(409, 'Request ID already belongs to a different actor or task.');
+  duplicate(run, hash, actor, repository) {
+    if (this.shared && (run.author?.id !== actor.id || (run.taskHash || taskHash(run.task)) !== hash || repository && run.repository !== repository)) throw new ServiceError(409, 'Request ID already belongs to a different actor or task.');
     return publicRun(run);
   }
   dispatch(id, run) {
@@ -284,6 +301,12 @@ export class Sessions {
       const update = async () => {
         let terminal = false;
         try {
+          if (event.type === 'sdk-session') {
+            if (this.active.get(key) !== placeholder) return;
+            if (typeof event.id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(event.id)) throw new ServiceError(503, 'SDK file session unavailable.');
+            await this.artifacts.registerSDK({ sessionId: id, runId: run.id, generation, actor: this.shared ? run.author : standalone, shared: this.shared, active: () => this.active.get(key)?.generation === generation, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(run.author) } : {}) }, event.id);
+            return;
+          }
           await this.store.change(id, session => {
             const current = runFor(session, run.id);
             if (this.active.get(key) !== placeholder) return;
@@ -306,6 +329,7 @@ export class Sessions {
             } else return;
           });
         } catch (error) {
+          if (event.type === 'sdk-session') throw error;
           if (error instanceof ServiceError && error.status === 503 && error.message === 'Content redaction unavailable.') throw error;
           return;
         }
@@ -379,6 +403,7 @@ export class Sessions {
     });
     const handle = this.active.get(key);
     if (handle) { handle.cancelled = true; cancel(handle); this.active.delete(key); }
+    if (this.worktree?.cancel) await this.worktree.cancel({ sessionId: id, runId, generation: existing.generation || 0, actor });
     await this.drain(id);
     return publicRun(runFor(value, runId));
   }

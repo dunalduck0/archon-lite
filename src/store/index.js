@@ -1,7 +1,7 @@
 import { mkdir, readdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { PostgresStore } from './postgres/index.js';
-import { ServiceError, validId, protect, publicSession, protectPR, protectFollow, followTransition } from './common.js';
+import { ServiceError, validId, protect, publicSession, protectPR, protectFollow, followTransition, sdkFileScope, sdkFileRegistration, sdkFileRun, sdkFileEntry, sdkFileActor } from './common.js';
 import { discover, discoveryOptions } from './discovery.js';
 import { protectArtifact } from '../artifacts/index.js';
 
@@ -21,6 +21,15 @@ const prLock = (key, operation) => {
   next.finally(() => { if (prLocks.get(key) === next) prLocks.delete(key); }).catch(() => {});
   return next;
 };
+async function atomicRename(io, from, to) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await io.rename(from, to); }
+    catch (error) {
+      if (!['EPERM', 'EBUSY'].includes(error.code) || attempt === 4) throw error;
+      await new Promise(resolve => setTimeout(resolve, 20 * 2 ** attempt));
+    }
+  }
+}
 
 export function createStore({ backend = 'disk', url, directory = 'c5-data', timeout, redactor } = {}) {
   if (!['disk', 'postgres'].includes(backend)) throw new Error('STORE_BACKEND must be disk or postgres.');
@@ -82,7 +91,7 @@ export class Store {
       }
       const safe = await Promise.all(entries.map(entry => protectPR(entry, this.redactor)));
       await (this.io.write || this.io.writeFile)(`${this.prPath()}.tmp`, JSON.stringify(safe, null, 2), { encoding: 'utf8', flag: 'w' });
-      await this.io.rename(`${this.prPath()}.tmp`, this.prPath());
+      await atomicRename(this.io, `${this.prPath()}.tmp`, this.prPath());
     } catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
   }
   async prReaderAccess(scope, operation) {
@@ -173,6 +182,37 @@ export class Store {
     const value = await this.raw(scope.sessionId, true);
     return (value.artifacts || []).find(item => item.id === id);
   }
+  async sdkFileRegister(scope, sdkSessionId, options) {
+    sdkFileRegistration(scope, sdkSessionId, options);
+    return prLock(`sdk-files:${resolve(this.directory)}`, () => this.change(scope.sessionId, async session => {
+      if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+      const run = session.runs.find(item => item.id === scope.runId);
+      sdkFileRun(run, scope);
+      if (scope.shared && !scope.checkAdmission) throw new ServiceError(403, 'SDK file admission is required.');
+      const entries = session.sdkFiles || (session.sdkFiles = []);
+      const prior = entries.find(item => item.sdkSessionId === sdkSessionId);
+      if (prior) {
+        if (prior.runId !== scope.runId || prior.actor?.id !== scope.actor.id) throw new ServiceError(409, 'SDK session ID already belongs to another run or author.');
+        return sdkFileEntry(prior);
+      }
+      const files = (await this.io.readdir(this.directory)).filter(name => name.endsWith('.json'));
+      for (const name of files) {
+        if (name === `${scope.sessionId}.json`) continue;
+        const other = await this.raw(name.slice(0, -5), true);
+        if (other.sdkFiles?.some(item => item.sdkSessionId === sdkSessionId)) throw new ServiceError(409, 'SDK session ID already belongs to another run or author.');
+      }
+      const entry = { sessionId: scope.sessionId, runId: scope.runId, sdkSessionId, actor: sdkFileActor(scope.shared ? run.author : { id: 'operator', login: 'Standalone operator' }), createdAt: new Date().toISOString() };
+      entries.push(entry);
+      return sdkFileEntry(entry);
+    }).then(value => value.sdkFiles.find(item => item.sdkSessionId === sdkSessionId)));
+  }
+  async sdkFileList(scope) {
+    sdkFileScope(scope);
+    if (typeof scope.checkAdmission === 'function') await scope.checkAdmission();
+    if (scope.shared && !scope.actor?.id) throw new ServiceError(403, 'An admitted actor is required.');
+    const value = await this.raw(scope.sessionId, true);
+    return (value.sdkFiles || []).filter(item => !scope.runId || item.runId === scope.runId).map(sdkFileEntry);
+  }
   path(id) {
     if (!validId(id)) throw idError();
     return join(this.directory, `${id}.json`);
@@ -192,7 +232,7 @@ export class Store {
       const { pullRequests, ...session } = value;
       const safe = await protectedValue(session, this.redactor);
       await (this.io.write || this.io.writeFile)(`${path}.tmp`, JSON.stringify(safe, null, 2), { encoding: 'utf8', flag: 'w' });
-      await this.io.rename(`${path}.tmp`, path);
+      await atomicRename(this.io, `${path}.tmp`, path);
     } catch (error) { if (error instanceof ServiceError) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
   }
   lock(id, operation) {
@@ -244,6 +284,7 @@ export class Store {
         if (value.updatedAt === previous.updatedAt && (JSON.stringify(value.runs) !== JSON.stringify(previous.runs) || JSON.stringify(value.turnHolder) !== JSON.stringify(previous.turnHolder) || JSON.stringify(value.notes) !== JSON.stringify(previous.notes))) value.updatedAt = new Date().toISOString();
         const safe = await protectedValue(value, this.redactor);
         for (const [index, artifact] of (previous.artifacts || []).entries()) if (JSON.stringify(artifact) !== JSON.stringify(safe.artifacts?.[index])) throw new ServiceError(409, 'Artifacts are immutable.');
+        for (const [index, entry] of (previous.sdkFiles || []).entries()) if (JSON.stringify(entry) !== JSON.stringify(safe.sdkFiles?.[index])) throw new ServiceError(409, 'SDK file registry is immutable.');
         for (const [index, note] of (previous.notes || []).entries()) if (JSON.stringify(note) !== JSON.stringify(safe.notes?.[index])) throw new ServiceError(409, 'Session notes are append-only.');
         await this.commit(id, safe);
         return structuredClone(safe);

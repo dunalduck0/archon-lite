@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { ServiceError, redact, sanitized, taskHash, validId } from '../store/common.js';
+import { sdkFiles, sdkFileOpen, sdkFileReader } from './files.js';
+export { sdkHome, sdkFileKind, sdkFileHeaders, sdkFilePolicy } from './files.js';
 
 const failure = (status, message) => new ServiceError(status, message);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -89,7 +92,7 @@ export const metadata = value => {
   return entry;
 };
 export class Artifacts {
-  constructor(store, redactor) { this.store = store; this.redactor = redactor || store?.redactor; }
+  constructor(store, redactor, { baseDirectory = resolve(process.env.DATA_DIR || 'c5-data', 'sdk') } = {}) { this.store = store; this.redactor = redactor || store?.redactor; this.baseDirectory = baseDirectory; }
   currentRedactor() { return this.redactor?.get ? this.redactor.get() || this.store?.redactor : this.redactor || this.store?.redactor; }
   async create(input, scope) {
     artifactArguments(input, ['requestId', 'title', 'type', 'content']);
@@ -113,4 +116,25 @@ export class Artifacts {
     if (!value) throw failure(404, 'Artifact not found.');
     return publicArtifact(await protectArtifact(value, this.currentRedactor()));
   }
+  async registerSDK(scope, sdkSessionId, options) {
+    if (!this.store.sdkFileRegister) throw failure(503, 'SDK file registry unavailable.');
+    return this.store.sdkFileRegister(scope, sdkSessionId, options);
+  }
+  async listSDK(scope) {
+    if (!this.store.sdkFileList) throw failure(503, 'SDK file registry unavailable.');
+    return this.store.sdkFileList(sdkFileReader(scope));
+  }
+  async listFiles(scope) {
+    const registrations = await this.listSDK(scope);
+    return sdkFiles(this.baseDirectory, registrations);
+  }
+  async openFile(scope, fileId, mode) {
+    const registrations = await this.listSDK(scope);
+    return sdkFileOpen(this.baseDirectory, registrations, fileId, mode);
+  }
+  async readFile(scope, fileId, mode) { return this.openFile(scope, fileId, mode); }
+  async listSDKFiles(scope) { return this.listFiles(scope); }
+  async readSDKFile(scope, fileId, mode) { return this.openFile(scope, fileId, mode); }
+  async registerSDKSession(scope, sdkSessionId, options) { return this.registerSDK(scope, sdkSessionId, options); }
+  async openSDKFile(scope, fileId, mode) { return this.openFile(scope, fileId, mode); }
 }

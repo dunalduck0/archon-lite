@@ -56,8 +56,29 @@ export function publicRun(run) {
   return { ...value, ...(followId ? { following: true } : {}) };
 }
 export function publicSession(value) {
-  const { artifacts, pullRequests, prFollows, ...session } = value;
+  const { artifacts, pullRequests, prFollows, sdkFiles, ...session } = value;
   return { ...session, runs: value.runs?.map(publicRun), ...(value.notes ? { notes: value.notes.map(note => { const { contentHash, ...publicNote } = note; return publicNote; }) } : {}) };
+}
+export const sdkFileActor = value => value?.id ? { id: value.id, ...(value.login ? { login: value.login } : {}) } : undefined;
+export const sdkFileID = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(value);
+export function sdkFileScope(scope) {
+  if (!scope?.sessionId || !scope?.actor?.id) throw new ServiceError(403, 'SDK file runtime scope is required.');
+  if (!validId(scope.sessionId) || scope.runId !== undefined && !validId(scope.runId)) throw new ServiceError(400, 'Invalid session or run ID.');
+}
+export function sdkFileRegistration(scope, sdkSessionId, options) {
+  sdkFileScope(scope);
+  if (!scope.runId) throw new ServiceError(403, 'SDK file runtime scope is required.');
+  if (!sdkFileID(sdkSessionId)) throw new ServiceError(400, 'Invalid SDK session ID.');
+  if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || Object.keys(options).some(key => !['generation'].includes(key)))) throw new ServiceError(403, 'SDK file runtime scope cannot be changed.');
+  if (options?.generation !== undefined && options.generation !== (scope.generation || 0)) throw new ServiceError(409, 'SDK file runtime scope is stale.');
+}
+export function sdkFileRun(run, scope) {
+  if (!run) throw new ServiceError(404, 'Session or run not found.');
+  if ((run.generation || 0) !== (scope.generation || 0) || scope.shared && run.author?.id !== scope.actor.id || !scope.shared && scope.actor.id !== 'operator' || scope.active && !scope.active()) throw new ServiceError(409, 'SDK file runtime scope is stale.');
+  if (run.state !== 'active') throw new ServiceError(409, 'SDK file runtime scope is stale.');
+}
+export function sdkFileEntry(value) {
+  return { sessionId: value.sessionId, runId: value.runId, sdkSessionId: value.sdkSessionId, actor: sdkFileActor(value.actor), createdAt: value.createdAt };
 }
 export const followDue = now => new Date((typeof now === 'function' ? now() : now ?? Date.now()) + 30000).toISOString();
 export function followTransition(run, previous, follow, now) {

@@ -26,3 +26,26 @@ test('A-01 IDs are rejected and absent sessions are not found', async t => {
   await assert.rejects(store.load('missing'), /not found/);
   await assert.rejects(store.create({ id: 'invalid space' }), /Invalid session/);
 });
+
+test('A-01 transient atomic replacement retries without weakening persistent failures', async t => {
+  const path = await temporary(t);
+  let attempts = 0;
+  const store = new Store(path);
+  const rename = store.io.rename;
+  store.io.rename = async (...args) => {
+    attempts++;
+    if (attempts <= 2) throw Object.assign(new Error('temporary lock'), { code: attempts === 1 ? 'EPERM' : 'EBUSY' });
+    return rename(...args);
+  };
+  const session = await store.create({ id: 'retry' });
+  assert.equal(attempts, 3);
+  assert.equal((await store.load(session.id)).id, 'retry');
+  let failed = 0;
+  store.io.rename = async () => { failed++; throw Object.assign(new Error('persistent lock'), { code: 'EPERM' }); };
+  await assert.rejects(store.change(session.id, value => { value.runs.push({ id: 'uncommitted' }); }), /Storage unavailable/);
+  assert.equal(failed, 5);
+  assert.deepEqual((await store.load(session.id)).runs, []);
+  store.io.rename = async () => { throw Object.assign(new Error('not transient'), { code: 'EIO' }); };
+  await assert.rejects(store.change(session.id, value => { value.runs.push({ id: 'uncommitted' }); }), /Storage unavailable/);
+  assert.deepEqual((await store.load(session.id)).runs, []);
+});

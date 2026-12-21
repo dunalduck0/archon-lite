@@ -1,5 +1,6 @@
 import { ServiceError, validId, redact } from '../../store/common.js';
 import { Memory } from '../../memory/index.js';
+import { registerWorktreeTools } from '../worktree.js';
 
 const field = (args, names) => {
   for (const name of names) if (args[name] !== undefined) return args[name];
@@ -24,7 +25,9 @@ const publicNote = note => {
   return value;
 };
 
-export function createAgentTools({ sessions, sessionId, runId, generation = 0, actor }) {
+export const register = registerWorktreeTools;
+
+export function createAgentTools({ sessions, sessionId, runId, generation = 0, actor, worktree = sessions?.worktree }) {
   const scoped = async () => sessions.toolScope(sessionId, runId, generation, actor);
   const operation = async (name, handler) => {
     try { return await handler(); }
@@ -115,5 +118,12 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       ...['create', 'update'].map(name => ({ name: `memory_${name}`, description: `${name === 'create' ? 'Create' : 'Update'} shared redacted Memory; the runtime binds author and source run. Identical request retries replay.`, parameters: { type: 'object', properties: { id: string, requestId: string, text: string }, required: name === 'create' ? ['requestId', 'text'] : ['id', 'requestId', 'text'], additionalProperties: false }, handler: args => operation(`memory_${name}`, async () => memory.write(name, args, await memoryScope())) }))
     );
   }
+  if (worktree) tools.push(...register(worktree, async () => {
+    if (sessions.worktreeScope) return sessions.worktreeScope(sessionId, runId, generation, actor);
+    await scoped();
+    const session = await sessions.load(sessionId);
+    const run = session.runs.find(item => item.id === runId);
+    return { sessionId, runId, generation, actor, ...(run?.repository ? { repository: run.repository } : {}), active: () => scoped().then(() => true, () => false) };
+  }));
   return tools;
 }

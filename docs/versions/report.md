@@ -144,3 +144,11 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 
 - 2026-12-21: implemented read-only follow preflight, exact head/PR inventory and sanitized per-account stored grant expiry. Offline 112/112, typecheck and whitespace passed; independent quality/security review approved, including the grant-expiry race fix.
 - Real owned Ubuntu PostgreSQL preflight returned `grant_unavailable` (expected exit 1), `ready: true`, preserved volume `c5-postgres-c5-78dc4bdcc6094e38b08bc9308f4ac5b0-data`, and both stored grant expiries; no GitHub mutation or sign-in was issued. Bob manual sign-in queued for morning; Alice remains blocked at the token limit.
+
+## Independent v1 continuation
+
+- 2026-12-21: T-21 grant-free follow runner passed protected local HTTP and real Sessions/Store with stand-in SDK/GitHub for Bob and Alice; `65683ef` published, CI `50775748471` green.
+- M-23–M-25: durable SDK registry, merged admitted file tree, stable collision names and static Markdown/HTML/image handling; explicit legacy typed artifacts remain separate/redacted. Real owned Ubuntu PostgreSQL passed registry immutability, competing Stores and Bob reader scope. Disposable Edge opened SDK Markdown/HTML/images, exercised Preview/Code and verified inert rendering, safe links and unredacted source.
+- M-26–M-27: System/Light/Dark synchronized before first paint, across two tabs and OS changes; AA palettes, responsive keyboard-accessible rail, account/logout and stored PR indicators passed disposable Edge.
+- M-28–M-29: original run repository binding and isolated retained worktrees; fixed commands use non-root `node:24-bookworm`, no network, credentials or Docker socket. Real owned Ubuntu Docker verified Alice/Bob separate disposable Git fixtures, Bob retained edits across new worktree instance/container, fixed status/diff/test/build/typecheck and UID `1000:1000`. No GitHub write or grant. Offline 133/134 passed (one Windows Docker skip); typecheck and disposable Edge passed. A subsequent Windows rerun exposed transient `EPERM` replacement failures in T-21 Bob; disk atomic rename now bounds retries for `EPERM`/`EBUSY`, preserving persistent failures.
+- Deferred: M-21 Bob live sign-in and M-22 Alice live merge remain human-gated; no fresh DEVICE sign-in was issued. Independent full-target v1 conformance remains unclaimed.

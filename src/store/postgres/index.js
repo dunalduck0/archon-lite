@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash, protectPR, protectFollow, followTransition } from '../common.js';
+import { ServiceError, validId, protect, publicSession, protectMemory, publicMemory, sanitized, taskHash, protectPR, protectFollow, followTransition, sdkFileScope, sdkFileRegistration, sdkFileRun, sdkFileEntry } from '../common.js';
 import { discover, discoveryOptions } from '../discovery.js';
 import { protectArtifact } from '../../artifacts/index.js';
 
@@ -33,6 +33,7 @@ ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS queue_order bigint;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS generation integer NOT NULL DEFAULT 0;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS task_hash text;
 ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS follow_id text;
+ALTER TABLE c5_runs ADD COLUMN IF NOT EXISTS repository text;
 CREATE UNIQUE INDEX IF NOT EXISTS c5_runs_session_id_idx ON c5_runs(session_id,id);
 CREATE TABLE IF NOT EXISTS c5_events (
   run_id text NOT NULL REFERENCES c5_runs(id) ON DELETE CASCADE, seq integer NOT NULL CHECK (seq > 0),
@@ -51,6 +52,12 @@ CREATE TABLE IF NOT EXISTS c5_artifacts (
   actor_id text NOT NULL, actor_login text, title text NOT NULL, type text NOT NULL CHECK (type IN ('markdown','json')),
   content text NOT NULL, title_hash text NOT NULL, content_hash text NOT NULL, created_at timestamptz NOT NULL,
   ordinal bigserial NOT NULL, UNIQUE (session_id,run_id,operation,request_id), UNIQUE (session_id,ordinal),
+  FOREIGN KEY (session_id,run_id) REFERENCES c5_runs(session_id,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS c5_sdk_files (
+  sdk_session_id text PRIMARY KEY, session_id text NOT NULL REFERENCES c5_sessions(id) ON DELETE CASCADE,
+  run_id text NOT NULL, actor_id text NOT NULL, actor_login text, created_at timestamptz NOT NULL,
+  ordinal bigserial NOT NULL, UNIQUE (session_id,run_id,sdk_session_id),
   FOREIGN KEY (session_id,run_id) REFERENCES c5_runs(session_id,id) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS c5_memory_entries (
@@ -122,6 +129,7 @@ function runFrom(row) {
   if (row.generation) run.generation = row.generation;
   if (row.task_hash) run.taskHash = row.task_hash;
   if (row.follow_id) run.followId = row.follow_id;
+  if (row.repository) run.repository = row.repository;
   return run;
 }
 function sessionFrom(row) { return { id: row.id, createdAt: row.created_at.toISOString(), runs: [], ...(row.turn_id !== null && row.turn_id !== undefined ? { turnHolder: { id: row.turn_id, ...(row.turn_login !== null ? { login: row.turn_login } : {}) } } : {}), ...(row.creator_id ? { creator: { id: row.creator_id, ...(row.creator_login ? { login: row.creator_login } : {}) } } : {}), ...(row.updated_at ? { updatedAt: row.updated_at.toISOString() } : {}) }; }
@@ -395,6 +403,34 @@ export class PostgresStore {
       return result.rowCount ? protectArtifact(artifactFrom(result.rows[0]), this.redactor) : undefined;
     }, true);
   }
+  async sdkFileRegister(scope, sdkSessionId, options) {
+    sdkFileRegistration(scope, sdkSessionId, options);
+    return this.transaction(async client => {
+      await this.artifactSession(client, scope, true);
+      const run = await client.query('SELECT author_id,author_login,state,generation FROM c5_runs WHERE id=$1 AND session_id=$2', [scope.runId, scope.sessionId]);
+      if (!run.rowCount) throw missing();
+      const current = run.rows[0];
+      sdkFileRun({ state: current.state, generation: current.generation, author: current.author_id ? { id: current.author_id } : undefined }, scope);
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`sdk-file:${sdkSessionId}`]);
+      const prior = await client.query('SELECT * FROM c5_sdk_files WHERE sdk_session_id=$1', [sdkSessionId]);
+      if (prior.rowCount) {
+        const value = prior.rows[0];
+        if (value.session_id !== scope.sessionId || value.run_id !== scope.runId || value.actor_id !== scope.actor.id) throw new ServiceError(409, 'SDK session ID already belongs to another run or author.');
+        return sdkFileEntry({ sessionId: value.session_id, runId: value.run_id, sdkSessionId: value.sdk_session_id, actor: { id: value.actor_id, ...(value.actor_login ? { login: value.actor_login } : {}) }, createdAt: value.created_at.toISOString() });
+      }
+      const value = { sessionId: scope.sessionId, runId: scope.runId, sdkSessionId, actor: scope.shared ? { id: current.author_id, ...(current.author_login ? { login: current.author_login } : {}) } : { id: 'operator', login: 'Standalone operator' }, createdAt: new Date().toISOString() };
+      await client.query('INSERT INTO c5_sdk_files (sdk_session_id,session_id,run_id,actor_id,actor_login,created_at) VALUES ($1,$2,$3,$4,$5,$6)', [sdkSessionId, scope.sessionId, scope.runId, scope.actor.id, scope.actor.login ?? null, value.createdAt]);
+      return value;
+    });
+  }
+  async sdkFileList(scope) {
+    sdkFileScope(scope);
+    return this.transaction(async client => {
+      await this.artifactSession(client, scope);
+      const result = await client.query('SELECT * FROM c5_sdk_files WHERE session_id=$1 AND ($2::text IS NULL OR run_id=$2) ORDER BY ordinal', [scope.sessionId, scope.runId || null]);
+      return result.rows.map(row => sdkFileEntry({ sessionId: row.session_id, runId: row.run_id, sdkSessionId: row.sdk_session_id, actor: { id: row.actor_id, ...(row.actor_login ? { login: row.actor_login } : {}) }, createdAt: row.created_at.toISOString() }));
+    }, true);
+  }
   async memoryRead(id) {
     if (!validId(id)) throw invalid();
     const result = await this.query('SELECT * FROM c5_memory_entries WHERE id=$1', [id]);
@@ -558,11 +594,12 @@ export class PostgresStore {
         const old = previous.get(run.id);
         await this.prFollowTransition(client, { ...run, sessionId: id }, old);
         if (!old) {
-          await client.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,reason,created_at,author_id,author_login,queue_order,generation,task_hash) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)',
-            [run.id, id, ordinal, run.requestId ?? null, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, run.author?.id ?? null, run.author?.login ?? null, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null]);
-        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation', 'taskHash', 'followId'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
+          await client.query('INSERT INTO c5_runs (id,session_id,ordinal,request_id,task,state,mode,reason,created_at,author_id,author_login,queue_order,generation,task_hash,repository) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)',
+            [run.id, id, ordinal, run.requestId ?? null, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, run.author?.id ?? null, run.author?.login ?? null, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null, run.repository ?? null]);
+        } else if (['requestId', 'task', 'state', 'mode', 'reason', 'createdAt', 'author', 'queueOrder', 'generation', 'taskHash', 'followId', 'repository'].some(key => JSON.stringify(run[key]) !== JSON.stringify(old[key]))) {
           if (run.requestId !== old.requestId) throw conflict();
           if (JSON.stringify(run.author) !== JSON.stringify(old.author)) throw conflict();
+          if (run.repository !== old.repository) throw conflict();
           await client.query('UPDATE c5_runs SET task=$2,state=$3,mode=$4,reason=$5,created_at=$6,ordinal=$7,queue_order=$8,generation=$9,task_hash=$10,follow_id=$11 WHERE id=$1',
             [run.id, run.task, run.state, run.mode, run.reason ?? null, run.createdAt, ordinal, run.queueOrder ?? null, run.generation ?? 0, run.taskHash ?? null, run.followId ?? null]);
         } else if (ordinal !== before.runs.indexOf(old)) {

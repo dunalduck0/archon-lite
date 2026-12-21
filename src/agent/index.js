@@ -1,6 +1,7 @@
 import { fixtureStart } from './fixture/index.js';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 
 const failure = 'Agent execution failed. Please retry with a new task.';
 const timeout = (promise, ms = 15000) => {
@@ -14,6 +15,7 @@ const reason = (error) => {
   if (/timeout/i.test(message)) return 'Copilot SDK unavailable: runtime startup timed out.';
   return 'Copilot SDK unavailable: runtime startup failed.';
 };
+const authorDirectory = (base, id) => join(resolve(base), `author-${createHash('sha256').update(id).digest('hex')}`);
 
 export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(process.env.DATA_DIR || 'c5-data', 'sdk'), fixtureDelay = 900, fixtureFail = '', shared = false, identity } = {}) {
   if (!['auto', 'sdk', 'fixture'].includes(mode)) throw new Error('AGENT_MODE must be auto, sdk or fixture.');
@@ -50,14 +52,15 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
     if (entry) { await entry.opening; return entry.client; }
     entry = { version }; clients.set(id, entry);
     entry.opening = (async () => {
-      if (typeof sdk === 'function') entry.client = sdk({ gitHubToken: credential.token, useLoggedInUser: false }, id);
-      else if (sdk?.forAuthor) entry.client = sdk.forAuthor(id, { gitHubToken: credential.token, useLoggedInUser: false });
+      const directory = authorDirectory(baseDirectory, id);
+      if (typeof sdk === 'function') entry.client = sdk({ gitHubToken: credential.token, useLoggedInUser: false, baseDirectory: directory }, id);
+      else if (sdk?.forAuthor) entry.client = sdk.forAuthor(id, { gitHubToken: credential.token, useLoggedInUser: false, baseDirectory: directory });
       else if (sdk?.[id]) entry.client = sdk[id];
       else if (sdk) throw new Error('usable credentials not found');
       else {
         const { CopilotClient } = await import('@github/copilot-sdk');
-        await mkdir(baseDirectory, { recursive: true });
-        entry.client = new CopilotClient({ mode: 'empty', baseDirectory, useLoggedInUser: false, gitHubToken: credential.token, logLevel: 'error' });
+        await mkdir(directory, { recursive: true });
+        entry.client = new CopilotClient({ mode: 'empty', baseDirectory: directory, useLoggedInUser: false, gitHubToken: credential.token, logLevel: 'error' });
       }
       await timeout(entry.client.start());
       if (typeof entry.client.getAuthStatus === 'function') {
@@ -106,7 +109,7 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
   function start(task, emit, author, tools) {
     let handle;
     let stopped = false;
-    const send = event => { if (!stopped) emit(event); };
+    const send = event => { if (!stopped) return emit(event); };
     if (selected.mode === 'fixture') handle = fixtureStart(task, send, fixtureDelay, fixtureFail, tools);
     else {
       let session;
@@ -138,6 +141,7 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
             systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}. Do not access repositories or perform external actions.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
           });
           if (stopped) { await session.abort?.(); return; }
+          if (session.sessionId) await send({ type: 'sdk-session', id: session.sessionId });
           session.on?.(event => {
             if (event.type === 'assistant.message_delta' && typeof event.data?.deltaContent === 'string') deltas += event.data.deltaContent;
             if (event.type === 'assistant.message') flush();

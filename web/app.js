@@ -1,12 +1,30 @@
 import { renderArtifact } from './assets/artifacts.js';
+import { renderFiles, renderFile, fileAPI, fileRoute } from './assets/files.js';
 
 const content = document.querySelector('#content');
 const error = document.querySelector('#error');
+const rail = document.querySelector('#rail');
+const railToggle = document.querySelector('#rail-toggle');
+const railAccount = document.querySelector('#rail-account');
 let current;
 let revision = 0;
 let pending = false;
 let shared = false;
 let identity;
+let filesPending = false;
+let lastFiles = 0;
+let railManual = false;
+const narrow = window.matchMedia('(max-width: 760px)');
+function railVisible() { return document.body.dataset.rail ? document.body.dataset.rail === 'expanded' : !narrow.matches; }
+function syncRail() {
+  const open = railVisible();
+  railToggle.textContent = open ? 'Collapse navigation' : 'Expand navigation';
+  railToggle.setAttribute('aria-expanded', String(open));
+}
+railToggle.addEventListener('click', () => { railManual = true; document.body.dataset.rail = railVisible() ? 'collapsed' : 'expanded'; syncRail(); });
+if (narrow.addEventListener) narrow.addEventListener('change', () => { if (!railManual) syncRail(); });
+else if (narrow.addListener) narrow.addListener(() => { if (!railManual) syncRail(); });
+syncRail();
 function requestId() {
   if (typeof crypto.randomUUID === 'function') return crypto.randomUUID();
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -23,6 +41,71 @@ async function api(path, method = 'GET', data) {
   return body;
 }
 function button(text, action, className) { const value = node('button', text, className); value.type = 'button'; value.addEventListener('click', action); return value; }
+function avatar(actor) {
+  const name = actor?.login || actor?.id || 'Operator';
+  const value = node('span', undefined, 'avatar'); value.dataset.avatar = actor?.id || 'operator'; value.title = name; value.setAttribute('role', 'img'); value.setAttribute('aria-label', name);
+  const initials = name.trim().split(/[\s_-]+/).filter(Boolean).slice(0, 2).map(part => part[0].toUpperCase()).join('') || '?';
+  const fallback = node('span', initials); fallback.setAttribute('aria-hidden', 'true'); value.append(fallback);
+  const url = typeof actor?.avatarUrl === 'string' && /^https:\/\/avatars\.githubusercontent\.com\/[A-Za-z0-9_./?=&%-]+$/.test(actor.avatarUrl) ? actor.avatarUrl : /^\d{1,20}$/.test(actor?.id || '') ? `https://avatars.githubusercontent.com/u/${actor.id}?s=64&v=4` : '';
+  if (url) {
+    const image = node('img'); image.src = url; image.alt = ''; image.width = 32; image.height = 32; image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error', () => image.remove()); value.append(image);
+  }
+  return value;
+}
+function renderRail() {
+  railAccount.replaceChildren();
+  const home = rail.querySelector('#rail-home');
+  home.setAttribute('aria-current', location.pathname === '/' ? 'page' : 'false');
+  if (!shared) {
+    railAccount.append(node('p', 'Standalone operator', 'muted'));
+    return;
+  }
+  const actor = identity.actor;
+  const name = actor.login || actor.id;
+  railAccount.append(node('p', `Actor: ${name}`), node('p', `Admitted roster: ${identity.roster.map(item => item.login || item.id).join(', ')}`, 'muted'));
+  const toggle = button('', () => { const open = menu.hidden; menu.hidden = !open; toggle.setAttribute('aria-expanded', String(open)); }, 'account-toggle');
+  toggle.setAttribute('aria-label', `Account: ${name}`); toggle.setAttribute('aria-expanded', 'false'); toggle.setAttribute('aria-controls', 'account-menu'); toggle.setAttribute('aria-haspopup', 'true');
+  toggle.append(avatar(actor), node('span', name));
+  const menu = node('div', undefined, 'account-menu'); menu.id = 'account-menu'; menu.hidden = true;
+  const escape = event => { if (event.key === 'Escape' && !menu.hidden) { event.preventDefault(); menu.hidden = true; toggle.setAttribute('aria-expanded', 'false'); toggle.focus(); } };
+  toggle.addEventListener('keydown', escape); menu.addEventListener('keydown', escape);
+  menu.append(node('p', name, 'account-login'));
+  menu.append(button('Theme', () => { const selected = rail.querySelector('[data-theme-choice][aria-pressed=true]') || rail.querySelector('[data-theme-choice]'); selected?.focus(); }));
+  menu.append(button('Sign out', async () => {
+    try { await api('/auth/logout', 'POST', {}); current = undefined; content.replaceChildren(); location.assign('/'); } catch (e) { showError(e.message); }
+  }));
+  for (const item of railAccount.children) item.dataset.identity = 'true';
+  for (const item of [toggle, menu]) item.dataset.identity = 'true';
+  railAccount.append(toggle, menu);
+}
+function dateTime(value) {
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return;
+  const time = node('time'); time.dateTime = value; time.textContent = new Date(value).toLocaleString(); time.title = value; return time;
+}
+function homeIndicators(session) {
+  const indicators = node('div', undefined, 'session-indicators');
+  const state = node('span', `State: ${session.status || 'empty'}`, 'session-state'); state.dataset.sessionState = session.status || 'empty'; indicators.append(state);
+  const activity = node('span', 'Last activity: ', 'muted'); const time = dateTime(session.activityAt); if (time) activity.append(time); else activity.append(node('span', 'unknown')); indicators.append(activity);
+  if (session.creator) indicators.append(node('span', `Creator: ${session.creator.login || session.creator.id}`, 'muted'));
+  const participants = node('span', undefined, 'session-participants');
+  for (const participant of session.participants || []) {
+    const item = avatar(participant); item.dataset.participant = participant.id; item.setAttribute('aria-label', `Member avatar: ${participant.login || participant.id}`); participants.append(item);
+  }
+  if (participants.children.length) indicators.append(participants);
+  const marks = node('span', undefined, 'session-pr-marks'); marks.setAttribute('aria-label', 'Pull requests'); indicators.append(marks);
+  return { indicators, marks };
+}
+async function homePRs(session, marks, active) {
+  try {
+    const value = await api(`/api/sessions/${session.id}/pull-requests`);
+    if (!active() || !marks.isConnected) return;
+    for (const item of value.pullRequests || []) {
+      const status = prStatus(item); const dot = node('span', undefined, `pr-dot pr-${status}`); dot.dataset.prStatus = status;
+      dot.title = `PR ${item.pr?.number || ''}: ${status}`.replace(' :', ':'); dot.setAttribute('role', 'img'); dot.setAttribute('aria-label', dot.title); marks.append(dot);
+    }
+  } catch (e) { if (active() && marks.isConnected && e.status === 503) { const dot = node('span', 'PRs unavailable', 'muted'); dot.dataset.prStatus = 'unavailable'; marks.append(dot); } }
+}
 function mode(run) {
   const label = node('small', run.mode === 'fixture' ? `Fixture mode — ${run.reason}` : `SDK mode — ${run.reason}`, 'muted');
   return label;
@@ -136,9 +219,25 @@ function renderSession(value) {
 async function refresh() {
   if (!current || pending) return;
   pending = true;
-  try { const data = await api(`/api/sessions/${current}`); renderSession(data); await renderPRs(current); showError(''); }
+  try { const data = await api(`/api/sessions/${current}`); renderSession(data); await renderPRs(current); if (content.querySelector('#files-panel')?.hidden === false) await refreshFiles(current); showError(''); }
   catch (e) { if (shared && (e.status === 401 || e.status === 403)) { current = undefined; content.replaceChildren(); location.reload(); return; } showError(e.message); }
   finally { pending = false; }
+}
+async function refreshFiles(id) {
+  const panel = content.querySelector('#files-panel');
+  if (!panel || panel.hidden || filesPending || Date.now() - lastFiles < 1500) return;
+  filesPending = true;
+  try {
+    const data = await api(fileAPI(id));
+    if (current !== id || !panel.isConnected) return;
+    const snapshot = JSON.stringify(data.files || []);
+    if (panel.dataset.snapshot === snapshot) return;
+    panel.dataset.snapshot = snapshot;
+    const area = renderFiles(document, data.files || [], id);
+    for (const link of area.querySelectorAll('a')) safeLink(link);
+    panel.replaceChildren(ordinaryLink('All files', `/sessions/${id}/files`), area);
+  } catch (e) { if (current === id && panel.isConnected) { if (e.status === 401 || e.status === 403) throw e; panel.replaceChildren(node('p', e.message, 'muted')); } }
+  finally { filesPending = false; lastFiles = Date.now(); }
 }
 async function renderPRs(id) {
   const area = content.querySelector('#pull-requests');
@@ -226,7 +325,9 @@ async function home() {
       list.replaceChildren();
       for (const session of data.sessions) {
         const entry = node('li'); const link = node('a', session.title === session.id ? `Session ${session.id}` : session.title);
-        link.href = `/sessions/${session.id}`; entry.append(link); list.append(entry);
+        link.href = `/sessions/${session.id}`; const { indicators, marks } = homeIndicators(session);
+        entry.append(link, indicators); list.append(entry);
+        homePRs(session, marks, () => mark === latest);
       }
       if (!data.sessions.length) list.append(node('li', query.size ? 'No matching sessions.' : 'No sessions yet.'));
       showError('');
@@ -239,8 +340,17 @@ async function home() {
 }
 async function session(id) {
   current = id;
+  lastFiles = 0;
   content.replaceChildren(node('h2', 'Session'), node('p', id, 'muted'));
   const artifacts = node('a', 'Artifacts'); artifacts.href = `/sessions/${id}/artifacts`; content.append(artifacts);
+  const panel = node('section'); panel.id = 'files-panel'; panel.hidden = true;
+  const files = button('Files', () => {
+    const open = panel.hidden; panel.hidden = !open; files.setAttribute('aria-expanded', String(open));
+    if (open) { lastFiles = 0; refreshFiles(id); }
+  });
+  files.setAttribute('aria-controls', panel.id); files.setAttribute('aria-expanded', 'false');
+  panel.append(ordinaryLink('All files', `/sessions/${id}/files`));
+  content.append(files, panel);
   const prs = node('section'); prs.id = 'pull-requests'; prs.hidden = true; content.append(prs);
   if (shared) {
     const turn = node('p', 'Turn holder: unclaimed', 'muted'); turn.id = 'turn';
@@ -264,6 +374,49 @@ async function session(id) {
   await refresh();
 }
 function ordinaryLink(text, href) { const link = node('a', text); link.href = href; return link; }
+function safeLink(target, rel = 'noopener noreferrer') { target.target = '_blank'; target.rel = rel; return target; }
+function fileSelector(value) { try { return decodeURIComponent(value); } catch { return value; } }
+async function fileList(id) {
+  content.replaceChildren(node('h2', 'SDK Files'), ordinaryLink('Session', `/sessions/${id}`));
+  const data = await api(fileAPI(id));
+  const area = renderFiles(document, data.files || [], id);
+  for (const link of area.querySelectorAll('a')) safeLink(link);
+  content.append(area);
+}
+async function fileDetail(id, selector) {
+  content.replaceChildren(node('h2', 'SDK File'), ordinaryLink('Files', `/sessions/${id}/files`), ordinaryLink('Session', `/sessions/${id}`));
+  const value = fileSelector(selector);
+  const response = await fetch(fileAPI(id, value, 'preview'));
+  let file;
+  if (response.ok && response.headers.get('content-type')?.startsWith('image/')) {
+    const data = await api(fileAPI(id));
+    file = (data.files || []).find(item => item.id === value || item.path === value || item.displayName === value);
+    if (!file) throw new Error('SDK file not found.');
+  } else {
+    file = await response.json();
+    if (!response.ok) { const issue = new Error(file.error || 'Service unavailable.'); issue.status = response.status; throw issue; }
+  }
+  const name = file.displayName || file.name || value;
+  content.querySelector('h2').textContent = name;
+  content.append(node('p', `${file.path || name} · ${file.actor?.login || file.actor?.id || 'unknown'} · ${file.modifiedAt || ''}`, 'muted'));
+  const source = file.kind === 'image' ? fileAPI(id, file.id || value, 'source') : `${fileRoute(id, file.id || value)}?mode=source`;
+  const body = renderFile(document, file, source);
+  if (['markdown', 'html'].includes(file.kind)) {
+    const controls = node('div', undefined, 'file-modes'); controls.setAttribute('role', 'group'); controls.setAttribute('aria-label', 'File view');
+    const raw = node('pre', file.content); raw.id = 'file-code'; raw.hidden = true;
+    const preview = button('Preview', () => show(false)); const code = button('Code', () => show(true));
+    preview.setAttribute('aria-pressed', 'true'); code.setAttribute('aria-pressed', 'false');
+    const children = [...body.children].filter(item => item.tagName !== 'A' || item.textContent !== 'Source');
+    const show = rawMode => {
+      for (const item of children) item.hidden = rawMode;
+      raw.hidden = !rawMode; preview.setAttribute('aria-pressed', String(!rawMode)); code.setAttribute('aria-pressed', String(rawMode));
+    };
+    controls.append(preview, code); content.append(controls); body.append(raw);
+    if (new URL(location.href).searchParams.get('mode') === 'source') show(true);
+  }
+  for (const link of body.querySelectorAll('a')) safeLink(link);
+  content.append(body);
+}
 function artifactAttribution(value) {
   const area = node('p', `Actor: ${value.actor?.login || value.actor?.id || 'unknown'} · Run: ${value.runId} · Created: ${value.createdAt}`, 'muted');
   return area;
@@ -296,23 +449,14 @@ async function route() {
   const mark = ++revision;
   const match = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})$/);
   const artifacts = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})\/artifacts(?:\/([A-Za-z0-9_-]{1,80}))?$/);
+  const files = location.pathname.match(/^\/sessions\/([A-Za-z0-9_-]{1,80})\/files(?:\/(.+))?$/);
   current = undefined;
   showError('');
   try {
     try { identity = await api('/api/identity'); shared = true; } catch (e) { if (e.status !== 404) throw e; }
-    if (!shared) document.querySelector('header p').textContent = 'Standalone operator mode';
-    if (shared) {
-      const header = document.querySelector('header');
-      header.querySelectorAll('[data-identity]').forEach(item => item.remove());
-      const actor = node('p', `Actor: ${identity.actor.login || identity.actor.id}`);
-      const roster = node('p', `Admitted roster: ${identity.roster.map(item => item.login || item.id).join(', ')}`);
-      const signout = button('Sign out', async () => {
-        try { await api('/auth/logout', 'POST', {}); current = undefined; content.replaceChildren(); location.assign('/'); } catch (e) { showError(e.message); }
-      });
-      for (const item of [actor, roster, signout]) item.dataset.identity = 'true';
-      header.append(actor, roster, signout);
-    }
-    if (match) await session(match[1]); else if (artifacts) { if (artifacts[2]) await artifactDetail(artifacts[1], artifacts[2]); else await artifactList(artifacts[1]); } else if (location.pathname === '/') await home(); else throw new Error('Not found.'); if (mark !== revision) return;
+    if (!shared) document.querySelector('#mode').textContent = 'Standalone operator mode';
+    renderRail();
+    if (match) await session(match[1]); else if (artifacts) { if (artifacts[2]) await artifactDetail(artifacts[1], artifacts[2]); else await artifactList(artifacts[1]); } else if (files) { if (files[2]) await fileDetail(files[1], files[2]); else await fileList(files[1]); } else if (location.pathname === '/') await home(); else throw new Error('Not found.'); if (mark !== revision) return;
   }
   catch (e) { showError(e.message); }
 }

@@ -16,10 +16,12 @@ export async function pullRequestsIntegration(url) {
   const sql = new pg.Client({ connectionString: url });
   const alice = { id: `pr-alice-${randomUUID()}`, login: 'PR Alice' };
   const bob = { id: `pr-bob-${randomUUID()}`, login: 'PR Bob' };
+  const identityA = new Identity(first, { credentials: { [alice.id]: 'fixture', [bob.id]: 'fixture' } });
+  const identityB = new Identity(second, { credentials: { [alice.id]: 'fixture', [bob.id]: 'fixture' } });
   const adapter = { select: () => ({ mode: 'fixture' }), start() { return { cancel() {} }; } };
   const github = createPRSimulator();
-  const a = new Sessions(first, adapter, { shared: true, identity: new Identity(first), githubPR: github });
-  const b = new Sessions(second, adapter, { shared: true, identity: new Identity(second), githubPR: github });
+  const a = new Sessions(first, adapter, { shared: true, identity: identityA, githubPR: github });
+  const b = new Sessions(second, adapter, { shared: true, identity: identityB, githubPR: github });
   let server; const browserTokens = []; const tokens = new Map();
   try {
     await first.init(); await second.init(); await sql.connect(); await first.admit(alice); await first.admit(bob);
@@ -79,7 +81,7 @@ export async function pullRequestsIntegration(url) {
     requested = false;
     const lost = await a.pullRequests.reviewRequest({ ...review, requestId: 'm09-loss' }, reviewScope);
     assert.equal(lost.state, 'pending');
-    const restored = new Sessions(second, adapter, { shared: true, identity: new Identity(second), githubPR: github });
+    const restored = new Sessions(second, adapter, { shared: true, identity: identityB, githubPR: github });
     await restored.init();
     assert.equal((await sql.query('SELECT state FROM c5_pull_requests WHERE id=$1', [lost.id])).rows[0].state, 'confirmed');
     assert.equal(posts, 2);
@@ -97,7 +99,7 @@ export async function pullRequestsIntegration(url) {
     const mergePending = await a.pullRequests.merge(mergeInput, mergeScope);
     assert.equal(mergePending.state, 'pending');
     assert.equal((await sql.query('SELECT state FROM c5_pull_requests WHERE id=$1', [mergePending.id])).rows[0].state, 'pending');
-    const mergeRestored = new Sessions(second, adapter, { shared: true, identity: new Identity(second), githubPR: github });
+    const mergeRestored = new Sessions(second, adapter, { shared: true, identity: identityB, githubPR: github });
     await mergeRestored.init();
     assert.equal((await sql.query('SELECT state,data FROM c5_pull_requests WHERE id=$1', [mergePending.id])).rows[0].state, 'confirmed');
     assert.equal((await sql.query('SELECT data FROM c5_pull_requests WHERE id=$1', [mergePending.id])).rows[0].data.mergedSha, 'c'.repeat(40));
@@ -117,8 +119,8 @@ export async function pullRequestsIntegration(url) {
     assert.equal((await sql.query("SELECT count(*)::int AS count FROM c5_pull_requests WHERE operation='pr_repair' AND session_id=$1", [repairId])).rows[0].count, 4);
     const followCalls = [];
     const followAdapter = { select: () => ({ mode: 'fixture' }), start(task, cb, actor) { const call = { task, cb, actor }; followCalls.push(call); return { cancel() { call.cancelled = true; } }; } };
-    const fa = new Sessions(first, followAdapter, { shared: true, identity: new Identity(first), githubPR: github });
-    const fb = new Sessions(second, followAdapter, { shared: true, identity: new Identity(second), githubPR: github });
+    const fa = new Sessions(first, followAdapter, { shared: true, identity: identityA, githubPR: github });
+    const fb = new Sessions(second, followAdapter, { shared: true, identity: identityB, githubPR: github });
     const followId = (await fa.create(alice)).id;
     const followRun = await fa.submit(followId, 'M-16 SQL follow', 'm16-follow', alice);
     const followScope = await fa.prReviewScope(followId, followRun.id, 0, alice);
@@ -142,7 +144,7 @@ export async function pullRequestsIntegration(url) {
     assert.equal((await fa.load(followId)).runs[0].state, 'waiting');
     await fa.stop(followId, followRun.id, alice);
     assert.equal((await sql.query('SELECT state FROM c5_pr_follows WHERE id=$1', [competingFollow[0].id])).rows[0].state, 'cancelled');
-    const restoredFollow = new Sessions(second, followAdapter, { shared: true, identity: new Identity(second), githubPR: github });
+    const restoredFollow = new Sessions(second, followAdapter, { shared: true, identity: identityB, githubPR: github });
     await restoredFollow.init();
     assert.equal((await fa.load(followId)).runs[0].state, 'stopped');
     await assert.rejects(restoredFollow.resume(followId, followRun.id, bob), error => error.status === 403);
@@ -299,6 +301,12 @@ export async function artifactsIntegration(url) {
     const json = `{"nested":[{"password":"plain","${secret}":"${other}","safe":"yes"}],"token":"plain"}`;
     const args = input('same', `Title ${secret}`, 'json', json);
     const scope = { sessionId: a, runId: run.id, generation: 0, actor: alice, shared: true, checkAdmission: true };
+    const sdkId = `sdk-${randomUUID()}`;
+    const registration = await Promise.all([first.sdkFileRegister(scope, sdkId), second.sdkFileRegister(scope, sdkId)]);
+    assert.deepEqual(registration[0], registration[1]);
+    assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_sdk_files WHERE sdk_session_id=$1', [sdkId])).rows[0].count, 1);
+    assert.equal((await second.sdkFileList({ sessionId: a, actor: bob, shared: true, checkAdmission: true }))[0].actor.id, alice.id);
+    assert.equal((await sql.query('SELECT session_id,run_id,actor_id FROM c5_sdk_files WHERE sdk_session_id=$1', [sdkId])).rows[0].run_id, run.id);
     const competing = await Promise.allSettled([tool(aliceTool, 'artifact_create')(args), new Artifacts(second).create(args, scope)]);
     assert.ok(competing.every(item => item.status === 'fulfilled'));
     const firstArtifact = competing[0].value;
@@ -376,6 +384,9 @@ export async function artifactsIntegration(url) {
     assert.equal((await tool(recovered, 'artifact_create')(args)).id, firstArtifact.id);
     await assert.rejects(tool(recovered, 'artifact_create')(input('same', `Title ${other}`, 'json', json)), status(409));
     assert.equal((await sql.query('SELECT count(*)::int AS count FROM c5_artifacts WHERE session_id=$1', [a])).rows[0].count, 2);
+    const sdkBobRun = await independent.submit(b, 'SDK Bob', 'sdk-bob', bob);
+    const sdkBobScope = { sessionId: b, runId: sdkBobRun.id, generation: 0, actor: bob, shared: true, checkAdmission: true };
+    await assert.rejects(second.sdkFileRegister(sdkBobScope, sdkId), error => error.status === 409);
   } finally {
     if (server) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
     await sql.query('DROP TRIGGER IF EXISTS c5_artifact_rollback ON c5_artifacts; DROP FUNCTION IF EXISTS c5_artifact_rollback()').catch(() => {});

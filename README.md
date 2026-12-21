@@ -1,7 +1,7 @@
 # archon-lite
 Compact, local-first, Linux-first coding-agent harness running 24/7 on Ubuntu 26 Server (sessions-only), accessed via browser over LAN / Tailscale HTTPS.
 
-This branch implements v0.8 PR lifecycle status, configured reviewer requests, gated explicit merge and bounded repair, retaining v0.7 PR delivery, v0.6 session artifacts, v0.5 shared PostgreSQL Memory and session agent tools, v0.4 shared identity, explicit v0.1 Windows disk behavior and v0.2 Ubuntu disk hosting. Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
+This branch implements v0.9 opt-in PR following and Alice gated automatic merge, retaining v0.8 PR lifecycle status, configured reviewer requests, explicit merge and bounded repair, v0.7 PR delivery, v0.6 session artifacts, v0.5 shared PostgreSQL Memory and session agent tools, v0.4 shared identity, explicit v0.1 Windows disk behavior and v0.2 Ubuntu disk hosting. Independent v1 work adds SDK files, theme/navigation and isolated worktrees. Each version's working design lives at `docs/design-docs/design.md` and grows toward the read-only v1.0 target in [`docs/target/`](docs/target/README.md).
 
 ## v0.1 local setup
 
@@ -108,3 +108,5 @@ Use `--account bob` or `--account alice` to preflight only that account when the
 npm run test:ubuntu -- --live-follow-bob --id <owned-deployment-id> --head c5/existing-bob --sha <40-hex-sha>
 npm run test:ubuntu -- --live-follow-alice --id <owned-deployment-id> --head c5/existing-alice --sha <40-hex-sha>
 ```
+
+Worktree execution is opt-in through `WORKTREE_SOURCES` (JSON mapping each allowed repository to an operator-owned checkout). It never runs builds or tests on the host; fixed commands use the disposable `node:24-bookworm` container, UID `1000:1000`, no network, no credentials or Docker socket. Real owned Ubuntu proof can run `node scripts/worktree-proof.js /home/copilot-dev/arena/c5/<owned-deployment-id>` from transferred source; it verifies separate Alice/Bob Git fixtures, retained Bob edits across restart, fixed status/diff/test/build/typecheck, and owned cleanup without contacting GitHub.

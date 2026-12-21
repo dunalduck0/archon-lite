@@ -1,0 +1,316 @@
+import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { ServiceError, redact, validId } from '../store/common.js';
+
+const defaults = { '51274745': 'dunalduck0/archon-lite-arena', dunalduck0: 'dunalduck0/archon-lite-arena', alice: 'dunalduck0/archon-lite-arena', '371530974': 'dunalduck2/archon-lite-arena-bob', dunalduck2: 'dunalduck2/archon-lite-arena-bob', bob: 'dunalduck2/archon-lite-arena-bob' };
+const managed = 'meiyang_microsoft/archon-lite-arena-bob';
+const operations = {
+  status: ['git', 'status', '--short'],
+  diff: ['git', 'diff', '--no-ext-diff', '--no-textconv', '--'],
+  test: ['npm', 'test'],
+  typecheck: ['npm', 'run', 'typecheck'],
+  build: ['npm', 'run', 'build']
+};
+const fail = (status, message) => new ServiceError(status, message);
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const repo = value => typeof value === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value) && value.split('/').every(part => part !== '.' && part !== '..' && !part.startsWith('.') && !part.endsWith('.'));
+const actorFor = actor => actor?.id && typeof actor.id === 'string' && validId(actor.id) ? { id: actor.id, ...(typeof actor.login === 'string' && validId(actor.login) ? { login: actor.login } : {}) } : null;
+const same = (a, b) => a === b || process.platform === 'win32' && a.toLowerCase() === b.toLowerCase();
+const contained = (root, path) => { const value = relative(root, path); return value === '' || value !== '..' && !value.startsWith(`..${sep}`) && !isAbsolute(value); };
+const keyFor = scope => {
+  if (!validId(scope?.sessionId) || !validId(scope?.runId)) throw fail(400, 'Invalid worktree session or run ID.');
+  return `${scope.sessionId}:${scope.runId}`;
+};
+const identifier = scope => createHash('sha256').update(keyFor(scope)).digest('hex').slice(0, 40);
+const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_CONFIG_COUNT: '0' };
+const limit = (value, maximum = 65536) => value.length > maximum ? `${value.slice(0, maximum)}\n[output truncated]` : value;
+const clean = value => typeof value === 'string' ? redact(limit(value)) : '';
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const json = value => { if (!value) return {}; try { return JSON.parse(value); } catch { return {}; } };
+const configured = (value, fallback) => value === undefined ? fallback : value;
+const owners = new Map();
+
+function command(executable, args, options = {}) {
+  const child = spawn(executable, args, { cwd: options.cwd, env: options.env || gitEnv, stdio: ['ignore', 'pipe', 'pipe'], shell: false, windowsHide: true });
+  let stdout = ''; let stderr = ''; let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; child.kill('SIGKILL'); }, options.timeout ?? 30000);
+  const append = (value, data) => (value + data.toString()).slice(-70000);
+  child.stdout?.on('data', data => { stdout = append(stdout, data); });
+  child.stderr?.on('data', data => { stderr = append(stderr, data); });
+  return new Promise((resolveResult, reject) => {
+    child.once('error', error => { clearTimeout(timer); reject(error); });
+    child.once('close', code => { clearTimeout(timer); resolveResult({ code: timedOut ? null : code, stdout, stderr, timedOut }); });
+  });
+}
+function fromOrigin(value) {
+  if (typeof value !== 'string') return null;
+  const url = value.trim();
+  if (/^https?:\/\/github\.com\//i.test(url)) {
+    try { const parsed = new URL(url); if (parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) return null; return parsed.pathname.replace(/^\/|\.git$|\/$/gi, '').toLowerCase(); } catch { return null; }
+  }
+  const match = /^(?:git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+\/[^/]+?)(?:\.git)?$/i.exec(url);
+  return match ? match[1].toLowerCase() : null;
+}
+function field(value, key) { return value instanceof Map ? value.get(key) : object(value) ? value[key] : undefined; }
+async function pathCheck(path) {
+  if (typeof path !== 'string' || !path || !isAbsolute(path)) throw fail(503, 'Worktree source is unavailable.');
+  const value = resolve(path);
+  const current = await realpath(value).catch(() => { throw fail(503, 'Worktree source is unavailable.'); });
+  if (!same(current, value)) throw fail(503, 'Worktree source is unavailable.');
+  const entry = await lstat(value);
+  if (!entry.isDirectory() || entry.isSymbolicLink()) throw fail(503, 'Worktree source is unavailable.');
+  return value;
+}
+async function rootCheck(path) {
+  let current = path;
+  while (true) {
+    const found = await lstat(current).catch(() => null);
+    if (found) {
+      if (found.isSymbolicLink() || !found.isDirectory()) throw fail(503, 'Worktree root is unavailable.');
+      if (!same(await realpath(current), current)) throw fail(503, 'Worktree root is unavailable.');
+      return;
+    }
+    const parent = dirname(current);
+    if (parent === current) throw fail(503, 'Worktree root is unavailable.');
+    current = parent;
+  }
+}
+async function sourcePath(configuration, repository) {
+  const source = field(configuration, repository);
+  const path = object(source) ? source.path || source.checkout || source.mirror : source;
+  if (typeof path !== 'string' || !isAbsolute(path)) throw fail(503, 'Worktree source is unavailable.');
+  const value = await pathCheck(path);
+  const gitDir = join(value, '.git');
+  const gitEntry = await lstat(gitDir).catch(() => null);
+  if (gitEntry?.isSymbolicLink()) throw fail(503, 'Worktree source is unavailable.');
+  if (gitEntry?.isFile()) throw fail(503, 'Worktree source is unavailable.');
+  const bare = await command('git', ['-C', value, 'rev-parse', '--is-bare-repository']);
+  if (bare.code !== 0 || !['true', 'false'].includes(bare.stdout.trim()) || bare.stdout.trim() === 'false' && !gitEntry?.isDirectory()) throw fail(503, 'Worktree source is unavailable.');
+  const origin = await command('git', ['-C', value, 'remote', 'get-url', 'origin']);
+  if (origin.code === 0 && fromOrigin(origin.stdout.trim()) !== repository.toLowerCase()) throw fail(503, 'Worktree source does not match the run repository.');
+  const head = await command('git', ['-C', value, 'rev-parse', '--verify', 'HEAD']);
+  if (head.code !== 0 || !/^[0-9a-f]{40,64}$/i.test(head.stdout.trim())) throw fail(503, 'Worktree source is unavailable.');
+  return value;
+}
+async function inspect(path, root = path) {
+  const entry = await lstat(path);
+  if (entry.isSymbolicLink()) {
+    const target = await readlink(path);
+    if (isAbsolute(target) || !contained(root, resolve(dirname(path), target))) throw fail(503, 'Worktree contains an escaping link.');
+    const targetPath = await realpath(path).catch(() => { throw fail(503, 'Worktree contains an escaping link.'); });
+    if (!contained(root, targetPath)) throw fail(503, 'Worktree contains an escaping link.');
+    return;
+  }
+  if (entry.isDirectory()) for (const name of await readdir(path)) await inspect(join(path, name), root);
+}
+async function inspectTrackedLinks(tree) {
+  const index = await command('git', ['-C', tree, 'ls-files', '--stage', '-z']);
+  if (index.code !== 0) throw fail(503, 'Worktree is unavailable.');
+  for (const line of index.stdout.split('\0')) {
+    if (!line) continue;
+    const match = /^(120000) [0-9a-f]+ \d+\t(.+)$/i.exec(line);
+    if (!match) continue;
+    const path = resolve(tree, match[2]);
+    if (!contained(tree, path)) throw fail(503, 'Worktree contains an escaping link.');
+    const target = await readlink(path).catch(() => readFile(path, 'utf8').catch(() => ''));
+    if (!target || isAbsolute(target) || !contained(tree, resolve(dirname(path), target))) throw fail(503, 'Worktree contains an escaping link.');
+    const real = await realpath(path).catch(() => null);
+    if (real && !contained(tree, real)) throw fail(503, 'Worktree contains an escaping link.');
+  }
+}
+async function writable(path, root = path) {
+  const entry = await lstat(path);
+  if (entry.isSymbolicLink()) return;
+  if (entry.isDirectory()) {
+    if (path !== join(root, '.git') && !contained(join(root, '.git'), path)) await chmod(path, 0o777);
+    for (const name of await readdir(path)) await writable(join(path, name), root);
+  } else if (!contained(join(root, '.git'), path)) await chmod(path, 0o666);
+}
+export function dockerArguments(args, context, { image = 'node:24-bookworm', memory = '512m', cpus = '1', pids = 128, uid = '1000:1000' } = {}) {
+  if (typeof image !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,199}$/.test(image) || !/^\d{1,5}:\d{1,5}$/.test(uid) || uid.split(':').some(value => Number(value) === 0) || !/^\d{1,4}m$/.test(memory) || !/^\d+(\.\d+)?$/.test(cpus) || Number(cpus) <= 0 || !Number.isSafeInteger(pids) || pids < 1 || pids > 1024) throw fail(503, 'Worktree container configuration is unavailable.');
+  return ['run', '--rm', '--name', context.name, '--label', `archon-lite-worktree=${context.id}`, '--user', uid, '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777', '--memory', memory, '--cpus', cpus, '--pids-limit', String(pids), '--workdir', '/workspace', '--env', 'HOME=/tmp', '--env', 'npm_config_cache=/tmp/npm-cache', '--env', 'GIT_CONFIG_COUNT=1', '--env', 'GIT_CONFIG_KEY_0=safe.directory', '--env', 'GIT_CONFIG_VALUE_0=/workspace', '--volume', `${context.path}:/workspace:rw`, image, ...args];
+}
+export function createDockerAdapter({ timeout = 120000, command: invoke = command, ...config } = {}) {
+  if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 600000) throw fail(503, 'Worktree container configuration is unavailable.');
+  return {
+    async run(args, context) { return invoke('docker', dockerArguments(args, context, config), { timeout, env: process.env }); },
+    async remove(name) { return invoke('docker', ['rm', '--force', name], { timeout: 15000, env: process.env }); }
+  };
+}
+
+export function createWorktree(options = {}) {
+  const root = resolve(configured(options.root, process.env.WORKTREE_ROOT || resolve(process.env.DATA_DIR || 'c5-data', 'worktrees')));
+  const sources = configured(options.sources, json(process.env.WORKTREE_SOURCES));
+  const allowed = configured(options.repositories, json(process.env.WORKTREE_REPOSITORIES));
+  const repositoryDefaults = { ...defaults, ...configured(options.repositoryDefaults, json(process.env.WORKTREE_REPOSITORIES_DEFAULT)) };
+  const runner = options.docker || options.runner || options.adapter || createDockerAdapter(options.container);
+  const inFlight = new Map(); const cancelled = new Map(); const allocations = new Map();
+  const binding = (scope, input = {}, previous) => {
+    if (!object(input) || Object.keys(input).some(key => key !== 'repository')) throw fail(403, 'Worktree inputs cannot change scope or paths.');
+    keyFor(scope);
+    const actor = actorFor(scope.actor);
+    if (!actor) throw fail(403, 'Worktree author is required.');
+    if (previous && (previous.actor && previous.actor.id !== actor.id || previous.sessionId !== undefined && previous.sessionId !== scope.sessionId || previous.runId !== undefined && previous.runId !== scope.runId)) throw fail(409, 'Worktree binding is immutable.');
+    if (previous?.repository !== undefined && (input.repository !== undefined && String(input.repository).toLowerCase() !== String(previous.repository).toLowerCase() || scope.repository !== undefined && String(scope.repository).toLowerCase() !== String(previous.repository).toLowerCase())) throw fail(409, 'Worktree binding is immutable.');
+    const names = [actor.id, actor.login].filter(Boolean).map(name => name.toLowerCase());
+    const name = names.find(name => field(repositoryDefaults, name));
+    const fallback = name ? field(repositoryDefaults, name) : undefined;
+    const configuredList = names.map(name => field(allowed, name)).find(Boolean);
+    const allowlist = configuredList === undefined ? fallback ? [fallback] : [] : Array.isArray(configuredList) ? configuredList : [];
+    if (allowlist.some(value => !repo(value) || value === managed)) throw fail(503, 'Worktree repository configuration is unavailable.');
+    const repository = input.repository !== undefined ? input.repository : scope.repository !== undefined ? scope.repository : previous?.repository !== undefined ? previous.repository : fallback;
+    if (input.repository !== undefined && (!repo(input.repository) || input.repository === managed || !allowlist.some(value => value.toLowerCase() === input.repository.toLowerCase()))) throw fail(403, 'Repository is not authorized for this author.');
+    if (scope.repository !== undefined && (!repo(scope.repository) || scope.repository === managed || !allowlist.some(value => value.toLowerCase() === scope.repository.toLowerCase()))) throw fail(403, 'Repository is not authorized for this author.');
+    if (!repo(repository) || repository === managed || !allowlist.some(value => value.toLowerCase() === repository.toLowerCase())) throw fail(403, 'Repository is not authorized for this author.');
+    const canonical = allowlist.find(value => value.toLowerCase() === repository.toLowerCase());
+    if (previous?.repository !== undefined && previous.repository.toLowerCase() !== canonical.toLowerCase()) throw fail(409, 'Worktree binding is immutable.');
+    return { sessionId: scope.sessionId, runId: scope.runId, actor, repository: canonical };
+  };
+  const active = async (scope, generation) => {
+    if (generation !== undefined && (scope.generation || 0) !== generation || cancelled.get(keyFor(scope)) === (scope.generation || 0)) throw fail(409, 'Agent worktree scope is stale.');
+    if (scope.active) {
+      try { if (!await scope.active()) throw fail(409, 'Agent worktree scope is stale.'); }
+      catch (error) { if (error instanceof ServiceError) throw error; throw fail(503, 'Worktree scope is unavailable.'); }
+    }
+  };
+  const entry = scope => join(root, 'allocations', identifier(scope));
+  async function readBinding(path) {
+    const value = await readFile(join(path, 'binding.json'), 'utf8').catch(() => null);
+    if (!value) return null;
+    try { return JSON.parse(value); } catch { throw fail(503, 'Worktree binding is unavailable.'); }
+  }
+  async function allocate(scope, input = {}) {
+    const value = binding(scope, input);
+    await active(scope);
+    const path = entry(scope); const tree = join(path, 'tree');
+    const key = keyFor(scope);
+    if (allocations.has(key)) {
+      const previous = await allocations.get(key);
+      if (previous.binding.repository !== value.repository || previous.binding.actor.id !== value.actor.id) throw fail(409, 'Worktree binding is immutable.');
+      return previous;
+    }
+    const promise = (async () => {
+      await rootCheck(root);
+      await mkdir(root, { recursive: true, mode: 0o700 });
+      if (!(await lstat(root)).isDirectory() || (await lstat(root)).isSymbolicLink()) throw fail(503, 'Worktree root is unavailable.');
+      await mkdir(join(root, 'allocations'), { recursive: true, mode: 0o700 });
+      const current = await readBinding(path);
+      if (current) binding(scope, {}, current);
+      else {
+        try { await mkdir(path, { mode: 0o700 }); }
+        catch (error) { if (error.code !== 'EEXIST') throw fail(503, 'Worktree allocation is unavailable.'); }
+        const existing = await readBinding(path);
+        if (existing) binding(scope, {}, existing);
+        else await writeFile(join(path, 'binding.json'), JSON.stringify(value), { flag: 'wx' }).catch(async error => { if (error.code !== 'EEXIST') throw fail(503, 'Worktree binding is unavailable.'); const latest = await readBinding(path); if (!latest) throw fail(503, 'Worktree binding is unavailable.'); binding(scope, {}, latest); });
+      }
+      const source = await sourcePath(sources, value.repository);
+      const ready = await stat(join(path, 'ready')).catch(() => null);
+      if (ready?.isFile()) {
+        const treeStat = await lstat(tree).catch(() => null);
+        if (!treeStat?.isDirectory() || treeStat.isSymbolicLink()) throw fail(503, 'Worktree is unavailable.');
+        await inspect(tree); await inspectTrackedLinks(tree);
+        return { path: tree, binding: value };
+      }
+      await mkdir(tree, { recursive: true, mode: 0o700 });
+      const existing = await readdir(tree);
+      if (existing.length) throw fail(503, 'Worktree allocation is incomplete.');
+      const init = await command('git', ['init', '-q', tree]);
+      if (init.code !== 0) throw fail(503, 'Worktree source is unavailable.');
+      const fetch = await command('git', ['-C', tree, 'fetch', '--no-tags', '--no-recurse-submodules', source, 'HEAD']);
+      if (fetch.code !== 0) { await rm(tree, { recursive: true, force: true }); throw fail(503, 'Worktree source is unavailable.'); }
+      const checkout = await command('git', ['-C', tree, '-c', 'core.hooksPath=/dev/null', '-c', 'core.symlinks=true', 'checkout', '--detach', '--quiet', 'FETCH_HEAD']);
+      if (checkout.code !== 0) { await rm(tree, { recursive: true, force: true }); throw fail(503, 'Worktree source is unavailable.'); }
+      await inspect(tree).then(() => inspectTrackedLinks(tree)).catch(async error => { await rm(tree, { recursive: true, force: true }); throw error; });
+      await writable(tree);
+      await writeFile(join(path, 'ready'), 'ready', { flag: 'wx' });
+      return { path: tree, binding: value };
+    })();
+    allocations.set(key, promise);
+    try { return await promise; } finally { if (allocations.get(key) === promise) allocations.delete(key); }
+  }
+  async function execute(scope, operation) {
+    if (!Object.hasOwn(operations, operation)) throw fail(403, 'Worktree operation is not allowed.');
+    const generation = scope?.generation || 0;
+    await active(scope, generation);
+    const value = await allocate(scope);
+    await active(scope, generation);
+    if (operation === 'build') {
+      const text = await readFile(join(value.path, 'package.json'), 'utf8').catch(() => null);
+      let manifest; try { manifest = text && JSON.parse(text); } catch { manifest = null; }
+      if (!manifest?.scripts || typeof manifest.scripts.build !== 'string' || !manifest.scripts.build.trim()) throw fail(400, 'Worktree build script is not present.');
+    }
+    const name = `c5-worktree-${identifier(scope)}-${generation}`;
+    const marker = join(entry(scope), `container-${name}.json`);
+    const running = { name, generation };
+    if (inFlight.has(keyFor(scope))) throw fail(409, 'A worktree operation is already active.');
+    inFlight.set(keyFor(scope), running);
+    owners.set(name, running);
+    try {
+      await writeFile(marker, JSON.stringify({ name, pid: process.pid }), { flag: 'w' });
+      const result = await runner.run(operations[operation], { ...value, id: identifier(scope), name, operation, generation, scope, dockerArgs: dockerArguments(operations[operation], { ...value, id: identifier(scope), name }, options.container) });
+      await active(scope, generation);
+      if (inFlight.get(keyFor(scope)) !== running) throw fail(409, 'Agent worktree scope is stale.');
+      if (!result || result.timedOut) throw fail(503, 'Worktree execution timed out or is unavailable.');
+      if (result.code === null || typeof result.code !== 'number') throw fail(503, 'Worktree execution is unavailable.');
+      if ([125, 126, 127].includes(result.code)) throw fail(503, 'Worktree container startup is unavailable.');
+      return { code: result.code, stdout: clean(result.stdout), stderr: clean(result.stderr) };
+    } catch (error) {
+      if (error instanceof ServiceError) throw error;
+      if (cancelled.get(keyFor(scope)) === generation || scope.active && !await scope.active()) throw fail(409, 'Agent worktree scope is stale.');
+      throw fail(503, 'Worktree execution is unavailable.');
+    } finally {
+      try { const removed = await runner.remove(name); if (!removed || removed.code === 0 || removed.code === 1 && /No such (container|object)/i.test(removed.stderr || '')) await rm(marker, { force: true }); } catch {}
+      if (inFlight.get(keyFor(scope)) === running) inFlight.delete(keyFor(scope));
+      if (owners.get(name) === running) owners.delete(name);
+    }
+  }
+  async function cancel(scope) {
+    const generation = scope?.generation || 0;
+    const key = keyFor(scope);
+    if (cancelled.get(key) !== undefined && cancelled.get(key) > generation) return;
+    cancelled.set(key, generation);
+    const current = inFlight.get(key);
+    if (current?.generation === generation) {
+      try { await runner.remove(current.name); } catch {}
+      if (inFlight.get(key) === current) inFlight.delete(key);
+    }
+  }
+  async function recover() {
+    const names = await readdir(join(root, 'allocations')).catch(error => { if (error.code === 'ENOENT') return []; throw fail(503, 'Worktree recovery is unavailable.'); });
+    for (const id of names) {
+      if (!/^[a-f0-9]{40}$/.test(id)) continue;
+      const value = await readBinding(join(root, 'allocations', id));
+      if (!value || identifier(value) !== id) continue;
+      const directory = join(root, 'allocations', id);
+      for (const file of await readdir(directory)) {
+        if (!file.startsWith(`container-c5-worktree-${id}-`) || !file.endsWith('.json')) continue;
+        const name = file.slice('container-'.length, -'.json'.length);
+        if (owners.has(name)) continue;
+        const marker = await readFile(join(directory, file), 'utf8').catch(() => null);
+        if (!marker) continue;
+        let state; try { state = JSON.parse(marker); } catch { continue; }
+        if (state.name !== name || !Number.isSafeInteger(state.pid) || state.pid <= 0) continue;
+        if (state.pid !== process.pid) { try { process.kill(state.pid, 0); continue; } catch (error) { if (error.code !== 'ESRCH') continue; } }
+        try { const removed = await runner.remove(name); if (!removed || removed.code === 0 || removed.code === 1 && /No such (container|object)/i.test(removed.stderr || '')) await rm(join(directory, file), { force: true }); } catch {}
+      }
+    }
+  }
+  return { bind: binding, allocate, ensure: allocate, execute, cancel, recover, register: scope => registerWorktreeTools({ execute }, scope), operations: Object.keys(operations) };
+}
+
+export function registerWorktreeTools(worktree, scope) {
+  return Object.keys(operations).map(name => ({
+    name: `worktree_${name}`, description: `Run fixed ${name} in the disposable non-root worktree container; no shell, paths or network.`, parameters: { type: 'object', properties: {}, additionalProperties: false },
+    handler: async args => {
+      if (!object(args) || Object.keys(args).length) throw fail(403, 'Worktree arguments are not allowed.');
+      let value;
+      try { value = typeof scope === 'function' ? await scope() : scope; }
+      catch (error) { if (error instanceof ServiceError) throw error; throw fail(503, 'Worktree scope is unavailable.'); }
+      return worktree.execute(value, name);
+    }
+  }));
+}
+
+export const register = registerWorktreeTools;

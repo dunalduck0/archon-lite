@@ -1,0 +1,108 @@
+import { artifactUrl, renderArtifact } from './artifacts.js';
+
+export const filePreviewPolicy = "default-src 'none'; script-src 'none'; style-src 'none'; img-src 'none'; connect-src 'none'; font-src 'none'; media-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; navigate-to 'none'";
+const node = (document, tag, text) => { const value = document.createElement(tag); if (text !== undefined) value.textContent = text; return value; };
+const attribute = (value, key, data) => value.setAttribute(key, data);
+const escape = value => value.replace(/[&<>"']/g, item => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[item]);
+export const fileUrl = value => artifactUrl(value);
+const allowed = new Set(['html', 'head', 'body', 'title', 'p', 'div', 'span', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'b', 'em', 'i', 'u', 's', 'small', 'mark', 'sub', 'sup', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'pre', 'code', 'blockquote', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'figure', 'figcaption', 'a']);
+const drop = new Set(['script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'template', 'noscript', 'form', 'button', 'input', 'select', 'textarea', 'img', 'video', 'audio', 'source', 'track', 'link', 'meta', 'base']);
+const voids = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'base', 'embed', 'source', 'track']);
+const tokens = /<!--[\s\S]*?-->|<![^>]*>|<\/?([A-Za-z][A-Za-z0-9:-]*)(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?\s*\/?>/g;
+const href = input => {
+  const match = input.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+  if (!match) return null;
+  const value = (match[1] ?? match[2] ?? match[3]).replace(/&(?:amp|lt|gt|quot|apos|#0*39|#x0*27);/gi, item => ({ '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&#39;': "'", '&#x27;': "'" })[item.toLowerCase()]);
+  return fileUrl(value);
+};
+function html(value) {
+  const output = []; const links = []; const seen = new Set(); const stack = [];
+  let start = 0; let blocked = null;
+  const text = value => { if (value && !blocked) output.push(escape(value)); };
+  for (const match of value.matchAll(tokens)) {
+    text(value.slice(start, match.index)); start = match.index + match[0].length;
+    if (!match[1]) continue;
+    const name = match[1].toLowerCase();
+    const closing = match[0].startsWith('</');
+    if (blocked) { if (closing && name === blocked) blocked = null; continue; }
+    if (drop.has(name)) { if (!closing && !voids.has(name) && !match[0].endsWith('/>')) blocked = name; continue; }
+    if (!allowed.has(name)) continue;
+    if (closing) {
+      const index = stack.lastIndexOf(name);
+      if (index < 0) continue;
+      while (stack.length > index) output.push(`</${stack.pop()}>`);
+      continue;
+    }
+    if (name === 'a') {
+      const destination = href(match[0]);
+      if (destination) {
+        if (!seen.has(destination)) { links.push(destination); seen.add(destination); }
+        output.push(`<a href="${escape(destination)}" target="_blank" rel="noopener noreferrer">`);
+        if (!match[0].endsWith('/>')) stack.push(name);
+      }
+      continue;
+    }
+    if (name === 'title' || name === 'head' || name === 'html' || name === 'body') continue;
+    output.push(`<${name}>`);
+    if (!voids.has(name) && !match[0].endsWith('/>')) stack.push(name);
+  }
+  text(value.slice(start));
+  while (stack.length) output.push(`</${stack.pop()}>`);
+  return { body: output.join(''), links };
+}
+export function filePreviewDocument(value) {
+  const safe = html(String(value ?? ''));
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${escape(filePreviewPolicy)}"><meta name="referrer" content="no-referrer"></head><body>${safe.body}</body></html>`;
+}
+export function fileLinks(value) { return html(String(value ?? '')).links; }
+function link(document, label, url) {
+  const value = node(document, 'a', label); attribute(value, 'href', url); attribute(value, 'target', '_blank'); attribute(value, 'rel', 'noopener noreferrer'); return value;
+}
+function ordinary(document, label, url) { const value = node(document, 'a', label); attribute(value, 'href', url); return value; }
+function filePath(file) {
+  if (typeof file === 'string') {
+    if (/^file-[a-f0-9]{64}$/.test(file)) return file;
+    return encodeURIComponent(file);
+  }
+  if (typeof file?.path !== 'string') return encodeURIComponent(file?.id || '');
+  const parts = file.path.split('/');
+  if (file.displayName && file.displayName !== parts.at(-1)) parts[parts.length - 1] = file.displayName;
+  return encodeURIComponent(parts.join('/'));
+}
+export function fileRoute(sessionId, file) { return `/sessions/${encodeURIComponent(sessionId)}/files/${filePath(file)}`; }
+export function fileAPI(sessionId, file, mode) { return `/api/sessions/${encodeURIComponent(sessionId)}/files${file ? `/${filePath(file)}` : ''}${mode ? `?mode=${encodeURIComponent(mode)}` : ''}`; }
+export function renderFiles(document, files, sessionId) {
+  const area = node(document, 'section'); attribute(area, 'id', 'files');
+  const list = node(document, 'ul');
+  for (const file of files) {
+    const row = node(document, 'li');
+    if (file.kind === 'unsupported') row.append(node(document, 'span', file.displayName || file.name));
+    else {
+      const value = ordinary(document, file.displayName || file.name, fileRoute(sessionId, file));
+      attribute(value, 'target', '_blank'); attribute(value, 'rel', 'noopener noreferrer'); row.append(value);
+    }
+    row.append(node(document, 'p', `${file.path} · ${file.actor?.login || file.actor?.id || 'unknown'} · ${file.modifiedAt || ''}`));
+    list.append(row);
+  }
+  if (!files.length) list.append(node(document, 'li', 'No SDK files.'));
+  area.append(list); return area;
+}
+function markdownLinks(value) {
+  if (value.tag === 'a' && value.attrs?.href) { attribute(value, 'target', '_blank'); attribute(value, 'rel', 'noopener noreferrer'); }
+  if (value.children) for (const child of value.children) if (typeof child !== 'string') markdownLinks(child);
+  if (value.querySelectorAll) for (const child of value.querySelectorAll('a')) { child.target = '_blank'; child.rel = 'noopener noreferrer'; }
+}
+export function renderFile(document, file, sourceUrl) {
+  const area = node(document, 'section'); attribute(area, 'id', 'file-content');
+  if (file.kind === 'unsupported') { area.append(node(document, 'p', 'This file is listed only.')); return area; }
+  if (file.kind === 'html') {
+    const frame = node(document, 'iframe'); attribute(frame, 'sandbox', 'allow-popups'); attribute(frame, 'referrerpolicy', 'no-referrer'); attribute(frame, 'title', 'Static HTML preview'); attribute(frame, 'srcdoc', filePreviewDocument(file.content)); area.append(frame);
+    for (const url of fileLinks(file.content)) area.append(link(document, url, url));
+  } else if (file.kind === 'markdown') {
+    const value = renderArtifact(document, { type: 'markdown', content: file.content }); markdownLinks(value); area.append(value);
+  } else if (file.kind === 'image') {
+    const image = node(document, 'img'); attribute(image, 'alt', file.name); attribute(image, 'referrerpolicy', 'no-referrer'); attribute(image, 'src', sourceUrl || fileAPI(file.sessionId, file)); area.append(image);
+  } else area.append(node(document, 'pre', file.content));
+  if (sourceUrl) area.append(link(document, 'Source', sourceUrl));
+  return area;
+}

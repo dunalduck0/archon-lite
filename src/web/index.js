@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ServiceError } from '../sessions/index.js';
 import { browserCookie, cookie } from '../identity/index.js';
+import { sdkFileHeaders } from '../artifacts/files.js';
 
 const web = fileURLToPath(new URL('../../web/', import.meta.url));
 const asyncRoute = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
@@ -23,7 +24,7 @@ export function createApp(sessions, identity) {
   app.use((req, res, next) => {
     res.set('X-Content-Type-Options', 'nosniff');
     res.set('Referrer-Policy', 'no-referrer');
-    res.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    res.set('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' https://avatars.githubusercontent.com; frame-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
     res.set('Cache-Control', 'no-store');
     next();
   });
@@ -90,6 +91,8 @@ export function createApp(sessions, identity) {
     app.get('/sessions/:id', protectedRoute, (req, res) => res.sendFile(join(web, 'index.html')));
     app.get('/sessions/:id/artifacts', protectedRoute, asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id, req.actor); res.sendFile(join(web, 'index.html')); }));
     app.get('/sessions/:id/artifacts/:artifactId', protectedRoute, asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor); res.sendFile(join(web, 'index.html')); }));
+    app.get('/sessions/:id/files', protectedRoute, asyncRoute(async (req, res) => { await sessions.listFiles(req.params.id, req.actor); res.sendFile(join(web, 'index.html')); }));
+    app.get('/sessions/:id/files/:fileId', protectedRoute, asyncRoute(async (req, res) => { await sessions.readFile(req.params.id, req.params.fileId, 'preview', req.actor); res.sendFile(join(web, 'index.html')); }));
     app.use('/api', protectedRoute);
     app.use('/api', (req, res, next) => req.method === 'GET' || req.method === 'HEAD' ? next() : mutation(req, res, next));
     app.get('/api/identity', asyncRoute(async (req, res) => res.json({ actor: req.actor, roster: await identity.roster() })));
@@ -98,6 +101,8 @@ export function createApp(sessions, identity) {
     app.get('/sessions/:id', (req, res) => res.sendFile(join(web, 'index.html')));
     app.get('/sessions/:id/artifacts', asyncRoute(async (req, res) => { await sessions.artifactReader(req.params.id); res.sendFile(join(web, 'index.html')); }));
     app.get('/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => { await sessions.readArtifact(req.params.id, req.params.artifactId); res.sendFile(join(web, 'index.html')); }));
+    app.get('/sessions/:id/files', asyncRoute(async (req, res) => { await sessions.listFiles(req.params.id); res.sendFile(join(web, 'index.html')); }));
+    app.get('/sessions/:id/files/:fileId', asyncRoute(async (req, res) => { await sessions.readFile(req.params.id, req.params.fileId, 'preview'); res.sendFile(join(web, 'index.html')); }));
   }
   app.get('/app.js', (req, res) => res.sendFile(join(web, 'app.js')));
   app.use(express.json({ limit: '16kb' }));
@@ -106,6 +111,14 @@ export function createApp(sessions, identity) {
   app.get('/api/sessions/:id', asyncRoute(async (req, res) => res.json(await sessions.load(req.params.id))));
   app.get('/api/sessions/:id/artifacts', asyncRoute(async (req, res) => res.json({ artifacts: await sessions.listArtifacts(req.params.id, listQuery(req.query), req.actor) })));
   app.get('/api/sessions/:id/artifacts/:artifactId', asyncRoute(async (req, res) => res.json(await sessions.readArtifact(req.params.id, req.params.artifactId, req.actor))));
+  app.get('/api/sessions/:id/files', asyncRoute(async (req, res) => res.json({ files: await sessions.listFiles(req.params.id, req.actor) })));
+  app.get('/api/sessions/:id/files/:fileId', asyncRoute(async (req, res) => {
+    const mode = req.query.mode;
+    if (Object.keys(req.query).some(key => key !== 'mode') || mode !== undefined && !['preview', 'source'].includes(mode)) throw new ServiceError(400, 'Invalid SDK file mode.');
+    const file = await sessions.readFile(req.params.id, req.params.fileId, mode, req.actor);
+    if (file.kind === 'image') { sdkFileHeaders(res, file, mode); res.send(file.content); }
+    else res.json(file);
+  }));
   app.get('/api/sessions/:id/pull-requests', asyncRoute(async (req, res) => {
     if (!sessions.listPullRequests) throw new ServiceError(503, 'Pull requests unavailable.');
     const options = listQuery(req.query, 'pull request');
@@ -113,7 +126,7 @@ export function createApp(sessions, identity) {
   }));
   app.post('/api/sessions/:id/tasks', asyncRoute(async (req, res) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
-    res.status(201).json(await sessions.submit(req.params.id, req.body.task, req.body.requestId, req.actor));
+    res.status(201).json(await sessions.submit(req.params.id, req.body.task, req.body.requestId, req.actor, req.body.repository));
   }));
   app.post('/api/sessions/:id/runs/:run/stop', asyncRoute(async (req, res) => {
     res.json(await sessions.stop(req.params.id, req.params.run, req.actor));
