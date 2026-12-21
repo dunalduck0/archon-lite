@@ -158,6 +158,13 @@ export async function disposablePostgres(port = 4435, ownershipFixture?: string)
       async start() { docker('start', name); await ready(); },
       stop() { docker('stop', '-t', '5', name); },
       async restart() { docker('restart', '-t', '5', name); await ready(); },
+      diagnostics(since: string) {
+        const result = spawnSync('docker', ['logs', '--timestamps', '--since', since, name], {
+          encoding: 'utf8', timeout: 10_000, maxBuffer: 32_768,
+        });
+        assert.ok(result.status === 0 && !result.error, 'bounded owned PostgreSQL logs must be complete');
+        return result.stdout + result.stderr;
+      },
       assertQuiet(values: string[]) {
         const result = spawnSync('docker', ['logs', name], { encoding: 'utf8', timeout: 10_000 });
         assert.equal(result.status, 0, 'owned database logs readable');

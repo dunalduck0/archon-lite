@@ -285,6 +285,12 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       const current = () => validUntil !== undefined && Date.now() < validUntil && fresh();
       return current() ? { actor, generation, current } : undefined;
     },
+    async saveMemory(browser: string, token: string, recovery: string, signal: AbortSignal,
+      operation: Parameters<Grants['saveMemory']>[1]) {
+      const authority = localAuthority(browser, token, recovery, signal);
+      if (!authority?.fresh()) return;
+      return grants.saveMemory({ ...authority, secret: recovery }, operation);
+    },
     async claimSession(browser: string, token: string, recovery: string, id: string, signal: AbortSignal) {
       const authority = localAuthority(browser, token, recovery, signal);
       if (!authority?.fresh()) return false;

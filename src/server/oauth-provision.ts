@@ -1,4 +1,4 @@
-import { installOAuthMemory, oauthMemoryCatalog } from '../conversation/note-store.ts';
+import { installOAuthMemory, oauthMemoryCatalog, upgradeOAuthMemory } from '../conversation/note-store.ts';
 import { installOAuthGrantSchema, readOAuthGrantKey, requireOAuthGrantSchema } from '../conversation/oauth-grant-store.ts';
 import { readDatabaseSettings } from '../conversation/private-input.ts';
 import { acquireWriter } from '../conversation/snapshot-store.ts';
@@ -11,12 +11,14 @@ try {
   const pending = process.argv.length === 3 && process.argv[2] === '--upgrade-pending';
   const controls = process.argv.length === 3 && process.argv[2] === '--upgrade-controls';
   const memory = process.argv.length === 3 && process.argv[2] === '--install-memory';
-  if (!validation && !pending && !controls && !memory && process.argv.length !== 2) throw new Error('Unexpected operands');
+  const memoryUpgrade = process.argv.length === 3 && process.argv[2] === '--upgrade-memory';
+  if (!validation && !pending && !controls && !memory && !memoryUpgrade && process.argv.length !== 2)
+    throw new Error('Unexpected operands');
   const key = await readOAuthGrantKey();
   const writer = await acquireWriter(await readDatabaseSettings());
   try {
     await writer.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-    if (memory) {
+    if (memory || memoryUpgrade) {
       await writer.query('LOCK TABLE ONLY public.c4_membership IN SHARE MODE');
       await requireOAuthWorkspace(writer);
       await requireOAuthGrantSchema(writer, key);
@@ -30,7 +32,8 @@ try {
         count(*) = 2 AND bool_and(workspace_id = 1 AND actor = ANY($1::text[])) AS valid
         FROM public.c4_membership`, [[51274745, 371530974].map(oauthAccountActor)]);
       if (rows[0]?.valid !== true) throw new Error('Incompatible OAuth Memory membership');
-      await installOAuthMemory(writer);
+      if (memoryUpgrade) await upgradeOAuthMemory(writer);
+      else await installOAuthMemory(writer);
     } else if (validation || pending || controls) {
       await requireOAuthWorkspace(writer);
       await requireOAuthGrantSchema(writer, key);
@@ -116,12 +119,13 @@ try {
       await installOAuthPendingSchema(writer.query);
       await requireOAuthPendingSchema(writer.query);
     } else if (controls) await installOAuthControlsSchema(writer.query);
-    else if (!memory) await installOAuthValidationSchema(writer);
+    else if (!memory && !memoryUpgrade) await installOAuthValidationSchema(writer);
     if ((await writer.query('COMMIT')).command !== 'COMMIT') throw new Error('Unconfirmed provision');
   } finally {
     await writer.close();
   }
-  console.log(memory ? 'Private OAuth Memory installation confirmed.' :
+  console.log(memoryUpgrade ? 'Private OAuth Memory receipt upgrade confirmed.' :
+    memory ? 'Private OAuth Memory installation confirmed.' :
     controls ? 'Private OAuth controls upgrade confirmed.' : pending ? 'Private OAuth pending upgrade confirmed.' :
     validation ? 'Private OAuth validation upgrade confirmed.' : 'Private OAuth provision confirmed.');
 } catch {

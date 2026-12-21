@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { Duplex } from 'node:stream';
-import { decodeMemoryInput } from '../conversation/note-store.ts';
+import { decodeMemoryInput, isMemoryKind, maxMemoryEnvelope } from '../conversation/note-store.ts';
 import { type openOAuthWorkspaceReads, sessionIdPattern } from '../conversation/workspace-store.ts';
 import { clearOAuthCookies, decodePendingControl, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
   oauthSessionCookies, type oauthAdmission, type PendingAction } from './oauth-admission.ts';
@@ -24,7 +24,7 @@ const pendingRequests = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/pending-requests
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
 const maxValidationBytes = 256;
 const searchPath = '/api/sessions/search';
-const memoryPath = /^\/api\/oauth\/memory\/(list|detail|history)$/;
+const memoryPath = /^\/api\/oauth\/memory\/(list|detail|history|create|revise|reconcile)$/;
 const maxSearchBytes = 1024;
 const searchType = 'text/plain; charset=utf-8';
 const headers = {
@@ -103,9 +103,12 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const lengths = request['content-length'] ?? [];
     if (memoryRoute) {
       if (method !== 'POST' || path !== memoryRoute[0]) return fail(res, 404, 'invalid_request');
+      const kind = memoryRoute[1];
+      if (!isMemoryKind(kind)) return fail(res, 404, 'invalid_request');
+      const save = kind === 'create' || kind === 'revise' || kind === 'reconcile';
       const length = Number(lengths[0]);
       if (request['transfer-encoding'] || request['content-encoding'] || lengths.length !== 1 ||
-          !/^[1-9]\d{0,2}$/.test(lengths[0]) || length > 256 ||
+          !/^[1-9]\d{0,4}$/.test(lengths[0]) || length > (save ? maxMemoryEnvelope : 256) ||
           request['content-type']?.length !== 1 || request['content-type'][0] !== 'application/json')
         return fail(res, 400, 'invalid_request');
       const abort = new AbortController();
@@ -113,8 +116,7 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
       const body = await readBody(req, length);
       if (res.destroyed) return;
-      const kind = memoryRoute[1];
-      if (!body || (kind !== 'list' && kind !== 'detail' && kind !== 'history')) return fail(res, 400, 'invalid_request');
+      if (!body) return fail(res, 400, 'invalid_request');
       const operation = decodeMemoryInput(kind, body);
       if (!operation) return fail(res, 400, 'invalid_request');
       const state = oauthCookies(request.cookie ?? []);
@@ -125,14 +127,20 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
         const before = await authorize();
         if (res.destroyed) return;
         if (!before?.current()) return fail(res, 403, 'memory_denied');
-        const value = await reads.memory(before.actor, operation);
+        const value = operation.kind === 'create' || operation.kind === 'revise'
+          ? await identity.saveMemory(browser, session, recovery, signal, operation)
+          : await reads.memory(before.actor, operation);
         if (res.destroyed) return;
         if (value === undefined || !before.current()) return fail(res, 403, 'memory_denied');
         const after = await authorize();
         if (res.destroyed) return;
         if (!before.current() || !after?.current() || before.actor !== after.actor ||
             before.generation !== after.generation) return fail(res, 403, 'memory_denied');
-        return value === null ? fail(res, 404, 'memory_missing') : json(res, 200, value);
+        if (value === 'conflict') return fail(res, 409, 'memory_conflict');
+        if (value === 'mismatch') return fail(res, 409, 'memory_mismatch');
+        if (value === 'not_confirmed') return fail(res, 404, 'memory_not_confirmed');
+        if (value === 'note_limit' || value === 'revision_limit') return fail(res, 409, `memory_${value}`);
+        return value === null || value === 'missing' ? fail(res, 404, 'memory_missing') : json(res, 200, value);
       } catch {
         if (!res.destroyed) return fail(res, 503, 'memory_unavailable');
       }

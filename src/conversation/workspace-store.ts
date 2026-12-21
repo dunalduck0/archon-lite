@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { runProjection, workspaceQueue, type QueueSummary, type RunStatus } from './queue-store.ts';
-import { hasSecret, type MemoryAction, notesMarker, readOAuthMemory, workspaceNotes } from './note-store.ts';
+import { hasSecret, type MemoryAction, type MemoryReconcile, notesMarker, readOAuthMemory,
+  reconcileOAuthMemory, workspaceNotes } from './note-store.ts';
 import { artifactMarker, workspaceArtifacts } from './artifact-store.ts';
 import { acquireWriter, readLegacySnapshot, validTranscriptText, type DatabaseSettings, type Writer } from './snapshot-store.ts';
 
@@ -319,10 +320,11 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
     isMember(actor: string) {
       return readOnly(connection => isWorkspaceMember(connection, actor));
     },
-    memory(actor: string, operation: MemoryAction) {
+    memory(actor: string, operation: MemoryAction | MemoryReconcile) {
       return readOnly(async connection => {
         if (!await isWorkspaceMember(connection, actor)) return undefined;
-        return readOAuthMemory(connection, operation);
+        return operation.kind === 'reconcile' ? reconcileOAuthMemory(connection, actor, operation)
+          : readOAuthMemory(connection, operation, actor);
       });
     },
     list(actor: string) {

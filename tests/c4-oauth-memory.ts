@@ -15,18 +15,19 @@ import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
 import { requireOAuthControlsSchema } from '../src/server/oauth-pending-requests.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { assertFree, disposablePostgres, sql } from './c4-postgres.ts';
+import { withWriterAckFault } from './c4-postgres-ack.ts';
 
 const alice = 51274745;
 const bob = 371530974;
 const offRoster = 314;
-const baseline = '114 files: fb6bad6cf5eff5ed7530990a6ff34a25ea6c325f98ca976d559359ab5cbf5b65';
+const baseline = '115 files: 9619cad29a36d0850f5d26565ac602d964b961c78d52311161ddc086624f20f2';
 const memory = '/api/oauth/memory/';
 
 function https(cert: Buffer, path: string, method: string, cookies = '', body?: string) {
   return call(cert, path, method, cookies, body);
 }
 
-function call(cert: Buffer, path: string, method: string, cookies: string, body?: string,
+function call(cert: Buffer, path: string, method: string, cookies: string, body?: string | Buffer,
   headers = {}, signal?: AbortSignal) {
   const url = new URL(path, oauthOrigin);
   return new Promise<{ status: number | undefined; text: string; cookies: string[]; cache?: string }>((resolve, reject) => {
@@ -106,7 +107,8 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
     });
     const query = (statement: string, values: unknown[] = []) =>
       sql(db.settings, client => client.query(statement, values));
-    const install = (selectedKey?: string) => command('.', ['--install-memory'], selectedKey);
+    const install = (selectedKey?: string) => command(cwd, ['--install-memory'], selectedKey);
+    const upgrade = (selectedKey?: string) => command('.', ['--upgrade-memory'], selectedKey);
     const refused = (result: ReturnType<typeof install>) => {
       assert.equal(result.status, 1);
       assert.equal(result.stdout, '');
@@ -152,7 +154,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
     const prior = await snapshot();
     await t.test('operator explicitly installs empty Memory storage and never repeats', async () => {
       const result = install();
-      assert.equal(result.status, 0, 'candidate must recognize the explicit offline installer');
+      assert.equal(result.status, 0, 'frozen provision must recognize the explicit offline installer');
       assert.equal(result.stdout, 'Private OAuth Memory installation confirmed.\n');
       assert.equal(result.stderr, '');
       refused(install());
@@ -164,7 +166,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         [{ last_value: '1', is_called: false }]);
       assert.ok(await snapshot() === prior, 'installer changed unrelated state');
     });
-    await t.test('read-only pages, malformed input, authority loss and unsafe fields over real HTTPS', async () => {
+    await t.test('read-only pages, malformed input, authority loss and unsafe fields over real HTTPS', async readsTest => {
       await sql(db.settings, async client => {
         await client.query('BEGIN');
         for (let i = 1; i <= 21; i++) {
@@ -178,8 +180,51 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         }
         await client.query('COMMIT');
       });
+      await readsTest.test('upgrade preserves existing rows, identities and the sequence', async () => {
+        const preserved = () => sql(db.settings, async client => JSON.stringify([
+          (await client.query('SELECT to_jsonb(t) FROM c4_oauth_memory.c4_note t ORDER BY 1')).rows,
+          (await client.query(`SELECT note_id, revision, actor, saved_at, encode(convert_to(title,'UTF8'),'hex') AS title,
+            encode(convert_to(body,'UTF8'),'hex') AS body FROM c4_oauth_memory.c4_note_revision ORDER BY note_id, revision`)).rows,
+          (await client.query('SELECT last_value, is_called FROM c4_oauth_memory.c4_note_id_seq')).rows,
+          (await client.query(`SELECT relname, oid, relfilenode FROM pg_class WHERE relnamespace = 'c4_oauth_memory'::regnamespace
+            AND relname <> 'c4_note_revision_author_request' ORDER BY relname`)).rows,
+        ]));
+        const original = await preserved();
+        const other = await snapshot();
+        refused(command(cwd, ['--upgrade-memory']));
+        refused(upgrade(join(root, 'wrong.key')));
+        const writer = await openOAuthGrantStore(db.settings, key, requireOAuthControlsSchema);
+        try { refused(upgrade()); } finally { await writer.close(); }
+        await query('ALTER INDEX c4_oauth_memory.c4_note_pkey RENAME TO synthetic_drift');
+        refused(upgrade());
+        await query('ALTER INDEX c4_oauth_memory.synthetic_drift RENAME TO c4_note_pkey');
+        await query('CREATE TABLE public.c4_note (id int); INSERT INTO public.c4_note VALUES (7)');
+        refused(upgrade());
+        assert.deepEqual((await query('SELECT id FROM public.c4_note')).rows, [{ id: 7 }]);
+        await query('DROP TABLE public.c4_note');
+        const marker = (await query(`SELECT obj_description('c4_oauth_memory'::regnamespace,'pg_namespace') AS marker`)).rows[0].marker;
+        assert.ok(typeof marker === 'string' && /^OAuth Workspace Memory v1 [a-f0-9]{64}$/.test(marker));
+        await query("COMMENT ON SCHEMA c4_oauth_memory IS 'substituted'");
+        refused(upgrade());
+        assert.equal((await query(`SELECT obj_description('c4_oauth_memory'::regnamespace,'pg_namespace') AS marker`)).rows[0].marker,
+          'substituted');
+        assert.ok(await snapshot() === other);
+        // The fixture restores only its own deliberately substituted marker below.
+        await query(`COMMENT ON SCHEMA c4_oauth_memory IS '${marker}'`);
+        const result = upgrade();
+        assert.equal(result.status, 0, 'candidate must recognize the explicit receipt upgrade');
+        assert.equal(result.stdout, 'Private OAuth Memory receipt upgrade confirmed.\n');
+        assert.equal(result.stderr, '');
+        refused(upgrade());
+        await db.restart();
+        assert.ok(await preserved() === original, 'receipt upgrade changed preexisting bytes or identities');
+        assert.ok(await snapshot() === other, 'receipt upgrade changed unrelated data');
+        assert.deepEqual((await query(`SELECT count(*)::int AS count FROM c4_oauth_memory.c4_note_revision
+          WHERE request_id IS NOT NULL`)).rows, [{ count: 0 }]);
+      });
       const reads = await openOAuthWorkspaceReads(db.settings);
-      const grantStore = await openOAuthGrantStore(db.settings, key, requireOAuthControlsSchema);
+      const openGrants = () => openOAuthGrantStore(db.settings, key, requireOAuthControlsSchema);
+      let grantStore = await openGrants();
       const tokens = new Map<number, string>();
       const activity: number[] = [];
       let offset = 0;
@@ -191,14 +236,18 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         return Response.json({ id: account, login: 'synthetic' });
       });
       let app: Awaited<ReturnType<typeof listenOAuth>> | undefined;
+      const serve = () => listenOAuth(reads, oauthAdmission(provider, grantStore, [alice, bob], reads.isMember, {
+        now: () => Date.now() + offset,
+        pause: (ms, signal) => delay(ms, undefined, { signal }),
+      }), cert, tlsKey);
+      const stopApp = async () => {
+        try { await app?.close(); } finally { app = undefined; await grantStore.close(); }
+      };
       try {
         for (const id of [alice, bob]) tokens.set(id, (await grantStore.commit(id, `synthetic_${id}`)).secret);
         const excluded = await grantStore.commit(offRoster, 'synthetic_excluded');
         await query('INSERT INTO public.c4_membership VALUES (1,$1)', [actor(offRoster)]);
-        app = await listenOAuth(reads, oauthAdmission(provider, grantStore, [alice, bob], reads.isMember, {
-          now: () => Date.now() + offset,
-          pause: (ms, signal) => delay(ms, undefined, { signal }),
-        }), cert, tlsKey);
+        app = await serve();
         const signIn = async (id: number) => {
           const home = await https(cert, '/', 'GET');
           const browser = home.cookies[0].split(';')[0];
@@ -228,6 +277,58 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
           (await client.query('SELECT last_value, is_called FROM c4_oauth_memory.c4_note_id_seq')).rows,
         ]));
         const saved = await notes();
+        const draft = JSON.stringify({ requestId: randomUUID(), title: 'Denied while waiting', body: 'No note' });
+        const writerWait = async (target: 'membership' | 'generation' | 'recovery') => {
+          let saving: ReturnType<typeof read> | undefined;
+          let restore: (() => Promise<unknown>) | undefined;
+          try {
+            await sql(db.settings, async client => {
+              await client.query('BEGIN');
+              const { rows: [{ pid }] } = await client.query('SELECT pg_backend_pid() AS pid');
+              if (target === 'membership') {
+                await client.query('SELECT 1 FROM public.c4_membership WHERE workspace_id = 1 AND actor = $1 FOR UPDATE', [actor(bob)]);
+              } else {
+                const table = target === 'generation' ? 'c4_oauth_grant' : 'c4_oauth_recovery';
+                await client.query(`SELECT 1 FROM public.${table} WHERE account_id = $1 FOR UPDATE`, [bob]);
+              }
+              saving = read('create', b, draft);
+              void saving.catch(() => {});
+              const signal = AbortSignal.timeout(1_750);
+              for (;;) {
+                const { rows: [lock] } = await query(`SELECT EXISTS (SELECT FROM pg_stat_activity
+                  WHERE application_name = 'c4-transcript-writer' AND $1::int = ANY(pg_blocking_pids(pid))) AS waiting`, [pid]);
+                if (lock.waiting === true) break;
+                await delay(20, undefined, { signal });
+              }
+              if (target === 'membership') {
+                await client.query('DELETE FROM public.c4_membership WHERE workspace_id = 1 AND actor = $1', [actor(bob)]);
+                restore = () => query('INSERT INTO public.c4_membership VALUES (1,$1)', [actor(bob)]);
+              } else if (target === 'generation') {
+                const { rows: [{ generation }] } = await client.query(
+                  'SELECT generation FROM public.c4_oauth_grant WHERE account_id = $1', [bob]);
+                await client.query('UPDATE public.c4_oauth_grant SET generation = gen_random_uuid() WHERE account_id = $1', [bob]);
+                restore = () => query('UPDATE public.c4_oauth_grant SET generation = $2 WHERE account_id = $1', [bob, generation]);
+              } else {
+                const { rows: [{ digest, expires_ms, verifier }] } = await client.query(
+                  'DELETE FROM public.c4_oauth_recovery WHERE account_id = $1 RETURNING digest, expires_ms, verifier', [bob]);
+                restore = () => query('INSERT INTO public.c4_oauth_recovery VALUES ($1,$2,$3,$4)', [digest, bob, expires_ms, verifier]);
+              }
+              await client.query('COMMIT');
+            });
+            assert.ok(saving);
+            const denied = await saving;
+            assert.ok(denied.cache === 'private, no-store' && (
+              denied.status === 403 && denied.text === '{"error":{"code":"memory_denied"}}' ||
+              denied.status === 503 && denied.text === '{"error":{"code":"memory_unavailable"}}'),
+            'a locked authority change must deny without disclosure');
+            assert.ok(await notes() === saved);
+          } finally {
+            // Restore only the synthetic rows altered by this case.
+            await restore?.();
+          }
+          assert.ok(await snapshot() === durable);
+        };
+        for (const target of ['membership', 'generation', 'recovery'] as const) await writerWait(target);
         const front = JSON.parse(await expect(read('list'), 200));
         assert.deepEqual(front.items.map((row: { id: number }) => row.id), Array.from({ length: 20 }, (_, i) => 21 - i));
         assert.equal(front.next, 2);
@@ -236,7 +337,17 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         assert.deepEqual([tail.items.length, tail.items[0].id, tail.next], [1, 1, null]);
         assert.equal(await expect(read('list', b, '{"creator":"github-371530974"}'), 200), '{"items":[],"next":null}');
         const head = JSON.parse(await expect(read('detail', b, '{"id":21}'), 200)).note;
-        assert.deepEqual(Object.keys(head).sort(), ['actor', 'body', 'creator', 'id', 'revision', 'savedAt', 'title']);
+        assert.deepEqual(Object.keys(head).sort(), ['actor', 'body', 'canEdit', 'creator', 'id', 'revision', 'savedAt', 'title']);
+        assert.equal(head.canEdit, false);
+        assert.equal(JSON.parse(await expect(read('detail', a, '{"id":21}'), 200)).note.canEdit, true);
+        const { rows: [{ request_id }] } = await query('SELECT request_id FROM c4_oauth_memory.c4_note WHERE id = 21');
+        const originalInput = JSON.stringify({ operation: 'create', requestId: request_id,
+          title: 'Synthetic <b>literal</b> 1', body: '🐈'.repeat(4096) });
+        await expect(read('reconcile', b, originalInput), 404, 'memory_not_confirmed');
+        assert.deepEqual(JSON.parse(await expect(read('reconcile', a, originalInput), 200)), { id: 21, revision: 1 });
+        await expect(read('revise', b, JSON.stringify({
+          requestId: randomUUID(), id: 21, prior: 21, title: 'Denied peer revision', body: 'No change',
+        })), 404, 'memory_missing');
         assert.ok(head.revision === 21 && head.actor === actor(alice) && Array.from(head.body).length === 4096);
         const history = JSON.parse(await expect(read('history', b, '{"id":21}'), 200));
         assert.deepEqual(history.items.map((row: { revision: number }) => row.revision), Array.from({ length: 20 }, (_, i) => 21 - i));
@@ -260,7 +371,8 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         assert.ok(await snapshot() === durable && await notes() === saved, 'read paths changed durable state');
         assert.deepEqual(activity, [alice, bob]);
 
-        const pending = async (action: () => ReturnType<typeof read>, mutate: () => Promise<unknown>) => {
+        const pending = async (action: () => ReturnType<typeof read>, mutate: () => Promise<unknown>,
+          application = 'c4-oauth-workspace-reader') => {
           let result: ReturnType<typeof read> | undefined;
           await sql(db.settings, async client => {
             await client.query('BEGIN');
@@ -271,7 +383,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
               const signal = AbortSignal.timeout(1_750);
               for (;;) {
                 const observed = await query(`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE
-                  application_name = 'c4-oauth-workspace-reader' AND wait_event_type = 'Lock') AS waiting`);
+                  application_name = $1 AND wait_event_type = 'Lock') AS waiting`, [application]);
                 if (observed.rows[0].waiting === true) break;
                 await delay(20, undefined, { signal });
               }
@@ -283,6 +395,17 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
           assert.ok(result);
           return { result };
         };
+        const blockedInput = JSON.stringify({ requestId: randomUUID(), title: 'Cancelled note', body: 'No write' });
+        const expiredSave = await pending(() => read('create', a, blockedInput),
+          async () => { offset = 300_001; }, 'c4-transcript-writer');
+        await expect(expiredSave.result, 403, 'memory_denied');
+        offset = 0;
+        const cancelSave = new AbortController();
+        const cancelledSave = await pending(() => read('create', a, blockedInput, {}, cancelSave.signal),
+          async () => { cancelSave.abort(); }, 'c4-transcript-writer');
+        await assert.rejects(cancelledSave.result, { name: 'AbortError' });
+        await expect(read('list'), 200);
+        assert.ok(await snapshot() === durable && await notes() === saved, 'authority loss must leave Memory unchanged');
         const removed = await pending(() => read('detail', b, '{"id":2147483647}'),
           () => query('DELETE FROM public.c4_membership WHERE actor = $1', [actor(bob)]));
         await expect(removed.result, 403, 'memory_denied');
@@ -334,8 +457,137 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
           try { await expect(read('detail', a, '{"id":21}'), 503, 'memory_unavailable'); }
           finally { await client.query('ROLLBACK'); }
         });
+        const create = { requestId: randomUUID(), title: '🐈'.repeat(120), body: '🐈'.repeat(4096) };
+        const write = (op: string, value: object, cookies = a) => read(op, cookies, JSON.stringify(value));
+        const beforeSaves = await snapshot();
+        await expect(write('create', { ...create, unexpected: true }), 400, 'invalid_request');
+        await expect(write('create', { ...create, body: 'x\ud800' }), 400, 'invalid_request');
+        await expect(write('create', { ...create, body: 'sk-' + 'k'.repeat(32) }), 400, 'invalid_request');
+        await expect(read('create', a, JSON.stringify(create).replace('"title":', '"body":"Duplicate","title":')),
+          400, 'invalid_request');
+        await expect(read('create', a, `${JSON.stringify(create)}${' '.repeat(32_768)}`), 400, 'invalid_request');
+        const malformed = Buffer.concat([Buffer.from(JSON.stringify({ ...create, body: 'anchor' }).split('anchor')[0]),
+          Buffer.from([0xc3, 0x28]), Buffer.from('"}')]);
+        await expect(call(cert, `${memory}create`, 'POST', a, malformed), 400, 'invalid_request');
+        await expect(write('create', create, ''), 401, 'unauthorized');
+        const competingCreates = await Promise.all([write('create', create), write('create', create)]);
+        assert.deepEqual(competingCreates.map(value => value.status).sort(), [200, 409]);
+        const receipt = JSON.parse(competingCreates.find(value => value.status === 200)?.text ?? '');
+        assert.deepEqual(Object.keys(receipt).sort(), ['id', 'revision']);
+        assert.equal(receipt.revision, 1);
+        const revise = { requestId: randomUUID(), id: receipt.id, prior: 1, title: '  Revision two  ', body: ' e\u0301\n' };
+        const revised = { id: receipt.id, revision: 2 };
+        const competingRevisions = await Promise.all([write('revise', revise), write('revise', revise)]);
+        assert.deepEqual(competingRevisions.map(value => value.status).sort(), [200, 409]);
+        assert.deepEqual(JSON.parse(competingRevisions.find(value => value.status === 200)?.text ?? ''), revised);
+        await expect(write('revise', revise), 409, 'memory_conflict');
+        await expect(write('revise', { ...revise, requestId: randomUUID() }), 409, 'memory_conflict');
+        assert.deepEqual(JSON.parse(await expect(write('reconcile', { operation: 'create', ...create }), 200)), receipt);
+        assert.deepEqual(JSON.parse(await expect(write('reconcile', { operation: 'revise', ...revise }), 200)), revised);
+        await expect(write('reconcile', { operation: 'revise', ...revise, prior: 2 }), 409, 'memory_mismatch');
+        await expect(write('reconcile', { operation: 'revise', ...revise, requestId: randomUUID() }), 404, 'memory_not_confirmed');
+        const savedHistory = JSON.parse(await expect(write('history', { id: receipt.id }), 200));
+        assert.equal(savedHistory.items[0].title, revise.title);
+        assert.equal(savedHistory.items[0].body, revise.body);
+        assert.equal(savedHistory.items[1].title, create.title);
+        assert.equal(savedHistory.items[1].body, create.body);
+        assert.ok(!JSON.stringify(savedHistory).includes('requestId') && await snapshot() === beforeSaves);
+
+        const generation = (await query(`SELECT generation FROM public.c4_oauth_grant WHERE account_id = $1`, [alice])).rows[0].generation;
+        const secret = tokens.get(alice);
+        assert.ok(secret && typeof generation === 'string');
+        const since = new Date().toISOString();
+        const { rows: [backend] } = await query(`SELECT pid FROM pg_stat_activity WHERE datname = current_database()
+          AND application_name = 'c4-transcript-writer'`);
+        assert.ok(Number.isInteger(backend?.pid));
+        const firstBody = `synthetic-diagnostic-body-${randomUUID()}`;
+        const secondBody = `synthetic-diagnostic-other-${randomUUID()}`;
+        const invalidWrites = [
+          { title: 'a🐈', body: firstBody },
+          { title: 'Diagnostic title', body: `${secondBody}${'x'.repeat(4096)}` },
+        ];
+        const appErrors: string[] = [];
+        for (const text of invalidWrites) {
+          await assert.rejects(grantStore.saveMemory({ secret, generation, accountId: alice, fresh: () => true },
+            { kind: 'create', requestId: randomUUID(), ...text }), error => {
+            if (error instanceof Error) appErrors.push(error.message);
+            return error instanceof Error && error.message === 'Private OAuth storage unavailable';
+          });
+        }
+        const pgDiagnostics = db.diagnostics(since);
+        const failures = pgDiagnostics.split('\n').filter(line => line.includes(`[${backend.pid}]`) && line.includes('ERROR:'));
+        assert.ok(failures.length === 2 && failures.some(line => line.includes('c4_note_revision_title_check')) &&
+          failures.some(line => line.includes('c4_note_revision_body_check')), 'two correlated PostgreSQL failures required');
+        assert.ok(appErrors.length === 2 && [firstBody, secondBody, 'Diagnostic title', 'a🐈'].every(sentinel =>
+          !pgDiagnostics.includes(sentinel) && !appErrors.some(message => message.includes(sentinel))),
+        'private diagnostics must not contain submitted values');
+
+        await stopApp();
+        const unsafe = await withWriterAckFault(openGrants, { async prepare(client) {
+          await client.query('SET log_duration = on');
+          const setting = await client.query("SELECT current_setting('log_duration') AS value");
+          assert.equal(setting.rows[0].value, 'on');
+        } });
+        grantStore = unsafe.value;
+        app = await serve();
+        const unsafeCookies = await signIn(alice);
+        const beforeUnsafe = await notes();
+        await expect(write('create', { ...create, requestId: randomUUID() }, unsafeCookies), 503, 'memory_unavailable');
+        assert.ok(await notes() === beforeUnsafe, 'unsafe writer must refuse without any mutation');
+        assert.deepEqual((await query("SELECT current_setting('log_duration') AS value")).rows, [{ value: 'off' }]);
+        await stopApp();
+
+        async function loseAck(operation: 'create' | 'revise', payload: typeof create, after: 'INSERT 0 1' | 'UPDATE 1') {
+          const fault = await withWriterAckFault(openGrants, { after });
+          grantStore = fault.value;
+          app = await serve();
+          const current = await signIn(alice);
+          fault.arm();
+          await expect(write(operation, payload, current), 503, 'memory_unavailable');
+          assert.ok(fault.dropped(), 'must drop actual committed response');
+          await expect(write('reconcile', { operation, ...payload }, current), 503, 'memory_unavailable');
+          await stopApp();
+          await db.restart();
+          grantStore = await openGrants();
+          app = await serve();
+          return signIn(alice);
+        }
+        const unknownCreate = { ...create, requestId: randomUUID(), title: 'Lost Create acknowledgment', body: 'Original bytes' };
+        const afterCreate = await loseAck('create', unknownCreate, 'INSERT 0 1');
+        const original = JSON.parse(await expect(write('reconcile', { operation: 'create', ...unknownCreate }, afterCreate), 200));
+        assert.equal(original.revision, 1);
+        await stopApp();
+        const unknownRevise = { ...revise, id: original.id, requestId: randomUUID(), title: 'Lost Revise acknowledgment' };
+        const afterRevise = await loseAck('revise', unknownRevise, 'UPDATE 1');
+        const later = { ...unknownRevise, title: 'Later revision', prior: 2, requestId: randomUUID() };
+        assert.deepEqual(JSON.parse(await expect(write('revise', later, afterRevise), 200)), { id: original.id, revision: 3 });
+        assert.deepEqual(JSON.parse(await expect(write('reconcile', { operation: 'create', ...unknownCreate }, afterRevise), 200)),
+          { id: original.id, revision: 1 });
+        assert.deepEqual(JSON.parse(await expect(write('reconcile', { operation: 'revise', ...unknownRevise }, afterRevise), 200)),
+          { id: original.id, revision: 2 });
+        await expect(write('reconcile', { operation: 'revise', ...unknownRevise, id: receipt.id }, afterRevise), 409, 'memory_mismatch');
+        await expect(write('reconcile', { operation: 'revise', ...unknownRevise, body: 'Changed bytes' }, afterRevise), 409, 'memory_mismatch');
+        await expect(write('reconcile', { operation: 'create', ...unknownCreate, requestId: unknownRevise.requestId }, afterRevise),
+          404, 'memory_not_confirmed');
+        await sql(db.settings, async client => {
+          await client.query('BEGIN');
+          await client.query(`INSERT INTO c4_oauth_memory.c4_note_revision (note_id, revision, actor, title, body)
+            SELECT $1, n, $2, 'Synthetic retained revision', 'Attribution fixture' FROM generate_series(4,50) n`,
+          [original.id, actor(alice)]);
+          await client.query('UPDATE c4_oauth_memory.c4_note SET revision = 50 WHERE id = $1', [original.id]);
+          await client.query(`WITH new AS (INSERT INTO c4_oauth_memory.c4_note (workspace_id, creator, request_id, revision)
+            SELECT 1, $1, gen_random_uuid(), 1 FROM generate_series(1, (1000 - (SELECT count(*) FROM c4_oauth_memory.c4_note))::int)
+            RETURNING id)
+            INSERT INTO c4_oauth_memory.c4_note_revision (note_id, revision, actor, title, body)
+            SELECT id, 1, $1, 'Synthetic retained note', 'Attribution fixture' FROM new`, [actor(alice)]);
+          await client.query('COMMIT');
+        });
+        const capacity = await notes();
+        await expect(write('create', { ...unknownCreate, requestId: randomUUID() }, afterRevise), 409, 'memory_note_limit');
+        await expect(write('revise', { ...later, requestId: randomUUID(), prior: 50 }, afterRevise), 409, 'memory_revision_limit');
+        assert.ok(await notes() === capacity, 'capacity refusals must not alter stored rows or sequence');
         await query('DROP TABLE c4_oauth_memory.c4_note_revision CASCADE');
-        await expect(read('list'), 503, 'memory_unavailable');
+        await expect(read('list', afterRevise), 503, 'memory_unavailable');
         db.assertQuiet(['Synthetic <b>literal</b>', 'github_pat_' + 's'.repeat(32), 'sk-' + 'k'.repeat(32),
           'synthetic_excluded', excluded.secret, ...tokens.values()]);
       } finally {

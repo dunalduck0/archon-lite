@@ -26,10 +26,12 @@ export function postgresAckFilter(armed: (tag: string) => boolean, receiver: (fr
 }
 
 // Attach a test-only filter to the next connection; no extra listener or port.
-export async function withWriterAckFault<T>(open: () => Promise<T>) {
+export async function withWriterAckFault<T>(open: () => Promise<T>,
+  options?: { after?: 'INSERT 0 1' | 'UPDATE 1'; prepare?: (client: pg.Client) => Promise<void> }) {
   const descriptor = Object.getOwnPropertyDescriptor(pg.Client.prototype, 'connect');
   const connect = pg.Client.prototype.connect;
   let armed = false;
+  let writeSeen = false;
   let dropped = false;
   assert.ok(descriptor);
   Object.defineProperty(pg.Client.prototype, 'connect', {
@@ -37,7 +39,10 @@ export async function withWriterAckFault<T>(open: () => Promise<T>) {
     value(this: pg.Client, ...args: unknown[]) {
       const socket = this.connection.stream;
       const emit = socket.emit.bind(socket);
-      const filter = postgresAckFilter(tag => armed && tag === 'COMMIT', frame => emit('data', frame), () => {
+      const filter = postgresAckFilter(tag => {
+        if (armed && tag === options?.after) writeSeen = true;
+        return armed && writeSeen && tag === 'COMMIT';
+      }, frame => emit('data', frame), () => {
         armed = false;
         dropped = true;
         socket.destroy();
@@ -47,12 +52,16 @@ export async function withWriterAckFault<T>(open: () => Promise<T>) {
         filter(values[0]);
         return true;
       };
-      return Reflect.apply(connect, this, args);
+      const connected = Reflect.apply(connect, this, args);
+      return options?.prepare ? Promise.resolve(connected).then(async value => {
+        await options.prepare?.(this);
+        return value;
+      }) : connected;
     },
   });
   try {
     const value = await open();
-    return { value, arm() { armed = true; }, dropped: () => dropped };
+    return { value, arm() { writeSeen = !options?.after; armed = true; }, dropped: () => dropped };
   } finally {
     Object.defineProperty(pg.Client.prototype, 'connect', descriptor);
   }

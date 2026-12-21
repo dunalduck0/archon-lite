@@ -188,6 +188,8 @@ try {
     assert.ok(installed.stdout === 'Private OAuth Memory installation confirmed.\n' && !installed.stderr);
     const empty = await reads.memory(`github-${aliceID}`, { kind: 'list', creator: null, before: null });
     assert.deepEqual(empty, { items: [], next: null });
+    const upgraded = await run('src/server/oauth-provision.ts', childEnv, '--upgrade-memory');
+    assert.ok(upgraded.stdout === 'Private OAuth Memory receipt upgrade confirmed.\n' && !upgraded.stderr);
     await sql(fixture.settings, async client => {
       await client.query('BEGIN');
       await client.query(`INSERT INTO public.c4_turn VALUES (1,$1,1,$2,$3,$4,'complete',NULL,NULL,false)`,
@@ -385,20 +387,35 @@ try {
       state.push((await connection.query('SELECT encode(digest, \'hex\'), account_id, expires_ms FROM public.c4_oauth_recovery ORDER BY digest')).rows);
       return JSON.stringify(state);
     });
-    const memoryBefore = await memoryState();
-    const assertMemoryOnly = async (pendingState: unknown) => {
-      assert.ok(await memoryState() === memoryBefore);
+    const memoryOriginal = await memoryState();
+    const assertMemoryOnly = async (pendingState: unknown, unchanged: string) => {
+      assert.ok(await memoryState() === unchanged);
       assert.deepEqual(await grantState(), admitted);
       assert.deepEqual(await pending(), pendingState);
       assert.deepEqual(await validations(), []);
       assert.deepEqual(app?.lines(), admissionCalls);
       assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));
     };
+    const memoryRows = () => sql(fixture.settings, async connection => (await connection.query(
+      `SELECT n.id, n.creator, n.revision AS head, r.revision, r.title, r.body, r.request_id IS NOT NULL AS receipt
+        FROM c4_oauth_memory.c4_note n JOIN c4_oauth_memory.c4_note_revision r ON n.id = r.note_id
+        ORDER BY n.id, r.revision`)).rows);
+    const originalRows = await memoryRows();
+    const createRow = { id: 2, creator: `github-${aliceID}`, head: 1, revision: 1,
+      title: 'Synthetic browser note', body: 'Created <b>literal</b> 🐈', receipt: false };
     await put('access-ready');
+    stage = 'explicit browser Create without provider or execution effects';
+    await waitFor('memory-created');
+    const memoryBefore = await memoryState();
+    assert.notEqual(memoryBefore, memoryOriginal);
+    assert.deepEqual(await memoryRows(), [...originalRows, createRow]);
+    assert.ok(await snapshot() === before);
+    await assertMemoryOnly([], memoryBefore);
+    await put('memory-created-checked');
     stage = 'explicit member Memory reads before the Claim';
     await waitFor('memory-before');
     assert.ok(await snapshot() === before);
-    await assertMemoryOnly([]);
+    await assertMemoryOnly([], memoryBefore);
     await put('memory-before-checked');
     stage = 'pending acknowledgment loss, claim transfer and author-only readback';
     await waitFor('claim-transferred');
@@ -412,8 +429,22 @@ try {
     await put('claim-checked');
     await waitFor('memory-after');
     assert.ok(await snapshot() === afterClaim);
-    await assertMemoryOnly(expectedPending('pending', '1'));
+    await assertMemoryOnly(expectedPending('pending', '1'), memoryBefore);
     await put('memory-after-checked');
+    stage = 'nonholder revision, stale conflict and confirmed original receipt';
+    await waitFor('memory-saved');
+    const memoryAfter = await memoryState();
+    assert.deepEqual(await memoryRows(), [
+      ...originalRows.map(row => ({ ...row, head: 4 })),
+      { id: 1, creator: `github-${aliceID}`, head: 4, revision: 3,
+        title: 'Synthetic revision three', body: 'Nonholder <i>literal</i> 🐈', receipt: true },
+      { id: 1, creator: `github-${aliceID}`, head: 4, revision: 4,
+        title: 'Synthetic revision four', body: 'Acknowledgment lost', receipt: true },
+      createRow,
+    ]);
+    assert.ok(await snapshot() === afterClaim && memoryAfter !== memoryBefore);
+    await assertMemoryOnly(expectedPending('pending', '1'), memoryAfter);
+    await put('memory-saved-checked');
     stage = 'one confirmed Stop with dropped HTTP response and no external effects';
     await waitFor('control-stopped');
     assert.deepEqual(await pending(), expectedPending('stopped', '2'));

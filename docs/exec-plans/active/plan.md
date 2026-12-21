@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** [Read OAuth Workspace Memory](../../design-docs/design.md#22-read-oauth-workspace-memory) on the frozen v0.22 input. Keep pending requests record-only and fixed execution unchanged.
+**Goal:** [Create or revise an OAuth Workspace Memory note](../../design-docs/design.md#23-create-or-revise-an-oauth-workspace-memory-note) on controlled v0.22 and check an uncertain save without replay. Keep pending requests record-only and fixed execution unchanged.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [controlled Memory checks](workspace-memory.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [controlled human save checks](memory-saves.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -82,6 +82,9 @@ flowchart TD
   subgraph Memory["Round 2 · controlled workspace reads"]
     M22["M-22 Read OAuth Workspace Memory"]
   end
+  subgraph Saves["Round 2 · controlled human saves"]
+    M23["M-23 Create or revise an OAuth Workspace Memory note"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -123,7 +126,8 @@ flowchart TD
 - M-19 — [Record a pending OAuth Session request](pending-requests.md#milestones), [controlled evidence only](pending-requests.md#progress-log), review unresolved. No milestone prerequisites.
 - M-20 — [Stop or Resume an undispatched OAuth request](request-controls.md#milestones), [controlled evidence only](request-controls.md#progress-log), review unresolved. No milestone prerequisites.
 - M-21 — [Fence the fixed one-shot and fixed queue](fixed-fence.md#milestones), [controlled evidence only](fixed-fence.md#progress-log), review and named CI unresolved. No milestone prerequisites.
-- M-22 — [Read OAuth Workspace Memory](workspace-memory.md#milestones), planned independently on frozen v0.22. No milestone prerequisites.
+- M-22 — [Read OAuth Workspace Memory](workspace-memory.md#milestones), [controlled evidence only](workspace-memory.md#progress-log), review and named CI unresolved. No milestone prerequisites.
+- M-23 — [Create or revise an OAuth Workspace Memory note](memory-saves.md#milestones), planned independently on frozen controlled v0.22. No milestone prerequisites.
 
 ## Progress log
 
@@ -168,3 +172,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-19 controlled evidence and independent M-20. Design and planning only; earlier review and live gaps remain open.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-20 controlled evidence and independent M-21. No implementation approval or change to prior review or live holds.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-21 controlled evidence and independent M-22. Prior holds unchanged; no execution authorized.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-22 controlled evidence and independent M-23. Earlier holds unchanged; approval covers design and planning only.

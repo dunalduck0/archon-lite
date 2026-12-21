@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { saveOAuthMemory, type MemorySave } from './note-store.ts';
 import { privateFile } from './private-input.ts';
 import { acquireWriter, type DatabaseSettings, type Writer } from './snapshot-store.ts';
 import { oauthAccountActor, requireOAuthWorkspace, sessionIdPattern } from './workspace-store.ts';
@@ -216,6 +217,34 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
   }
   return {
     sessionTransaction,
+    async saveMemory(authority: { secret: string; accountId: number; generation: string; fresh: () => boolean },
+      operation: MemorySave) {
+      const { secret, accountId, generation, fresh } = authority;
+      if (!validSecret(secret) || !validAccount(accountId)) return;
+      const actor = oauthAccountActor(accountId);
+      let expiry = Infinity;
+      const current = () => !stopping && fresh() && Date.now() < expiry;
+      try {
+        const result = await run(async () => {
+          if (!current()) return;
+          const binding = await recovery(digestSecret(secret));
+          if (binding?.accountId !== accountId || !current()) return;
+          const until = validUntil(accountId, generation, binding.expiresAt, await grant(accountId));
+          if (until === undefined) return;
+          expiry = until;
+          if (!current()) return;
+          const member = await writer.query(`SELECT 1 FROM public.c4_membership
+            WHERE workspace_id = 1 AND actor = $1 FOR SHARE`, [actor]);
+          if (member.rowCount !== 1 || !current()) return;
+          return { value: await saveOAuthMemory(writer, actor, operation, current) };
+        }, false, result => {
+          if (result && (result.value === undefined || !current())) throw sessionRevoked;
+        });
+        return current() ? result?.value : undefined;
+      } catch (error) {
+        if (error !== sessionRevoked) throw error;
+      }
+    },
     async claimSession(secret: string, accountId: number, generation: string, id: string, fresh: () => boolean) {
       return !!await sessionTransaction({ secret, accountId, generation, id, fresh }, false,
         async ({ query, actor, claimant }) => {

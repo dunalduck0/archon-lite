@@ -247,6 +247,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     const reply = Promise.withResolvers();
     const holder = Promise.withResolvers();
     const logout = Promise.withResolvers();
+    const memoryWrite = Promise.withResolvers();
     const pendingLookup = Promise.withResolvers();
     const controlReplies = [];
     const location = { pathname, replace() {}, reload() {} };
@@ -258,6 +259,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
           return typeof requests === 'function' ? requests() : Response.json({ requests });
         calls.push({ path, options });
         if (path === '/api/logout') return logout.promise;
+        if (path === '/api/oauth/memory/create') return memoryWrite.promise;
         if (path.endsWith('/oauth-holder')) return holder.promise;
         if (path.endsWith('/pending-requests/reconcile')) return pendingLookup.promise;
         if (/\/pending-requests\/(?:status|stop|resume)$/.test(path)) {
@@ -276,7 +278,8 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       search: field('session-search'), query: field('search-query'), results: field('search-results'),
       searchStatus: field('search-status'),
       openMemory: field('open-memory'), memoryPanel: field('workspace-memory'), memoryStatus: field('memory-status'),
-      memoryResults: field('memory-results'),
+      memoryResults: field('memory-results'), memoryCreate: field('memory-create'), memoryForm: field('memory-edit'),
+      memoryTitle: field('memory-title'), memoryBody: field('memory-body'), memoryWrite,
       claim: field('claim-session'), claimPanel: field('session-claim'), holder: field('session-holder'),
       readHolder: field('read-holder'), claimStatus: field('claim-status'), holderReply: holder,
       pendingPanel: field('pending-requests'), record: field('record-pending'),
@@ -317,6 +320,27 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   await setImmediate();
   assert.deepEqual(memory.memoryResults.children, []);
   assert.equal(memory.memoryStatus.textContent, '');
+  const editor = await page('/', true);
+  editor.openMemory.click();
+  editor.reply.resolve(Response.json({ items: [], next: null }));
+  await setImmediate();
+  assert.equal(editor.memoryCreate.hidden, false);
+  editor.memoryCreate.click();
+  editor.memoryTitle.value = 'Synthetic note';
+  editor.memoryBody.value = 'Synthetic body';
+  editor.memoryForm.click({ preventDefault() {} });
+  const saving = editor.calls.at(-1);
+  assert.equal(saving.path, '/api/oauth/memory/create');
+  const leavingEditor = editor.signOut.click();
+  assert.ok(saving.options.signal.aborted);
+  editor.memoryWrite.resolve(Response.json({ id: 1, revision: 1 }));
+  editor.logout.resolve(Response.json({ ok: true }));
+  await leavingEditor;
+  await setImmediate();
+  assert.equal(editor.memoryTitle.value, '');
+  assert.equal(editor.memoryBody.value, '');
+  assert.equal(editor.memoryStatus.textContent, '');
+  assert.equal(editor.calls.filter(call => call.path === '/api/oauth/memory/create').length, 1);
   const nonholder = await page(detail, true, 'github-2', [
     { author: 'github-1', content: 'literal 🐈', status: 'pending', requestId: '01234567-abcd-4567-8abc-012345678901', version: '1' },
     { author: 'github-2', content: 'peer', status: 'stopped' },

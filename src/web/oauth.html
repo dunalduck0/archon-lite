@@ -34,6 +34,16 @@
           <button type="submit">List notes</button>
         </form>
         <p id="memory-status" role="status"></p>
+        <button id="memory-create" type="button" hidden>Create note</button>
+        <form id="memory-edit" autocomplete="off" hidden>
+          <label for="memory-title">Note title</label>
+          <input id="memory-title" type="text" autocomplete="off" spellcheck="false" required>
+          <label for="memory-body">Note text</label>
+          <textarea id="memory-body" autocomplete="off" spellcheck="false" required></textarea>
+          <button type="submit">Save note</button>
+          <button id="memory-cancel-edit" type="button">Cancel edit</button>
+        </form>
+        <button id="memory-check" type="button" hidden>Check my save</button>
         <div id="memory-results"></div>
       </section>
       <form id="session-search" autocomplete="off" hidden>

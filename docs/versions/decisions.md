@@ -173,3 +173,11 @@
 | Can OAuth reuse existing legacy data or install during startup? | No. Explicitly install fresh, verified empty storage within the OAuth-only provision. No automatic repair, import, startup migration or fallback. |
 | Who reads Memory? | Current verified workspace members only, not just the turn holder. Keep projections bounded and refuse unsafe retained fields before disclosure. |
 | Approve implementation and publication? | Yes, read-only product behavior with synthetic harness seeds and controlled verification only. |
+
+## v0.23
+
+| Question | Arena proxy decision |
+|---|---|
+| Who creates and revises? | Current members can create; only the original author can revise the matching head. Holding the Session turn has no effect. |
+| How is an uncertain revision confirmed? | Add an optional revision receipt UUID offline, unique by author, without changing existing rows. Match the exact submitted revision, not just its text or current head. No automatic replay. |
+| Approve implementation and publication? | Yes, only with verified diagnostic privacy and controlled evidence. Fail closed without altering host policy. |

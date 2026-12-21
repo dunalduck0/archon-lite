@@ -165,3 +165,11 @@
 - **Adds:** Current OAuth workspace members can list shared notes and read current and historical revisions regardless of who holds the turn. An explicit offline command installs empty storage; the application does not adopt legacy notes.
 - **Verification:** The [115-input candidate](../exec-plans/active/workspace-memory.md#progress-log) passed real Ubuntu PostgreSQL and HTTPS checks for installation refusal, bounded reads, unsafe-field refusal and mid-read authority loss. Two disposable pinned Windows Edge profiles showed matching reads across Claim handoff. Regression suites passed; owned resources were cleaned up.
 - **Deferred:** Product Memory writes, model-facing Memory, live acceptance and independent review.
+
+## v0.23 — Attributed OAuth Memory saves (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 04:11–04:46 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#23-create-or-revise-an-oauth-workspace-memory-note) (2,682 words) and [M-23](../exec-plans/active/memory-saves.md) (1,807 words); release snapshots deferred.
+- **Adds:** Workspace members can create notes and original authors can append immutable revisions after handoff. Expected heads prevent stale edits; private exact receipts support reconciliation without replay.
+- **Verification:** The [115-input candidate](../exec-plans/active/memory-saves.md#progress-log) passed package and regression gates, actual Ubuntu PostgreSQL migration, authority, diagnostics and lost-COMMIT checks, plus pinned two-profile Windows Edge. No live provider or host configuration changes; disposable resources were removed.
+- **Deferred:** Model-facing Memory, live acceptance and independent review.

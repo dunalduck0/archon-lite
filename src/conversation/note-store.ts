@@ -139,39 +139,98 @@ export async function oauthMemoryCatalog(connection: Connection, schema: 'public
   return { fingerprint: hash(state.shape), marker: state.marker, identity: state.identity };
 }
 
-function memoryMarker(identity: string, fingerprint: string) {
-  return `OAuth Workspace Memory v1 ${hash(`${identity}:${fingerprint}`)}`;
+const memoryFingerprints = {
+  1: '864e32783ae7849a2a35655ec453c543877301656744d32d979460bb4896ad9c',
+  2: 'dcfbe0fe73998e6d64c32e9b40a1f0c61885e47cda0c374ee2ffd692f032e36c',
+};
+
+function memoryMarker(identity: string, fingerprint: string, version: 1 | 2) {
+  return `OAuth Workspace Memory v${version} ${hash(`${identity}:${fingerprint}`)}`;
 }
 
 export async function installOAuthMemory(writer: Writer) {
   await writer.query(`CREATE SCHEMA ${memorySchema}`);
   await createNoteTables(writer, memorySchema);
   const { identity, fingerprint } = await oauthMemoryCatalog(writer, memorySchema);
-  await writer.query(`COMMENT ON SCHEMA ${memorySchema} IS '${memoryMarker(identity, fingerprint)}'`);
-  await requireOAuthMemory(writer);
+  await writer.query(`COMMENT ON SCHEMA ${memorySchema} IS '${memoryMarker(identity, fingerprint, 1)}'`);
+  await requireOAuthMemory(writer, 1);
   const { rows } = await writer.query<{ empty: boolean }>(`SELECT
     NOT EXISTS (SELECT FROM ${memoryNote}) AND NOT EXISTS (SELECT FROM ${memoryRevision}) AND
     (SELECT last_value = 1 AND NOT is_called FROM ${memorySchema}.c4_note_id_seq) AS empty`);
   if (rows[0]?.empty !== true) throw unavailable();
 }
 
-async function requireOAuthMemory(connection: Connection) {
+export async function upgradeOAuthMemory(writer: Writer) {
+  await writer.query(`LOCK TABLE ONLY ${memoryNote}, ONLY ${memoryRevision} IN ACCESS EXCLUSIVE MODE`);
+  await requireOAuthMemory(writer, 1);
+  await writer.query(`ALTER TABLE ${memoryRevision} ADD COLUMN request_id uuid,
+    ADD CONSTRAINT c4_note_revision_request_v4 CHECK (request_id::text ~ '${uuid.source}'),
+    ADD CONSTRAINT c4_note_revision_author_request UNIQUE (actor, request_id)`);
+  const { identity, fingerprint } = await oauthMemoryCatalog(writer, memorySchema);
+  await writer.query(`COMMENT ON SCHEMA ${memorySchema} IS '${memoryMarker(identity, fingerprint, 2)}'`);
+  await requireOAuthMemory(writer, 2);
+}
+
+async function requireOAuthMemory(connection: Connection, required?: 1 | 2) {
   const { identity, marker, fingerprint } = await oauthMemoryCatalog(connection, memorySchema);
-  // Exact descriptor of the private, released-compatible PostgreSQL 17 DDL above.
-  if (fingerprint !== '864e32783ae7849a2a35655ec453c543877301656744d32d979460bb4896ad9c' ||
-      marker !== memoryMarker(identity, fingerprint)) throw unavailable();
+  const version = fingerprint === memoryFingerprints[1] ? 1 : fingerprint === memoryFingerprints[2] ? 2 : undefined;
+  if (!version || (required && required !== version) || marker !== memoryMarker(identity, fingerprint, version))
+    throw unavailable();
+  return version;
 }
 
 export type MemoryAction =
   | { kind: 'list'; before: number | null; creator: string | null }
   | { kind: 'detail'; id: number }
   | { kind: 'history'; id: number; before: number | null };
-export type MemoryKind = MemoryAction['kind'];
+export type MemorySave = Text & { requestId: string } & (
+  { kind: 'create' } | { kind: 'revise'; id: number; prior: number }
+);
+export type MemoryReconcile = { kind: 'reconcile'; attempt: MemorySave };
+type MemoryInput = MemoryAction | MemorySave | MemoryReconcile;
+export const isMemoryKind = (kind: string): kind is MemoryInput['kind'] =>
+  ['list', 'detail', 'history', 'create', 'revise', 'reconcile'].includes(kind);
+export const maxMemoryEnvelope = 32 * 1024;
 
 const canonicalActor = (value: unknown): value is string =>
   typeof value === 'string' && /^github-[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value.slice(7)));
 
-export function decodeMemoryInput(kind: MemoryKind, body: Buffer): MemoryAction | undefined {
+const jsonSpace = String.raw`[ \t\r\n]*`;
+const savePair = String.raw`"(operation|requestId|id|prior|title|body)"${jsonSpace}:${jsonSpace}("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"|[1-9]\d{0,9})`;
+const saveEnvelope = new RegExp(`^${jsonSpace}\\{${jsonSpace}${savePair}(?:${jsonSpace},${jsonSpace}${savePair}){0,5}${jsonSpace}\\}${jsonSpace}$`);
+const safeMemoryText = (text: Text) =>
+  Buffer.byteLength(text.title) <= 480 && Buffer.byteLength(text.body) <= 16_384 &&
+  bounded(text.title, 5, 120) && bounded(text.body, 1, 4096) && !hasSecret(text);
+
+function decodeMemorySave(kind: 'create' | 'revise' | 'reconcile', bytes: Buffer): MemorySave | MemoryReconcile | undefined {
+  if (bytes.length > maxMemoryEnvelope) return;
+  try {
+    const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (!saveEnvelope.test(raw)) return;
+    const fields = new Map<string, unknown>();
+    for (const [, key, token] of raw.matchAll(new RegExp(savePair, 'g'))) {
+      if (fields.has(key)) return;
+      fields.set(key, JSON.parse(token));
+    }
+    const operation = kind === 'reconcile' ? fields.get('operation') : kind;
+    const title = fields.get('title'), body = fields.get('body'), requestId = fields.get('requestId');
+    if (typeof title !== 'string' || typeof body !== 'string' || typeof requestId !== 'string' ||
+        !uuid.test(requestId) || !safeMemoryText({ title, body })) return;
+    const count = fields.size - (kind === 'reconcile' ? 1 : 0);
+    const id = fields.get('id'), prior = fields.get('prior');
+    let attempt: MemorySave;
+    if (operation === 'create' && count === 3) attempt = { kind: operation, requestId, title, body };
+    else if (operation === 'revise' && count === 5 && integer(id) && integer(prior) && prior <= revisionLimit)
+      attempt = { kind: operation, requestId, title, body, id, prior };
+    else return;
+    return kind === 'reconcile' ? { kind, attempt } : attempt;
+  } catch {
+    // Neither malformed bytes nor parser messages cross the Memory boundary.
+  }
+}
+
+export function decodeMemoryInput(kind: MemoryInput['kind'], body: Buffer): MemoryInput | undefined {
+  if (kind === 'create' || kind === 'revise' || kind === 'reconcile') return decodeMemorySave(kind, body);
   // Exact flat JSON subset: no duplicate keys, selectors, escapes or coercion.
   const pair = String.raw`"(id|before|creator)"[ \t\r\n]*:[ \t\r\n]*(null|[1-9]\d{0,9}|"github-[1-9]\d{0,15}")`;
   const text = body.toString('utf8');
@@ -213,15 +272,17 @@ function memoryItem(row: Record<string, unknown>) {
   return { id, creator, revision, actor: creator, savedAt, title, body };
 }
 
-export async function readOAuthMemory(connection: Connection, operation: MemoryAction) {
+export async function readOAuthMemory(connection: Connection, operation: MemoryAction, actor: string) {
   // Hold the relations for the snapshot; reject incompatible storage before selecting note fields.
   await connection.query(`LOCK TABLE ONLY ${memoryNote}, ONLY ${memoryRevision} IN ACCESS SHARE MODE`);
-  await requireOAuthMemory(connection);
+  const version = await requireOAuthMemory(connection);
   const heads = `SELECT ${memoryFields} FROM ${memoryNote} n LEFT JOIN ${memoryRevision} r
     ON (r.note_id, r.revision) = (n.id, n.revision) WHERE n.workspace_id = 1`;
   if (operation.kind === 'detail') {
     const { rows: [note] } = await connection.query(`${heads} AND n.id = $1`, [operation.id]);
-    return note ? { note: memoryItem(note) } : null;
+    if (!note) return null;
+    const checked = memoryItem(note);
+    return { note: version === 2 ? { ...checked, canEdit: checked.creator === actor } : checked };
   }
   let rows: Record<string, unknown>[];
   if (operation.kind === 'list') {
@@ -240,6 +301,80 @@ export async function readOAuthMemory(connection: Connection, operation: MemoryA
   const tail = checked[pageSize - 1];
   return { items: checked.slice(0, pageSize), next: checked.length > pageSize
     ? operation.kind === 'list' ? tail.id : tail.revision : null };
+}
+
+type MemoryReceipt = { id: number; revision: number };
+type SaveResult = MemoryReceipt | 'conflict' | 'note_limit' | 'revision_limit' | 'missing';
+
+async function verifyMemoryDiagnostics(connection: Connection) {
+  const expected = {
+    log_destination: 'stderr', log_statement: 'none', log_min_error_statement: 'panic', log_error_verbosity: 'terse',
+    log_parameter_max_length: '0', log_parameter_max_length_on_error: '0',
+    log_duration: 'off', log_min_duration_statement: '-1', log_min_duration_sample: '-1', log_transaction_sample_rate: '0',
+    debug_print_parse: 'off', debug_print_rewritten: 'off', debug_print_plan: 'off',
+    log_statement_stats: 'off', log_parser_stats: 'off', log_planner_stats: 'off', log_executor_stats: 'off',
+    shared_preload_libraries: '', session_preload_libraries: '', local_preload_libraries: '',
+  };
+  const entries = Object.entries(expected);
+  const { rows } = await connection.query<{ name: string; setting: string }>(
+    'SELECT name, setting FROM pg_settings WHERE name = ANY($1::text[])', [entries.map(([key]) => key)]);
+  const actual = new Map(rows.map(({ name, setting }) => [name, setting]));
+  if (!entries.every(([name, value]) => actual.get(name) === value)) throw unavailable();
+}
+
+export async function saveOAuthMemory(connection: Connection, actor: string, operation: MemorySave,
+  current: () => boolean): Promise<SaveResult | undefined> {
+  // Serialize with the offline upgrade and hold both exact relations through commit.
+  await connection.query(`LOCK TABLE ONLY ${memoryNote}, ONLY ${memoryRevision} IN ROW EXCLUSIVE MODE`);
+  await requireOAuthMemory(connection, 2);
+  const { requestId, title, body } = operation;
+  const duplicate = await connection.query<{ present: boolean }>(`SELECT
+    EXISTS (SELECT FROM ${memoryNote} WHERE workspace_id = 1 AND creator = $1 AND request_id = $2) OR
+    EXISTS (SELECT FROM ${memoryRevision} WHERE actor = $1 AND request_id = $2) AS present`, [actor, requestId]);
+  if (duplicate.rows[0]?.present !== false) return 'conflict';
+  await verifyMemoryDiagnostics(connection);
+  if (!current()) return;
+  let id: number, revision: number;
+  if (operation.kind === 'create') {
+    const { rows: [note] } = await connection.query<{ id: number }>(`INSERT INTO ${memoryNote}
+      (workspace_id, creator, request_id, revision) SELECT 1, $1, $2, 1
+      WHERE (SELECT count(*) FROM ${memoryNote} WHERE workspace_id = 1) < ${noteLimit} RETURNING id`, [actor, requestId]);
+    if (!note) return 'note_limit';
+    id = note.id;
+    revision = 1;
+  } else {
+    const { rows: [note] } = await connection.query<{ id: number; revision: number }>(`SELECT id, revision FROM ${memoryNote}
+      WHERE workspace_id = 1 AND id = $1 AND creator = $2 FOR UPDATE`, [operation.id, actor]);
+    if (!note) return 'missing';
+    if (note.revision !== operation.prior) return 'conflict';
+    if (note.revision >= revisionLimit) return 'revision_limit';
+    id = note.id;
+    revision = note.revision + 1;
+  }
+  // Once Create changed the transaction, lost authority must roll back, not commit a no-op.
+  if (!current()) return;
+  const inserted = await connection.query(`INSERT INTO ${memoryRevision}
+    (note_id, revision, actor, title, body, request_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+  [id, revision, actor, title, body, operation.kind === 'revise' ? requestId : null]);
+  if (inserted.rowCount !== 1) throw unavailable();
+  if (revision !== 1 && (await connection.query(`UPDATE ${memoryNote} SET revision = $2
+    WHERE workspace_id = 1 AND id = $1 AND creator = $3 AND revision = $4`,
+  [id, revision, actor, revision - 1])).rowCount !== 1) throw unavailable();
+  return { id, revision };
+}
+
+export async function reconcileOAuthMemory(connection: Connection, actor: string, { attempt }: MemoryReconcile) {
+  await connection.query(`LOCK TABLE ONLY ${memoryNote}, ONLY ${memoryRevision} IN ACCESS SHARE MODE`);
+  await requireOAuthMemory(connection, 2);
+  const filter = attempt.kind === 'create' ? 'r.revision = 1 AND n.request_id = $2' : 'r.request_id = $2 AND r.revision > 1';
+  const { rows: [row] } = await connection.query(`SELECT ${memoryFields} FROM ${memoryNote} n
+    JOIN ${memoryRevision} r ON r.note_id = n.id AND r.actor = n.creator
+    WHERE n.workspace_id = 1 AND n.creator = $1 AND ${filter}`, [actor, attempt.requestId]);
+  if (!row) return 'not_confirmed';
+  const { id, revision, title, body } = memoryItem(row);
+  if (title !== attempt.title || body !== attempt.body ||
+      (attempt.kind === 'revise' && (id !== attempt.id || revision - 1 !== attempt.prior))) return 'mismatch';
+  return { id, revision };
 }
 
 export async function notesMarker(writer: Writer) {

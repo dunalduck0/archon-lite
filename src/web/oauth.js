@@ -38,7 +38,15 @@ const memoryOpen = field('open-memory');
 const memoryResults = field('memory-results');
 const memoryStatus = field('memory-status');
 const memoryCreator = field('memory-creator');
+const memoryFilter = field('memory-filter');
+const memoryCreate = field('memory-create');
+const memoryEdit = field('memory-edit');
+const memoryTitle = field('memory-title');
+const memoryBody = field('memory-body');
+const memoryCheck = field('memory-check');
 let memoryAttempt;
+let memoryTarget;
+let memorySave;
 const metadataButton = field('repository-metadata');
 const metadataResult = field('metadata-result');
 const metadataLifetime = new AbortController();
@@ -168,8 +176,82 @@ function clearMemory() {
   memoryAttempt = undefined;
   memoryPanel.hidden = true;
   memoryCreator.value = '';
+  clearMemoryEditor();
+  memorySave = undefined;
+  memoryCheck.hidden = true;
+  memoryCreate.hidden = true;
+  memoryFilter.hidden = true;
   memoryStatus.textContent = '';
   memoryResults.replaceChildren();
+}
+
+function clearMemoryEditor() {
+  memoryTarget = undefined;
+  memoryTitle.value = '';
+  memoryBody.value = '';
+  memoryEdit.hidden = true;
+}
+
+function openMemoryEditor(note) {
+  if (detail || memoryPanel.hidden || memorySave) return;
+  memoryAttempt?.abort();
+  memoryTarget = note ? { id: note.id, prior: note.revision } : {};
+  memoryTitle.value = note?.title ?? '';
+  memoryBody.value = note?.body ?? '';
+  memoryCreate.hidden = true;
+  memoryFilter.hidden = true;
+  memoryResults.replaceChildren();
+  memoryStatus.textContent = note ? 'Revise current note.' : 'Create a note.';
+  memoryEdit.hidden = false;
+}
+
+async function submitMemorySave(check) {
+  const saved = memorySave;
+  if (!saved || memoryPanel.hidden) return;
+  memoryAttempt?.abort();
+  const attempt = memoryAttempt = new AbortController();
+  const current = () => memoryAttempt === attempt && !attempt.signal.aborted && !memoryPanel.hidden;
+  const { operation, ...input } = saved;
+  memoryCheck.hidden = true;
+  memoryStatus.textContent = check ? 'Checking original save…' : 'Saving note…';
+  try {
+    const { status, body } = await request(`/api/oauth/memory/${check ? 'reconcile' : operation}`,
+      { ...post, signal: attempt.signal, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(check ? saved : input) });
+    if (!current()) return;
+    if (status === 401 || status === 403) {
+      clearMemory();
+      memoryOpen.hidden = false;
+      return;
+    }
+    if (status === 200 && Number.isInteger(body.id) && body.id > 0 &&
+        Number.isInteger(body.revision) && body.revision > 0) {
+      memorySave = undefined;
+      memoryStatus.textContent = check ? 'Original save confirmed.' : 'Note saved.';
+      memoryResults.replaceChildren(memoryButton('Read saved note', () => void loadMemory('detail', { id: body.id })),
+        memoryButton('Back to notes', () => void loadMemory('list', {})));
+      return;
+    }
+    const code = body.error?.code;
+    if ([400, 404, 409].includes(status)) {
+      memorySave = undefined;
+      if (code === 'memory_conflict' && operation === 'revise') {
+        memoryStatus.textContent = 'Save conflicted. Review the current note before revising again.';
+        memoryResults.replaceChildren(memoryButton('Review current note', () => void loadMemory('detail', { id: saved.id })));
+      } else {
+        memoryStatus.textContent = code === 'memory_not_confirmed' ? 'Original save not confirmed. Do not resend it.'
+          : code === 'memory_mismatch' ? 'Original save does not match. Do not resend it.' : 'Note not saved.';
+        memoryResults.replaceChildren(memoryButton('Back to notes', () => void loadMemory('list', {})));
+      }
+      return;
+    }
+  } catch {
+    // Transport loss does not tell us whether the original save committed.
+  }
+  if (current()) {
+    memoryStatus.textContent = 'Save not confirmed. Check my save; do not resend.';
+    memoryCheck.hidden = false;
+  }
 }
 
 function memoryButton(label, action) {
@@ -195,7 +277,9 @@ function renderMemoryNote(note) {
 }
 
 async function loadMemory(kind, input) {
-  if (detail || memoryPanel.hidden) return;
+  if (detail || memoryPanel.hidden || memorySave) return;
+  clearMemoryEditor();
+  memoryCreate.hidden = true;
   memoryAttempt?.abort();
   const attempt = memoryAttempt = new AbortController();
   const current = () => memoryAttempt === attempt && !attempt.signal.aborted && !memoryPanel.hidden;
@@ -205,6 +289,11 @@ async function loadMemory(kind, input) {
     const { status, body } = await request(`/api/oauth/memory/${kind}`, { ...post, signal: attempt.signal,
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
     if (!current()) return;
+    if (status === 401 || status === 403) {
+      clearMemory();
+      memoryOpen.hidden = false;
+      return;
+    }
     if (status === 404 && body.error?.code === 'memory_missing') {
       memoryStatus.textContent = 'Note not found.';
       return;
@@ -214,6 +303,7 @@ async function loadMemory(kind, input) {
     if (kind === 'detail') {
       result.append(renderMemoryNote(body.note), memoryButton('Read revision history', () =>
         void loadMemory('history', { id: input.id })));
+      if (body.note.canEdit === true) result.append(memoryButton('Revise note', () => openMemoryEditor(body.note)));
     } else {
       for (const note of body.items) {
         const article = renderMemoryNote(note);
@@ -224,12 +314,15 @@ async function loadMemory(kind, input) {
         void loadMemory(kind, { ...input, before: body.next })));
     }
     memoryResults.replaceChildren(result);
+    memoryFilter.hidden = false;
+    memoryCreate.hidden = false;
     memoryStatus.textContent = kind === 'detail' || body.items.length ? 'Memory read complete.'
       : kind === 'list' ? 'No notes.' : 'No revisions.';
   } catch {
     if (current()) {
       memoryResults.replaceChildren();
       memoryStatus.textContent = 'Memory unavailable.';
+      memoryFilter.hidden = false;
     }
   }
 }
@@ -238,17 +331,36 @@ memoryOpen.addEventListener('click', () => {
   if (memoryOpen.hidden || detail) return;
   memoryOpen.hidden = true;
   memoryPanel.hidden = false;
+  memoryFilter.hidden = false;
   void loadMemory('list', {});
 });
 field('close-memory').addEventListener('click', () => {
   clearMemory();
   memoryOpen.hidden = false;
 });
-field('memory-filter').addEventListener('submit', event => {
+memoryFilter.addEventListener('submit', event => {
   event.preventDefault();
   const creator = memoryCreator.value;
   void loadMemory('list', creator ? { creator } : {});
 });
+memoryCreate.addEventListener('click', () => { if (!memoryCreate.hidden) openMemoryEditor(); });
+field('memory-cancel-edit').addEventListener('click', () => {
+  clearMemoryEditor();
+  memoryFilter.hidden = false;
+  memoryCreate.hidden = false;
+  memoryStatus.textContent = '';
+});
+memoryEdit.addEventListener('submit', event => {
+  event.preventDefault();
+  if (memoryEdit.hidden || !memoryTarget || memorySave) return;
+  memorySave = {
+    operation: memoryTarget.id === undefined ? 'create' : 'revise', ...memoryTarget,
+    requestId: crypto.randomUUID(), title: memoryTitle.value, body: memoryBody.value,
+  };
+  clearMemoryEditor();
+  void submitMemorySave(false);
+});
+memoryCheck.addEventListener('click', () => { if (!memoryCheck.hidden) void submitMemorySave(true); });
 
 function showHolder(claimant) {
   const known = typeof claimant === 'string' && /^github-[1-9]\d{0,15}$/.test(claimant) &&

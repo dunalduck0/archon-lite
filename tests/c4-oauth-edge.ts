@@ -46,7 +46,7 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
   'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped' |
-  'memory-before' | 'memory-after',
+  'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -58,7 +58,7 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
 async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
   'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked' |
-  'memory-before-checked' | 'memory-after-checked', timeout: number) {
+  'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -481,9 +481,45 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await send('admitted');
   await waitFor('access-ready', 12_000);
 
+  const memoryBase = `${origin}/api/oauth/memory/`;
+  const memorySaves: string[] = [];
+  for (const [i, { context }] of people.entries()) context.on('request', req => {
+    if (req.method() !== 'POST' || !req.url().startsWith(memoryBase)) return;
+    const operation = req.url().slice(memoryBase.length);
+    if (['create', 'revise', 'reconcile'].includes(operation)) memorySaves.push(`${i}:${operation}`);
+  });
+  const memoryButton = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+  const openMemory = async (page: Page) => {
+    await visit(page, '/');
+    await memoryButton(page, 'Open Workspace Memory').click();
+    await result(page, 'Memory read complete.');
+  };
+  const fillNote = async (page: Page, title: string, body: string) => {
+    await page.getByLabel('Note title', { exact: true }).fill(title);
+    await page.getByLabel('Note text', { exact: true }).fill(body);
+  };
+  const openOriginal = async (page: Page) => {
+    await openMemory(page);
+    await page.locator('#memory-results article').filter({ hasText: 'Synthetic Memory head' })
+      .getByRole('button', { name: 'Read note', exact: true }).click();
+    await result(page, 'Memory read complete.');
+  };
+  stage = 'explicit browser Memory Create';
+  const creator = await aContext.newPage();
+  try {
+    await openMemory(creator);
+    await memoryButton(creator, 'Create note').click();
+    await fillNote(creator, 'Synthetic browser note', 'Created <b>literal</b> 🐈');
+    await memoryButton(creator, 'Save note').click();
+    await result(creator, 'Note saved.');
+    assert.deepEqual(memorySaves, ['0:create']);
+  } finally { await creator.close(); }
+  await send('memory-created');
+  await waitFor('memory-created-checked', 8_000);
+
   const memoryReads = async (phase: 'before' | 'after') => {
     stage = `explicit nonholder and holder Memory views ${phase} Claim`;
-    const inspect = async (page: Page) => {
+    const inspect = async (page: Page, index: number) => {
       const paths: string[] = [];
       const base = `${origin}/api/oauth/memory/`;
       page.on('request', req => {
@@ -502,18 +538,32 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
         assert.equal(response.request().method(), 'POST');
         assert.deepEqual(response.request().postDataJSON(), body);
         const complete = await response.text();
-        assert.ok(!/requestId|request_id|canEdit|sessionId/.test(complete));
+        assert.ok(!/requestId|request_id|sessionId/.test(complete));
+        if (operation !== 'detail') assert.ok(!complete.includes('canEdit'));
         await result(page, 'Memory read complete.');
         return complete;
       };
       await open.waitFor();
       assert.deepEqual(paths, []);
       const list = await choose('Open Workspace Memory', 'list', {});
-      const note = await choose('Read note', 'detail', { id: 1 });
+      const observedNote = page.waitForResponse(item => item.url() === `${base}detail`, { timeout: 8_000 });
+      await results.locator('article').filter({ hasText: 'Synthetic Memory head' })
+        .getByRole('button', { name: 'Read note', exact: true }).click();
+      const detailResponse = await observedNote;
+      assert.equal(detailResponse.status(), 200);
+      assert.equal(detailResponse.headers()['cache-control'], 'private, no-store');
+      assert.deepEqual(detailResponse.request().postDataJSON(), { id: 1 });
+      await result(page, 'Memory read complete.');
+      const detailBody = await detailResponse.text();
+      assert.ok(!/requestId|request_id|sessionId/.test(detailBody));
+      const { note: { canEdit, ...sharedNote } } = JSON.parse(detailBody);
+      assert.equal(canEdit, index === 0);
+      assert.equal(await memoryButton(page, 'Revise note').count(), index === 0 ? 1 : 0);
       const history = await choose('Read revision history', 'history', { id: 1 });
       assert.deepEqual(await results.locator('pre').allTextContents(), ['Current <b>literal</b> 🐈', 'Old <b>literal</b> 🐈']);
       assert.equal(await results.locator('b').count(), 0);
-      assert.equal(await panel.locator('textarea, [contenteditable]').count(), 0);
+      assert.equal(await panel.locator('textarea:visible, [contenteditable]:visible').count(), 0);
+      assert.equal(await memoryButton(page, 'Revise note').count(), 0);
       assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
       assert.deepEqual(paths, ['list', 'detail', 'history']);
       if (phase === 'after') {
@@ -547,7 +597,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       await visit(page, detail);
       assert.equal(await panel.isVisible(), false);
       assert.equal(await results.textContent(), '');
-      return [list, note, history];
+      return [list, sharedNote, history];
     };
     const pages = await Promise.all([aContext.newPage(), bContext.newPage()]);
     try {
@@ -647,6 +697,50 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.ok(JSON.stringify(await memoryReads('after')) === JSON.stringify(beforeMemory));
   await send('memory-after');
   await waitFor('memory-after-checked', 8_000);
+
+  stage = 'nonholder Memory Revise, stale tab and explicit lost-response check';
+  const [writer, stale] = await Promise.all([aContext.newPage(), aContext.newPage()]);
+  try {
+    await Promise.all([openOriginal(writer), openOriginal(stale)]);
+    await Promise.all([memoryButton(writer, 'Revise note').click(), memoryButton(stale, 'Revise note').click()]);
+    await fillNote(writer, 'Synthetic revision three', 'Nonholder <i>literal</i> 🐈');
+    await fillNote(stale, 'Synthetic stale revision', 'Must never be saved');
+    await memoryButton(writer, 'Save note').click();
+    await result(writer, 'Note saved.');
+    await memoryButton(stale, 'Save note').click();
+    await result(stale, 'Save conflicted. Review the current note before revising again.');
+    await memoryButton(stale, 'Review current note').click();
+    await result(stale, 'Memory read complete.');
+    assert.deepEqual(await stale.locator('#memory-results pre').allTextContents(), ['Nonholder <i>literal</i> 🐈']);
+    await memoryButton(stale, 'Revise note').click();
+    await fillNote(stale, 'Synthetic revision four', 'Acknowledgment lost');
+    const cdp = await aContext.newCDPSession(stale);
+    let dropped = false;
+    cdp.on('Fetch.requestPaused', async event => {
+      try {
+        dropped = event.request.method === 'POST' && event.responseStatusCode === 200;
+        await cdp.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Failed' });
+      } catch { dropped = false; }
+    });
+    await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${memoryBase}revise`, requestStage: 'Response' }] });
+    try {
+      await memoryButton(stale, 'Save note').click();
+      await result(stale, 'Save not confirmed. Check my save; do not resend.');
+    } finally { await cdp.detach(); }
+    assert.ok(dropped);
+    assert.deepEqual(memorySaves, ['0:create', '0:revise', '0:revise', '0:revise']);
+    assert.equal(await stale.locator('#memory-title').inputValue(), '');
+    assert.equal(await stale.locator('#memory-body').inputValue(), '');
+    await memoryButton(stale, 'Check my save').click();
+    await result(stale, 'Original save confirmed.');
+    assert.deepEqual(memorySaves, ['0:create', '0:revise', '0:revise', '0:revise', '0:reconcile']);
+    assert.deepEqual(await stale.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    await memoryButton(stale, 'Close Memory').click();
+    assert.equal(await memoryButton(stale, 'Check my save').isVisible(), false);
+    assert.equal(await stale.locator('#memory-results').textContent(), '');
+  } finally { await Promise.all([writer.close(), stale.close()]); }
+  await send('memory-saved');
+  await waitFor('memory-saved-checked', 8_000);
   stage = 'lost nonholder Stop acknowledgment, shared stopped status and protected readback';
   assert.ok(requestId && /^[a-f0-9-]{36}$/.test(requestId));
   assert.equal(await controlButton(b, 'Stop').count(), 0);
