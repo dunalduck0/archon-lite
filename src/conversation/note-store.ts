@@ -2,7 +2,16 @@ import { createHash } from 'node:crypto';
 import { validTranscriptText, type Writer } from './snapshot-store.ts';
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const secret = /(?:github_pat_[a-z0-9_]{20,}|gh[pousr]_[a-z0-9]{20,}|sk-(?:[a-z0-9_-]{20,})|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@)/i;
+const secret = /(?:github_pat_[a-z0-9_]{20,}|gh[pousr]_[a-z0-9]{20,}|sk-(?:[a-z0-9_-]{20,})|AKIA[A-Z0-9]{16}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----)/i;
+function containsSecret(value: string) {
+  if (secret.test(value)) return true;
+  // Scan each scheme run once; long plain text must not cause quadratic rescans.
+  for (const [, scheme, credentials] of value.matchAll(/(?<![a-z0-9+.-])([a-z0-9+.-]*):\/\/([^/\s@]*)@/gi)) {
+    const colon = credentials.indexOf(':', 1);
+    if (colon !== -1 && colon < credentials.length - 1 && /[a-z]/i.test(scheme)) return true;
+  }
+  return false;
+}
 const pageSize = 20;
 const noteLimit = 1_000;
 const revisionLimit = 50;
@@ -23,9 +32,12 @@ type Operation =
   | { action: 'history'; id: number; before: number | null }
   | { action: 'list'; before: number | null; creator: string | null; query: string | null };
 
-export const hasSecret = ({ title, body }: Text) => secret.test(title) || secret.test(body);
-const bounded = (value: string, min: number, max: number) =>
-  validTranscriptText(value) && Array.from(value).length >= min && Array.from(value).length <= max;
+export const hasSecret = ({ title, body }: Text) => containsSecret(title) || containsSecret(body);
+const bounded = (value: string, min: number, max: number) => {
+  if (!validTranscriptText(value)) return false;
+  const length = Array.from(value).length;
+  return length >= min && length <= max;
+};
 const integer = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value > 0 && value <= 2_147_483_647;
 
@@ -36,7 +48,7 @@ function parse(action: NoteAction, body: Record<string, unknown>): Operation | N
     if (!keys('creator', 'query', 'before') || (before !== null && !integer(before)) ||
         (creator !== null && creator !== 'alice' && creator !== 'bob') ||
         (query !== null && typeof query !== 'string')) return 'invalid_request';
-    if (query !== null && secret.test(query)) return 'note_text_refused';
+    if (query !== null && containsSecret(query)) return 'note_text_refused';
     const text = query?.trim() ?? null;
     if (text !== null && !bounded(text, 1, 120)) return 'invalid_request';
     return { action, before, creator, query: text };
@@ -171,7 +183,7 @@ export async function upgradeOAuthMemory(writer: Writer) {
   await requireOAuthMemory(writer, 2);
 }
 
-async function requireOAuthMemory(connection: Connection, required?: 1 | 2) {
+export async function requireOAuthMemory(connection: Connection, required?: 1 | 2) {
   const { identity, marker, fingerprint } = await oauthMemoryCatalog(connection, memorySchema);
   const version = fingerprint === memoryFingerprints[1] ? 1 : fingerprint === memoryFingerprints[2] ? 2 : undefined;
   if (!version || (required && required !== version) || marker !== memoryMarker(identity, fingerprint, version))
@@ -180,7 +192,7 @@ async function requireOAuthMemory(connection: Connection, required?: 1 | 2) {
 }
 
 export type MemoryAction =
-  | { kind: 'list'; before: number | null; creator: string | null }
+  | { kind: 'list'; before: number | null; creator: string | null; author?: 'all' | 'me'; text?: string }
   | { kind: 'detail'; id: number }
   | { kind: 'history'; id: number; before: number | null };
 export type MemorySave = Text & { requestId: string } & (
@@ -191,13 +203,17 @@ type MemoryInput = MemoryAction | MemorySave | MemoryReconcile;
 export const isMemoryKind = (kind: string): kind is MemoryInput['kind'] =>
   ['list', 'detail', 'history', 'create', 'revise', 'reconcile'].includes(kind);
 export const maxMemoryEnvelope = 32 * 1024;
+export const maxMemoryListEnvelope = 2 * 1024;
 
 const canonicalActor = (value: unknown): value is string =>
   typeof value === 'string' && /^github-[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value.slice(7)));
 
 const jsonSpace = String.raw`[ \t\r\n]*`;
-const savePair = String.raw`"(operation|requestId|id|prior|title|body)"${jsonSpace}:${jsonSpace}("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"|[1-9]\d{0,9})`;
+const jsonString = String.raw`"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"`;
+const savePair = String.raw`"(operation|requestId|id|prior|title|body)"${jsonSpace}:${jsonSpace}(${jsonString}|[1-9]\d{0,9})`;
 const saveEnvelope = new RegExp(`^${jsonSpace}\\{${jsonSpace}${savePair}(?:${jsonSpace},${jsonSpace}${savePair}){0,5}${jsonSpace}\\}${jsonSpace}$`);
+const listPair = String.raw`"(author|creator|text|before)"${jsonSpace}:${jsonSpace}(${jsonString}|null|[1-9]\d{0,9})`;
+const listEnvelope = new RegExp(`^${jsonSpace}\\{${jsonSpace}(?:${listPair}(?:${jsonSpace},${jsonSpace}${listPair}){0,3})?${jsonSpace}\\}${jsonSpace}$`);
 const safeMemoryText = (text: Text) =>
   Buffer.byteLength(text.title) <= 480 && Buffer.byteLength(text.body) <= 16_384 &&
   bounded(text.title, 5, 120) && bounded(text.body, 1, 4096) && !hasSecret(text);
@@ -231,6 +247,33 @@ function decodeMemorySave(kind: 'create' | 'revise' | 'reconcile', bytes: Buffer
 
 export function decodeMemoryInput(kind: MemoryInput['kind'], body: Buffer): MemoryInput | undefined {
   if (kind === 'create' || kind === 'revise' || kind === 'reconcile') return decodeMemorySave(kind, body);
+  if (kind === 'list') {
+    if (body.length > maxMemoryListEnvelope) return;
+    try {
+      const raw = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body);
+      if (!listEnvelope.test(raw)) return;
+      const pairs = [...raw.matchAll(new RegExp(listPair, 'g'))];
+      const fields = new Map(pairs.map(([, key, token]) => [key, token]));
+      if (fields.size !== pairs.length || (fields.has('author') && fields.has('creator'))) return;
+      const authorToken = fields.get('author');
+      const author = authorToken === '"all"' ? 'all' : authorToken === '"me"' ? 'me' : undefined;
+      if (authorToken !== undefined && author === undefined) return;
+      const creatorToken = fields.get('creator') ?? 'null';
+      const creator = creatorToken === 'null' ? null : /^"github-[1-9]\d{0,15}"$/.test(creatorToken)
+        ? creatorToken.slice(1, -1) : undefined;
+      if (creator !== null && !canonicalActor(creator)) return;
+      const beforeToken = fields.get('before') ?? 'null';
+      const before = beforeToken === 'null' ? null : JSON.parse(beforeToken) as unknown;
+      if (before !== null && !integer(before)) return;
+      const textToken = fields.get('text');
+      const text: unknown = textToken === undefined ? undefined : JSON.parse(textToken);
+      if (text !== undefined && (typeof text !== 'string' || Buffer.byteLength(text) > 256 ||
+          !bounded(text, 1, 64) || hasSecret({ title: text, body: '' }))) return;
+      return { kind, before, creator, author, text };
+    } catch {
+      return;
+    }
+  }
   // Exact flat JSON subset: no duplicate keys, selectors, escapes or coercion.
   const pair = String.raw`"(id|before|creator)"[ \t\r\n]*:[ \t\r\n]*(null|[1-9]\d{0,9}|"github-[1-9]\d{0,15}")`;
   const text = body.toString('utf8');
@@ -241,12 +284,6 @@ export function decodeMemoryInput(kind: MemoryInput['kind'], body: Buffer): Memo
   const raw = (key: string) => pairs.find(match => match[1] === key)?.[2];
   const before = raw('before') == null || raw('before') === 'null' ? null : Number(raw('before'));
   if (before !== null && !integer(before)) return;
-  if (kind === 'list') {
-    if (raw('id') !== undefined) return;
-    const creator = raw('creator') == null || raw('creator') === 'null' ? null : raw('creator')?.slice(1, -1);
-    if (creator !== null && !canonicalActor(creator)) return;
-    return { kind, before, creator };
-  }
   const id = Number(raw('id'));
   if (!integer(id) || raw('creator') !== undefined) return;
   if (kind === 'history') return { kind, id, before };
@@ -267,12 +304,12 @@ function memoryItem(row: Record<string, unknown>) {
       !integer(revision) || revision > revisionLimit ||
       typeof savedAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(savedAt) ||
       !Number.isFinite(Date.parse(savedAt)) ||
-      typeof title !== 'string' || !bounded(title, 5, 120) || typeof body !== 'string' ||
-      !bounded(body, 1, 4096) || hasSecret({ title, body })) throw unavailable();
+      typeof title !== 'string' || typeof body !== 'string' || !safeMemoryText({ title, body })) throw unavailable();
   return { id, creator, revision, actor: creator, savedAt, title, body };
 }
 
-export async function readOAuthMemory(connection: Connection, operation: MemoryAction, actor: string) {
+export async function readOAuthMemory(connection: Connection, operation: MemoryAction, actor: string,
+    withinDeadline: () => void = () => {}) {
   // Hold the relations for the snapshot; reject incompatible storage before selecting note fields.
   await connection.query(`LOCK TABLE ONLY ${memoryNote}, ONLY ${memoryRevision} IN ACCESS SHARE MODE`);
   const version = await requireOAuthMemory(connection);
@@ -286,9 +323,23 @@ export async function readOAuthMemory(connection: Connection, operation: MemoryA
   }
   let rows: Record<string, unknown>[];
   if (operation.kind === 'list') {
-    ({ rows } = await connection.query(`${heads}
-      AND ($1::text IS NULL OR n.creator COLLATE "C" = $1) AND ($2::int IS NULL OR n.id < $2)
-      ORDER BY n.id DESC LIMIT ${pageSize + 1}`, [operation.creator, operation.before]));
+    ({ rows } = await connection.query(`${heads} ORDER BY n.id DESC LIMIT ${noteLimit + 1}`));
+    if (rows.length > noteLimit) throw unavailable();
+    const checked = rows.map(row => {
+      withinDeadline();
+      return memoryItem(row);
+    });
+    const creator = operation.author === 'me' ? actor : operation.creator;
+    const items = [];
+    for (const item of checked) {
+      withinDeadline();
+      if ((creator !== null && creator !== item.creator) ||
+          (operation.before !== null && item.id >= operation.before) ||
+          (operation.text !== undefined && !item.title.includes(operation.text) && !item.body.includes(operation.text))) continue;
+      if (items.length === pageSize) return { items, next: items[pageSize - 1].id };
+      items.push(item);
+    }
+    return { items, next: null };
   } else {
     if (!(await connection.query(`SELECT 1 FROM ${memoryNote} WHERE workspace_id = 1 AND id = $1`,
       [operation.id])).rowCount) return null;
@@ -299,8 +350,7 @@ export async function readOAuthMemory(connection: Connection, operation: MemoryA
   }
   const checked = rows.map(memoryItem);
   const tail = checked[pageSize - 1];
-  return { items: checked.slice(0, pageSize), next: checked.length > pageSize
-    ? operation.kind === 'list' ? tail.id : tail.revision : null };
+  return { items: checked.slice(0, pageSize), next: checked.length > pageSize ? tail.revision : null };
 }
 
 type MemoryReceipt = { id: number; revision: number };

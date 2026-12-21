@@ -29,9 +29,14 @@
         <h3 id="memory-heading">Workspace Memory</h3>
         <button id="close-memory" type="button">Close Memory</button>
         <form id="memory-filter" autocomplete="off">
-          <label for="memory-creator">Creator account (optional)</label>
-          <input id="memory-creator" type="text" maxlength="23" placeholder="github-123">
-          <button type="submit">List notes</button>
+          <label for="memory-author">Author</label>
+          <select id="memory-author">
+            <option value="all">All entries</option>
+            <option value="me">My entries</option>
+          </select>
+          <label for="memory-text">Literal text (optional)</label>
+          <input id="memory-text" type="text" maxlength="128" spellcheck="false">
+          <button type="submit">Apply filters</button>
         </form>
         <p id="memory-status" role="status"></p>
         <button id="memory-create" type="button" hidden>Create note</button>

@@ -46,7 +46,7 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
   'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped' |
-  'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved',
+  'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved' | 'memory-query-checked',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -58,7 +58,8 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
 async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
   'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked' |
-  'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked', timeout: number) {
+  'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked' |
+  'memory-query-durable', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -545,7 +546,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       };
       await open.waitFor();
       assert.deepEqual(paths, []);
-      const list = await choose('Open Workspace Memory', 'list', {});
+      const list = await choose('Open Workspace Memory', 'list', { author: 'all' });
       const observedNote = page.waitForResponse(item => item.url() === `${base}detail`, { timeout: 8_000 });
       await results.locator('article').filter({ hasText: 'Synthetic Memory head' })
         .getByRole('button', { name: 'Read note', exact: true }).click();
@@ -569,7 +570,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       if (phase === 'after') {
         const read = `${base}list`;
         await page.route(read, route => route.abort());
-        await panel.getByRole('button', { name: 'List notes', exact: true }).click();
+        await panel.getByRole('button', { name: 'Apply filters', exact: true }).click();
         await result(page, 'Memory unavailable.');
         assert.equal(await results.textContent(), '');
         await page.unroute(read);
@@ -582,7 +583,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
             if (!(error instanceof Error) || !/abort|closed|invalid interception/i.test(error.message)) throw error;
           });
         });
-        await panel.getByRole('button', { name: 'List notes', exact: true }).click();
+        await panel.getByRole('button', { name: 'Apply filters', exact: true }).click();
         await Promise.race([held.promise, delay(4_000, undefined, { ref: false }).then(() => assert.fail('Memory request did not start'))]);
         try {
           await panel.getByRole('button', { name: 'Close Memory', exact: true }).click();
@@ -741,6 +742,101 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   } finally { await Promise.all([writer.close(), stale.close()]); }
   await send('memory-saved');
   await waitFor('memory-saved-checked', 8_000);
+  stage = 'explicit Memory scopes, literal filters and filter-bound pagination';
+  const queryPages = await Promise.all([aContext.newPage(), bContext.newPage()]);
+  try {
+    await Promise.all(queryPages.map(async (page, index) => {
+      const path = `${memoryBase}list`;
+      const requests: object[] = [];
+      page.on('request', req => {
+        if (req.url().startsWith(memoryBase)) {
+          assert.equal(req.url(), path);
+          requests.push(req.postDataJSON());
+        }
+      });
+      await visit(page, '/');
+      const scope = page.getByLabel('Author', { exact: true });
+      const text = page.getByLabel('Literal text (optional)', { exact: true });
+      const rows = page.locator('#memory-results article');
+      const apply = memoryButton(page, 'Apply filters');
+      const next = memoryButton(page, 'Next page');
+      const own = people[index].actor;
+      const peer = people[1 - index].actor;
+      const verifyOnlyMine = async () => {
+        const cards = await rows.allTextContents();
+        assert.ok(cards.length && cards.every(card => card.includes(own) && !card.includes(peer)));
+      };
+      await memoryButton(page, 'Open Workspace Memory').waitFor();
+      assert.deepEqual(requests, []);
+      await memoryButton(page, 'Open Workspace Memory').click();
+      await result(page, 'Memory read complete.');
+      assert.deepEqual(requests, [{ author: 'all' }]);
+      await apply.click();
+      await result(page, 'Memory read complete.');
+      assert.deepEqual(requests[1], { author: 'all' });
+      await scope.selectOption('me');
+      await result(page, 'Apply filters to read Memory.');
+      assert.equal(requests.length, 2);
+      assert.equal(await next.count(), 0);
+      await apply.click();
+      await result(page, 'Memory read complete.');
+      assert.deepEqual(requests[2], { author: 'me' });
+      await verifyOnlyMine();
+      await scope.selectOption('all');
+      await text.fill(' [.*] ');
+      assert.equal(requests.length, 3);
+      await apply.click();
+      await result(page, 'Memory read complete.');
+      assert.deepEqual(requests[3], { author: 'all', text: ' [.*] ' });
+      assert.equal(await rows.count(), 20);
+      const first = await rows.locator('h4').allTextContents();
+      const cursor = Number(first.at(-1)?.split(' ').at(-1));
+      await next.click();
+      await result(page, 'Memory read complete.');
+      assert.deepEqual(requests[4], { author: 'all', text: ' [.*] ', before: cursor });
+      assert.equal(await rows.count(), 7);
+      assert.ok((await rows.locator('h4').allTextContents()).every(title => !first.includes(title)));
+      await scope.selectOption('me');
+      await apply.click();
+      await result(page, 'Memory read complete.');
+      assert.deepEqual(requests[5], { author: 'me', text: ' [.*] ' });
+      await verifyOnlyMine();
+      const held = Promise.withResolvers<string>();
+      const cdp = await page.context().newCDPSession(page);
+      let heldId: string | undefined;
+      cdp.on('Fetch.requestPaused', async event => {
+        if (!heldId && event.request.method === 'POST' && event.responseStatusCode === 200) {
+          heldId = event.requestId;
+          held.resolve(heldId);
+        } else {
+          try { await cdp.send('Fetch.continueRequest', { requestId: event.requestId }); }
+          catch { /* The browser may already have cancelled this read. */ }
+        }
+      });
+      try {
+        await cdp.send('Fetch.enable', { patterns: [{ urlPattern: path, requestStage: 'Response' }] });
+        await apply.click();
+        await Promise.race([held.promise, delay(4_000, undefined, { ref: false }).then(() => assert.fail('Memory response was not held'))]);
+        await text.fill('exact');
+        await apply.click();
+        await result(page, 'No notes.');
+        assert.deepEqual(requests.at(-1), { author: 'me', text: 'exact' });
+      } finally {
+        if (heldId) await cdp.send('Fetch.continueRequest', { requestId: heldId }).catch(() => {});
+        await cdp.detach();
+      }
+      await result(page, 'No notes.');
+      assert.equal(await rows.count(), 0);
+      await memoryButton(page, 'Close Memory').click();
+      await memoryButton(page, 'Open Workspace Memory').click();
+      await result(page, 'Memory read complete.');
+      assert.deepEqual(requests.at(-1), { author: 'all' });
+      assert.equal(await text.inputValue(), '');
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    }));
+  } finally { await Promise.all(queryPages.map(page => page.close())); }
+  await send('memory-query-checked');
+  await waitFor('memory-query-durable', 8_000);
   stage = 'lost nonholder Stop acknowledgment, shared stopped status and protected readback';
   assert.ok(requestId && /^[a-f0-9-]{36}$/.test(requestId));
   assert.equal(await controlButton(b, 'Stop').count(), 0);

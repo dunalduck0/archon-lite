@@ -37,7 +37,8 @@ const memoryPanel = field('workspace-memory');
 const memoryOpen = field('open-memory');
 const memoryResults = field('memory-results');
 const memoryStatus = field('memory-status');
-const memoryCreator = field('memory-creator');
+const memoryAuthor = field('memory-author');
+const memoryText = field('memory-text');
 const memoryFilter = field('memory-filter');
 const memoryCreate = field('memory-create');
 const memoryEdit = field('memory-edit');
@@ -175,7 +176,8 @@ function clearMemory() {
   memoryAttempt?.abort();
   memoryAttempt = undefined;
   memoryPanel.hidden = true;
-  memoryCreator.value = '';
+  memoryAuthor.value = 'all';
+  memoryText.value = '';
   clearMemoryEditor();
   memorySave = undefined;
   memoryCheck.hidden = true;
@@ -229,7 +231,7 @@ async function submitMemorySave(check) {
       memorySave = undefined;
       memoryStatus.textContent = check ? 'Original save confirmed.' : 'Note saved.';
       memoryResults.replaceChildren(memoryButton('Read saved note', () => void loadMemory('detail', { id: body.id })),
-        memoryButton('Back to notes', () => void loadMemory('list', {})));
+        memoryButton('Back to notes', applyMemoryFilters));
       return;
     }
     const code = body.error?.code;
@@ -241,7 +243,7 @@ async function submitMemorySave(check) {
       } else {
         memoryStatus.textContent = code === 'memory_not_confirmed' ? 'Original save not confirmed. Do not resend it.'
           : code === 'memory_mismatch' ? 'Original save does not match. Do not resend it.' : 'Note not saved.';
-        memoryResults.replaceChildren(memoryButton('Back to notes', () => void loadMemory('list', {})));
+        memoryResults.replaceChildren(memoryButton('Back to notes', applyMemoryFilters));
       }
       return;
     }
@@ -327,12 +329,17 @@ async function loadMemory(kind, input) {
   }
 }
 
+function applyMemoryFilters() {
+  const text = memoryText.value;
+  void loadMemory('list', { author: memoryAuthor.value, ...(text === '' ? {} : { text }) });
+}
+
 memoryOpen.addEventListener('click', () => {
   if (memoryOpen.hidden || detail) return;
   memoryOpen.hidden = true;
   memoryPanel.hidden = false;
   memoryFilter.hidden = false;
-  void loadMemory('list', {});
+  applyMemoryFilters();
 });
 field('close-memory').addEventListener('click', () => {
   clearMemory();
@@ -340,9 +347,16 @@ field('close-memory').addEventListener('click', () => {
 });
 memoryFilter.addEventListener('submit', event => {
   event.preventDefault();
-  const creator = memoryCreator.value;
-  void loadMemory('list', creator ? { creator } : {});
+  applyMemoryFilters();
 });
+function changeMemoryFilters() {
+  if (memoryPanel.hidden || memoryFilter.hidden) return;
+  memoryAttempt?.abort();
+  memoryResults.replaceChildren();
+  memoryStatus.textContent = 'Apply filters to read Memory.';
+}
+memoryAuthor.addEventListener('change', changeMemoryFilters);
+memoryText.addEventListener('input', changeMemoryFilters);
 memoryCreate.addEventListener('click', () => { if (!memoryCreate.hidden) openMemoryEditor(); });
 field('memory-cancel-edit').addEventListener('click', () => {
   clearMemoryEditor();

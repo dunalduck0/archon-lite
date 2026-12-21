@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** [Create or revise an OAuth Workspace Memory note](../../design-docs/design.md#23-create-or-revise-an-oauth-workspace-memory-note) on controlled v0.22 and check an uncertain save without replay. Keep pending requests record-only and fixed execution unchanged.
+**Goal:** [Query OAuth Workspace Memory](../../design-docs/design.md#24-query-oauth-workspace-memory) on controlled v0.23. A member can list their own entries without search text and distinguish no matches from an unsafe or incomplete read.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [controlled human save checks](memory-saves.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [controlled query checks](memory-query.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -85,6 +85,9 @@ flowchart TD
   subgraph Saves["Round 2 · controlled human saves"]
     M23["M-23 Create or revise an OAuth Workspace Memory note"]
   end
+  subgraph Query["Round 2 · controlled Memory query"]
+    M24["M-24 Query OAuth Workspace Memory"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -127,7 +130,8 @@ flowchart TD
 - M-20 — [Stop or Resume an undispatched OAuth request](request-controls.md#milestones), [controlled evidence only](request-controls.md#progress-log), review unresolved. No milestone prerequisites.
 - M-21 — [Fence the fixed one-shot and fixed queue](fixed-fence.md#milestones), [controlled evidence only](fixed-fence.md#progress-log), review and named CI unresolved. No milestone prerequisites.
 - M-22 — [Read OAuth Workspace Memory](workspace-memory.md#milestones), [controlled evidence only](workspace-memory.md#progress-log), review and named CI unresolved. No milestone prerequisites.
-- M-23 — [Create or revise an OAuth Workspace Memory note](memory-saves.md#milestones), planned independently on frozen controlled v0.22. No milestone prerequisites.
+- M-23 — [Create or revise an OAuth Workspace Memory note](memory-saves.md#milestones), [controlled evidence only](memory-saves.md#progress-log), simplification review blocked. No milestone prerequisites.
+- M-24 — [Query OAuth Workspace Memory](memory-query.md#milestones), planned independently on frozen controlled v0.23. No milestone prerequisites.
 
 ## Progress log
 
@@ -173,3 +177,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-20 controlled evidence and independent M-21. No implementation approval or change to prior review or live holds.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-21 controlled evidence and independent M-22. Prior holds unchanged; no execution authorized.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-22 controlled evidence and independent M-23. Earlier holds unchanged; approval covers design and planning only.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-23 controlled evidence and independent M-24. Design and map approved; no implementation approval or change to earlier holds.

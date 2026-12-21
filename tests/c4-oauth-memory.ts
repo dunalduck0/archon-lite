@@ -7,8 +7,10 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkServerIdentity } from 'node:tls';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
+import { readOAuthMemory, requireOAuthMemory } from '../src/conversation/note-store.ts';
 import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { oauthAdmission } from '../src/server/oauth-admission.ts';
 import { listenOAuth, oauthOrigin } from '../src/server/oauth-http.ts';
@@ -20,8 +22,12 @@ import { withWriterAckFault } from './c4-postgres-ack.ts';
 const alice = 51274745;
 const bob = 371530974;
 const offRoster = 314;
-const baseline = '115 files: 9619cad29a36d0850f5d26565ac602d964b961c78d52311161ddc086624f20f2';
+const baseline = '115 files: e5484cf3bf407d208029c91978e9c607f8a276a9b3d748f9a9f0d8207d95f00f';
 const memory = '/api/oauth/memory/';
+const checkedCatalog = (settings: Parameters<typeof sql>[0]) => sql(settings, async client => {
+  await client.query('SET search_path = pg_catalog');
+  return requireOAuthMemory(client, 2);
+});
 
 function https(cert: Buffer, path: string, method: string, cookies = '', body?: string) {
   return call(cert, path, method, cookies, body);
@@ -47,13 +53,18 @@ function call(cert: Buffer, path: string, method: string, cookies: string, body?
   });
 }
 
-test('install and read OAuth Memory from the frozen note-free provision', { timeout: 90_000 }, async t => {
+async function frozenStage() {
   const input = process.env.C4_MEMORY_BASELINE;
   assert.ok(input && isAbsolute(input));
   const cwd = await realpath(input);
   const arena = await realpath(join(homedir(), 'arena/c4'));
   assert.ok(cwd.startsWith(`${arena}/`) && cwd !== await realpath('.'));
   assert.equal(execFileSync(process.execPath, ['tests/c4-candidate-id.ts'], { cwd, encoding: 'utf8' }).trim(), baseline);
+  return cwd;
+}
+
+test('install and read OAuth Memory from the frozen note-free provision', { timeout: 120_000 }, async t => {
+  const cwd = await frozenStage();
   await assertFree('0.0.0.0', 4434);
   const db = await disposablePostgres();
   try {
@@ -65,6 +76,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
       ['src/server/oauth-provision.ts', ...args], {
         cwd: root, env: { ...env, C4_OAUTH_KEY_FILE: selectedKey }, encoding: 'utf8', timeout: 12_000,
       });
+
     for (const args of [[], ['--upgrade-pending'], ['--upgrade-controls']]) {
       const result = command(cwd, args);
       assert.equal(result.status, 0, 'frozen OAuth provisioning must succeed');
@@ -159,8 +171,10 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
       assert.equal(result.stderr, '');
       refused(install());
       await db.restart();
-      const reads = await openOAuthWorkspaceReads(db.settings);
-      assert.deepEqual(await reads.memory(actor(alice), { kind: 'list', before: null, creator: null }),
+      assert.deepEqual(await sql(db.settings, async client => {
+        await client.query('BEGIN READ ONLY; SET LOCAL search_path = pg_catalog');
+        return readOAuthMemory(client, { kind: 'list', before: null, creator: null }, actor(alice));
+      }),
         { items: [], next: null });
       assert.deepEqual((await query(`SELECT last_value, is_called FROM c4_oauth_memory.c4_note_id_seq`)).rows,
         [{ last_value: '1', is_called: false }]);
@@ -191,7 +205,6 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         ]));
         const original = await preserved();
         const other = await snapshot();
-        refused(command(cwd, ['--upgrade-memory']));
         refused(upgrade(join(root, 'wrong.key')));
         const writer = await openOAuthGrantStore(db.settings, key, requireOAuthControlsSchema);
         try { refused(upgrade()); } finally { await writer.close(); }
@@ -217,6 +230,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         assert.equal(result.stderr, '');
         refused(upgrade());
         await db.restart();
+        assert.equal(await checkedCatalog(db.settings), 2);
         assert.ok(await preserved() === original, 'receipt upgrade changed preexisting bytes or identities');
         assert.ok(await snapshot() === other, 'receipt upgrade changed unrelated data');
         assert.deepEqual((await query(`SELECT count(*)::int AS count FROM c4_oauth_memory.c4_note_revision
@@ -236,7 +250,15 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         return Response.json({ id: account, login: 'synthetic' });
       });
       let app: Awaited<ReturnType<typeof listenOAuth>> | undefined;
-      const serve = () => listenOAuth(reads, oauthAdmission(provider, grantStore, [alice, bob], reads.isMember, {
+      let delayValidation = false;
+      const observedReads = { ...reads, memory(...[authority, operation, withinDeadline]: Parameters<typeof reads.memory>) {
+        let checks = 0;
+        return reads.memory(authority, operation, () => {
+          if (delayValidation && ++checks === 3) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10_000);
+          withinDeadline();
+        });
+      } };
+      const serve = () => listenOAuth(observedReads, oauthAdmission(provider, grantStore, [alice, bob], reads.isMember, {
         now: () => Date.now() + offset,
         pause: (ms, signal) => delay(ms, undefined, { signal }),
       }), cert, tlsKey);
@@ -260,7 +282,7 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         const excludedCookies = `${excludedBrowser}; __Host-c4-oauth-recovery=${excluded.secret}`;
         const rejected = await https(cert, '/auth/device/recover', 'POST', excludedCookies);
         assert.ok(rejected.text === '{"status":"denied"}' && rejected.cookies.length === 0);
-        const read = (action: string, cookies = a, body = '{}', headers = {}, signal?: AbortSignal) =>
+        const read = (action: string, cookies = a, body: string | Buffer = '{}', headers = {}, signal?: AbortSignal) =>
           call(cert, `${memory}${action}`, 'POST', cookies, body, headers, signal);
         const expect = async (response: ReturnType<typeof read>, status: number, code?: string) => {
           const observed = await response;
@@ -336,6 +358,39 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         const tail = JSON.parse(await expect(read('list', a, '{"before":2}'), 200));
         assert.deepEqual([tail.items.length, tail.items[0].id, tail.next], [1, 1, null]);
         assert.equal(await expect(read('list', b, '{"creator":"github-371530974"}'), 200), '{"items":[],"next":null}');
+        for (const selector of [{ author: 'all' }, { author: 'me' }, { creator: null },
+          { creator: actor(alice) }, { text: ' <b>literal</b> ' }, { author: 'me', text: ' <b>literal</b> ' }])
+          assert.equal(await expect(read('list', a, JSON.stringify(selector)), 200), JSON.stringify(front));
+        for (const selector of [{ author: 'me' }, { creator: 'github-9007199254740991' }, { text: 'LITERAL' },
+          { text: ' <b>literal</b> 20' }, { author: 'me', text: 'literal' }]) {
+          const cookies = 'author' in selector ? b : a;
+          assert.equal(await expect(read('list', cookies, JSON.stringify(selector)), 200), '{"items":[],"next":null}');
+        }
+        assert.deepEqual(JSON.parse(await expect(read('list', a, JSON.stringify({ text: '🐈'.repeat(64) })), 200))
+          .items.map((item: { id: number }) => item.id), [21]);
+        assert.equal(await expect(read('list', a, '{}'.padEnd(2048)), 200), JSON.stringify(front));
+        for (const invalid of ['{"author":"peer"}', '{"author":null}', '{"creator":null,"author":"all"}',
+          '{"creator":"github-9007199254740992"}', '{"creator":"github-01"}', '{"text":null}', '{"text":5}',
+          '{"text":" "}', '{"text":"\\u0000"}', '{"text":"\\ud800"}', '{"text":"a","text":"b"}',
+          '{"text":"https://synthetic:private@example.invalid"}', '{"before":"1"}', '{"before":0}',
+          '{"before":2147483648}', '{"before":1.0}', '{}'.padEnd(2049), JSON.stringify({ text: '🐈'.repeat(65) }),
+          Buffer.concat([Buffer.from('{"text":"'), Buffer.from([0xc3, 0x28]), Buffer.from('"}')])])
+          await expect(read('list', a, invalid), 400, 'invalid_request');
+        await sql(db.settings, async client => {
+          await client.query('BEGIN');
+          await client.query(`INSERT INTO c4_oauth_memory.c4_note_revision (note_id,revision,actor,title,body)
+            VALUES (1,2,$1,'New [.*] café','Projected after the first page')`, [actor(alice)]);
+          await client.query('UPDATE c4_oauth_memory.c4_note SET revision = 2 WHERE id = 1');
+          await client.query('COMMIT');
+        });
+        const filterPage = async (text: string) => JSON.parse(await expect(read('list', a,
+          JSON.stringify({ text, before: front.next })), 200)).items.map((item: { id: number }) => item.id);
+        assert.deepEqual(await filterPage(' [.*] café'), [1]);
+        assert.deepEqual(await filterPage(' [.*] cafe\u0301'), []);
+        assert.deepEqual(await filterPage('<b>literal</b>'), []);
+        await query(`BEGIN; UPDATE c4_oauth_memory.c4_note SET revision = 1 WHERE id = 1;
+          DELETE FROM c4_oauth_memory.c4_note_revision WHERE note_id = 1 AND revision = 2; COMMIT`);
+        assert.deepEqual(await filterPage('<b>literal</b>'), [1]);
         const head = JSON.parse(await expect(read('detail', b, '{"id":21}'), 200)).note;
         assert.deepEqual(Object.keys(head).sort(), ['actor', 'body', 'canEdit', 'creator', 'id', 'revision', 'savedAt', 'title']);
         assert.equal(head.canEdit, false);
@@ -372,11 +427,11 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         assert.deepEqual(activity, [alice, bob]);
 
         const pending = async (action: () => ReturnType<typeof read>, mutate: () => Promise<unknown>,
-          application = 'c4-oauth-workspace-reader') => {
+          application = 'c4-oauth-workspace-reader', relation = 'c4_oauth_memory.c4_note_revision') => {
           let result: ReturnType<typeof read> | undefined;
           await sql(db.settings, async client => {
             await client.query('BEGIN');
-            await client.query('LOCK TABLE c4_oauth_memory.c4_note_revision IN ACCESS EXCLUSIVE MODE');
+            await client.query(`LOCK TABLE ${relation} IN ACCESS EXCLUSIVE MODE`);
             result = action();
             void result.catch(() => {});
             try {
@@ -406,6 +461,11 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         await assert.rejects(cancelledSave.result, { name: 'AbortError' });
         await expect(read('list'), 200);
         assert.ok(await snapshot() === durable && await notes() === saved, 'authority loss must leave Memory unchanged');
+        const lostBeforeSnapshot = await pending(() => read('list', b, '{"author":"me"}'),
+          () => query('DELETE FROM public.c4_membership WHERE actor = $1', [actor(bob)]),
+          'c4-oauth-workspace-reader', 'public.c4_oauth_provision');
+        await expect(lostBeforeSnapshot.result, 403, 'memory_denied');
+        await query('INSERT INTO public.c4_membership VALUES (1,$1)', [actor(bob)]);
         const removed = await pending(() => read('detail', b, '{"id":2147483647}'),
           () => query('DELETE FROM public.c4_membership WHERE actor = $1', [actor(bob)]));
         await expect(removed.result, 403, 'memory_denied');
@@ -419,6 +479,14 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         const abandoned = await pending(() => read('detail', a, '{"id":21}', {}, disconnect.signal),
           async () => { disconnect.abort(); });
         await assert.rejects(abandoned.result, { name: 'AbortError' });
+        const recoveries = (await query(`SELECT digest,expires_ms,verifier FROM public.c4_oauth_recovery
+          WHERE account_id = $1`, [bob])).rows;
+        assert.ok(recoveries.length > 0);
+        const recoveryLost = await pending(() => read('list', b, '{"author":"me","text":"absent"}'),
+          () => query('DELETE FROM public.c4_oauth_recovery WHERE account_id = $1', [bob]));
+        await expect(recoveryLost.result, 403, 'memory_denied');
+        for (const { digest, expires_ms, verifier } of recoveries)
+          await query('INSERT INTO public.c4_oauth_recovery VALUES ($1,$2,$3,$4)', [digest, bob, expires_ms, verifier]);
         const peerGeneration = (await query('SELECT generation FROM public.c4_oauth_grant WHERE account_id = $1', [bob])).rows[0].generation;
         const revoked = await pending(() => read('detail', b, '{"id":21}'), () => grantStore.disable(bob, peerGeneration));
         await expect(revoked.result, 403, 'memory_denied');
@@ -434,8 +502,15 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
           await client.query('COMMIT');
         });
         await expect(read('list'), 503, 'memory_unavailable');
-        assert.ok(await expect(read('list', a, '{"creator":"github-51274745"}'), 200) === JSON.stringify(front),
-          'creator filtering must precede the limit and projection');
+        const frozen = await import(pathToFileURL(join(cwd, 'src/conversation/note-store.ts')).href) as
+          typeof import('../src/conversation/note-store.ts');
+        assert.equal(frozen.decodeMemoryInput('list', Buffer.from('{"author":"all"}')), undefined);
+        assert.deepEqual(await sql(db.settings, async client => {
+          await client.query('BEGIN READ ONLY; SET LOCAL search_path = pg_catalog');
+          return frozen.readOAuthMemory(client, { kind: 'list', creator: actor(alice), before: null }, actor(alice));
+        }), front, 'frozen projection hides an invalid head outside the legacy filter');
+        for (const selector of [{ author: 'me' }, { creator: actor(alice) }, { text: 'not present' }, { before: 2 }])
+          await expect(read('list', a, JSON.stringify(selector)), 503, 'memory_unavailable');
         await query(`DELETE FROM c4_oauth_memory.c4_note_revision WHERE actor = 'legacy-test';
           DELETE FROM c4_oauth_memory.c4_note WHERE creator = 'legacy-test';
           DELETE FROM public.c4_membership WHERE actor = 'legacy-test'`);
@@ -448,6 +523,19 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         await query(`UPDATE c4_oauth_memory.c4_note_revision SET title = 'Synthetic timestamp',
           saved_at = '10000-01-01 UTC' WHERE note_id = 1`);
         await expect(read('detail', a, '{"id":1}'), 503, 'memory_unavailable');
+        await expect(read('list', a, '{"text":"absent"}'), 503, 'memory_unavailable');
+        await query(`ALTER TABLE c4_oauth_memory.c4_note_revision DROP CONSTRAINT c4_note_revision_body_check;
+          UPDATE c4_oauth_memory.c4_note_revision SET saved_at = now(), body = repeat('🐈',4097) WHERE note_id = 1`);
+        await expect(read('list', a, '{"text":"absent"}'), 503, 'memory_unavailable');
+        await query(`UPDATE c4_oauth_memory.c4_note_revision SET body = 'Restored fixture' WHERE note_id = 1;
+          ALTER TABLE c4_oauth_memory.c4_note_revision ADD CONSTRAINT c4_note_revision_body_check
+          CHECK (char_length(body) BETWEEN 1 AND 4096)`);
+        assert.equal(await checkedCatalog(db.settings), 2);
+        await query(`BEGIN; SET LOCAL session_replication_role = replica;
+          DELETE FROM c4_oauth_memory.c4_note_revision WHERE note_id = 1; COMMIT`);
+        await expect(read('list', a, '{"text":"absent"}'), 503, 'memory_unavailable');
+        await query(`INSERT INTO c4_oauth_memory.c4_note_revision (note_id,revision,actor,title,body)
+          SELECT id,1,creator,'Restored fixture','Current history' FROM c4_oauth_memory.c4_note WHERE id=1`);
         await query('ALTER INDEX c4_oauth_memory.c4_note_pkey RENAME TO synthetic_substitution');
         await expect(read('list'), 503, 'memory_unavailable');
         await query(`ALTER INDEX c4_oauth_memory.synthetic_substitution RENAME TO c4_note_pkey`);
@@ -586,6 +674,73 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         await expect(write('create', { ...unknownCreate, requestId: randomUUID() }, afterRevise), 409, 'memory_note_limit');
         await expect(write('revise', { ...later, requestId: randomUUID(), prior: 50 }, afterRevise), 409, 'memory_revision_limit');
         assert.ok(await notes() === capacity, 'capacity refusals must not alter stored rows or sequence');
+        await sql(db.settings, async client => {
+          await client.query('BEGIN');
+          await client.query(`INSERT INTO c4_oauth_memory.c4_note_revision (note_id, revision, actor, title, body)
+            SELECT n.id, r, n.creator, 'Synthetic retained history', 'History only'
+            FROM c4_oauth_memory.c4_note n CROSS JOIN LATERAL generate_series(n.revision+1, 50) r`);
+          await client.query(`UPDATE c4_oauth_memory.c4_note SET revision = 50;
+            UPDATE c4_oauth_memory.c4_note_revision r SET
+              title = repeat('🐈',119) || chr(128000 + r.note_id),
+              body = repeat('🐈',4094) || chr(128000 + r.note_id) ||
+                CASE WHEN r.note_id % 3 = 0 THEN '🧪' ELSE '💬' END
+            WHERE revision = 50`);
+          await client.query('COMMIT');
+        });
+        const footprint = () => sql(db.settings, async client => JSON.stringify((await client.query(`
+          SELECT (SELECT count(*) FROM c4_oauth_memory.c4_note) AS heads,
+                 (SELECT count(*) FROM c4_oauth_memory.c4_note_revision) AS revisions,
+                 (SELECT last_value FROM c4_oauth_memory.c4_note_id_seq) AS sequence,
+                 (SELECT md5(string_agg(md5(r::text),'' ORDER BY note_id, revision))
+                   FROM c4_oauth_memory.c4_note_revision r) AS content`)).rows));
+        const maximum = await footprint(), maxDurable = await snapshot(), maxActivity = [...activity];
+        const elapsed: number[] = [];
+        const maxRead = async (filter: object) => {
+          const started = performance.now();
+          const result = JSON.parse(await expect(write('list', filter, afterRevise), 200));
+          elapsed.push(Math.round(performance.now() - started));
+          return result;
+        };
+        assert.deepEqual(await maxRead({ text: '🐈'.repeat(63) + '🪵' }), { items: [], next: null });
+        const first = await maxRead({ author: 'me', text: '🧪' });
+        const second = await maxRead({ author: 'me', text: '🧪', before: first.next });
+        for (const page of [first, second]) {
+          assert.equal(page.items.length, 20);
+          assert.equal(page.next, page.items.at(-1).id);
+          assert.ok(page.items.every((item: { id: number; revision: number; title: string; body: string }) =>
+            item.id % 3 === 0 && item.revision === 50 && Buffer.byteLength(item.title) === 480 && Buffer.byteLength(item.body) === 16384));
+        }
+        assert.ok(second.items[0].id < first.next);
+        assert.ok(elapsed.every(ms => ms < 3000));
+        let fetched = 0;
+        const maxStore = () => sql(db.settings, async client => {
+          await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
+          await client.query("SET LOCAL statement_timeout = '2500ms'; SET LOCAL search_path = pg_catalog");
+          return readOAuthMemory({ query: async <T extends Record<string, unknown>>(sql: string, values?: unknown[]) => {
+            const result = await client.query<T>(sql, values);
+            if (sql.includes('LEFT JOIN c4_oauth_memory.c4_note_revision')) {
+              assert.equal(values, undefined);
+              fetched = result.rowCount ?? 0;
+            }
+            return result;
+          } }, { kind: 'list', before: null, creator: null, text: 'absent' }, actor(alice));
+        });
+        assert.deepEqual(await maxStore(), { items: [], next: null });
+        assert.equal(fetched, 1000);
+        const miss = { text: '🐈'.repeat(63) + '🪵' };
+        delayValidation = true;
+        try { await expect(write('list', miss, afterRevise), 503, 'memory_unavailable'); }
+        finally { delayValidation = false; }
+        assert.ok(await footprint() === maximum && await snapshot() === maxDurable, 'query changed stored state');
+        await query(`WITH extra AS (INSERT INTO c4_oauth_memory.c4_note (workspace_id,creator,request_id,revision)
+          VALUES (1,$1,gen_random_uuid(),1) RETURNING id)
+          INSERT INTO c4_oauth_memory.c4_note_revision (note_id,revision,actor,title,body)
+          SELECT id,1,$1,'Capacity overflow','Not a match' FROM extra`, [actor(alice)]);
+        await expect(write('list', miss, afterRevise), 503, 'memory_unavailable');
+        await assert.rejects(maxStore(), /Memory/);
+        assert.equal(fetched, 1001);
+        assert.deepEqual(activity, maxActivity);
+        console.log(`Memory capacity: 1000 heads, 50 revisions each, miss/first/next ${elapsed.join('/')} ms; overflow fetched ${fetched}.`);
         await query('DROP TABLE c4_oauth_memory.c4_note_revision CASCADE');
         await expect(read('list', afterRevise), 503, 'memory_unavailable');
         db.assertQuiet(['Synthetic <b>literal</b>', 'github_pat_' + 's'.repeat(32), 'sk-' + 'k'.repeat(32),
@@ -597,6 +752,29 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
   } finally {
     await db.close();
     await assertFree('192.168.1.55', 4434);
+    await assertFree('127.0.0.1', 4435);
+  }
+});
+
+test('frozen offline receipt upgrade still reports and verifies the exact catalog', { timeout: 45_000 }, async () => {
+  const cwd = await frozenStage();
+  const db = await disposablePostgres();
+  try {
+    const keyFile = join(dirname(db.settingsFile), 'oauth.key');
+    await writeFile(keyFile, randomBytes(32), { flag: 'wx', mode: 0o600 });
+    const env = { ...process.env, C4_DATABASE_FILE: db.settingsFile, C4_OAUTH_KEY_FILE: keyFile };
+    const provision = (...args: string[]) => spawnSync(process.execPath, ['src/server/oauth-provision.ts', ...args],
+      { cwd, env, encoding: 'utf8', timeout: 12_000 });
+    for (const args of [[], ['--upgrade-pending'], ['--upgrade-controls'], ['--install-memory'], ['--upgrade-memory']]) {
+      const result = provision(...args);
+      assert.equal(result.status, 0);
+      assert.equal(result.stderr, '');
+      if (args[0] === '--upgrade-memory') assert.equal(result.stdout, 'Private OAuth Memory receipt upgrade confirmed.\n');
+    }
+    assert.equal(provision('--upgrade-memory').status, 1);
+    assert.equal(await checkedCatalog(db.settings), 2);
+  } finally {
+    await db.close();
     await assertFree('127.0.0.1', 4435);
   }
 });

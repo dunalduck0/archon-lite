@@ -181,3 +181,11 @@
 | Who creates and revises? | Current members can create; only the original author can revise the matching head. Holding the Session turn has no effect. |
 | How is an uncertain revision confirmed? | Add an optional revision receipt UUID offline, unique by author, without changing existing rows. Match the exact submitted revision, not just its text or current head. No automatic replay. |
 | Approve implementation and publication? | Yes, only with verified diagnostic privacy and controlled evidence. Fail closed without altering host policy. |
+
+## v0.24
+
+| Question | Arena proxy decision |
+|---|---|
+| Expose arbitrary author selectors? | Offer All/My only in the browser. Preserve legacy exact creator requests at the API boundary, mutually exclusive with the new author selector. |
+| Filter before validating stored heads? | No. Validate the entire bounded snapshot before author, text or cursor selection. Refuse unsafe rows, overflow or incomplete reads without partial results. |
+| Approve implementation and publication? | Yes, for controlled read-only behavior. Local exact-candidate evidence is not hosted CI or a release. |

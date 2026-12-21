@@ -17,7 +17,7 @@ type RecoveryRow = { account_id: string; expires_ms: string; verifier: Buffer };
 const subkey = (key: Buffer, label: string) => Buffer.from(hkdfSync('sha256', key, '', label, 32));
 const keyCheck = (key: Buffer) => subkey(key, 'c4-oauth-key-check-v1');
 
-async function verifyKey(writer: Writer, expected: Buffer) {
+async function verifyKey(writer: Pick<Writer, 'query'>, expected: Buffer) {
   const { rows } = await writer.query<{ verifier: Buffer }>('SELECT verifier FROM public.c4_oauth_key_check WHERE singleton');
   const check = rows[0]?.verifier;
   if (rows.length !== 1 || !Buffer.isBuffer(check) || check.length !== 32 ||
@@ -100,6 +100,8 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
   const writer = await acquireWriter(settings).catch(() => { throw unavailable(); });
   let tail: Promise<unknown> = Promise.resolve();
   let stopping = false;
+  let writerLost = false;
+  writer.onLoss(() => { writerLost = true; });
   function run<T>(action: () => Promise<T>, readOnly = false, beforeCommit?: (value: T) => void) {
     const result = tail.then(async () => {
       if (stopping) throw unavailable();
@@ -128,10 +130,11 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
     return result;
   }
 
-  const grant = async (id: number, lock = true) => (await writer.query<GrantRow>(`SELECT generation, disabled, expires_ms, nonce, tag, ciphertext
+  const grant = async (id: number, lock = true, connection: Pick<Writer, 'query'> = writer) =>
+    (await connection.query<GrantRow>(`SELECT generation, disabled, expires_ms, nonce, tag, ciphertext
     FROM public.c4_oauth_grant WHERE account_id = $1${lock ? ' FOR UPDATE' : ''}`, [id])).rows[0];
-  async function recovery(digest: Buffer, lock = true) {
-    const row = (await writer.query<RecoveryRow>(`SELECT account_id, expires_ms, verifier FROM public.c4_oauth_recovery
+  async function recovery(digest: Buffer, lock = true, connection: Pick<Writer, 'query'> = writer) {
+    const row = (await connection.query<RecoveryRow>(`SELECT account_id, expires_ms, verifier FROM public.c4_oauth_recovery
       WHERE digest = $1${lock ? ' FOR UPDATE' : ''}`, [digest])).rows[0];
     if (!row) return undefined;
     const accountId = Number(row.account_id);
@@ -295,6 +298,17 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
         if (binding?.accountId !== accountId) return undefined;
         return validUntil(accountId, generation, binding.expiresAt, await grant(accountId, false));
       }, true);
+    },
+    async memoryValidUntil(connection: Pick<Writer, 'query'>, secret: string, accountId: number, generation: string) {
+      // Respect the existing uncertain-commit fence without executing on the writer.
+      if (stopping || writerLost) throw unavailable();
+      if (!validSecret(secret) || !validAccount(accountId)) return undefined;
+      await verifyKey(connection, expectedKeyCheck);
+      const binding = await recovery(digestSecret(secret), false, connection);
+      if (binding?.accountId !== accountId) return undefined;
+      const row = await grant(accountId, false, connection);
+      if (stopping || writerLost) throw unavailable();
+      return validUntil(accountId, generation, binding.expiresAt, row);
     },
     async recover(secret: string) {
       if (!validSecret(secret)) return undefined;

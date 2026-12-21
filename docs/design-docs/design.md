@@ -1,11 +1,14 @@
-# Archon-Lite arena c4 design — v0.23
+# Archon-Lite arena c4 design — v0.24
 
 ## Scope and assumptions
 
 Alice explicitly saves a note from OAuth Sessions, then revises it after Bob takes the turn. Bob can read both revisions, but cannot edit Alice’s note. If Alice saves from a stale revision, nothing is overwritten. If the save response disappears, she checks that exact attempt instead of sending it again. This puts humans in control of Memory before any model can use it.
 
+Alice lists her entries without typing a search. If Memory cannot safely answer, she gets unavailable, not an apparently empty list.
+
 ### Decisions
 
+- **v0.24 starts from controlled `48f77f43ea5d6746236c51670aece3f4bafa968f`.** Human-only [target §3 query](../target/design-v1.0.md#3-functional-design), without model, regex or SQL tools. [v0.23 evidence](../exec-plans/active/memory-saves.md#progress-log) demonstrates controlled saves, not structured queries.
 - **Start from controlled v0.22 `79b1f8ef19f7570c450bbd6cd200fe80faf14a71`.** The [v0.22 record](../exec-plans/active/workspace-memory.md#progress-log) demonstrates isolated offline installation and controlled read behavior on its recorded candidate, not writes or live acceptance. Preserve flows 1–22 and the [immutable target](../target/README.md).
 - **Explicit human create and original-author revise.** Verify the numeric account with existing local authority and actual workspace membership under the shared writer through commit; never use the turn holder. Reuse immutable attributed revisions and expected-revision conflicts. [Released v0.6](../versions/report.md#v06--shared-attributed-notes) demonstrated these note semantics in the earlier mode, not OAuth write authority.
 - **Reuse isolated storage where possible.** Keep raw UTF-8 note checks bounded, refuse secret-shaped text before durable storage, and reconcile by exact author and client request ID. No automatic replay or raw note values in writer errors or logs. No deletes, agent tools, provider or dispatch effects, mode fallback, existing grant/profile reuse for proof, live activity or PRs. Require synthetic proof in the [controlled environments](../../AGENTS.md#environments).
@@ -56,11 +59,11 @@ Same-origin browser edge. Fixtures are injected, never imported from `tests/` by
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
-| C-01 | chat-ui | `src/web/` | Browser | OAuth detail keeps existing controls. On Sessions home, Memory adds explicit create, author-only revise and manual reconciliation to inert, transient reads. |
-| C-02 | local-web | `src/server/` | chat-ui | Existing OAuth gates; private, no-store Memory reads, writes and reconciliation. No legacy write route reuse. |
+| C-01 | chat-ui | `src/web/` | Browser | OAuth detail keeps existing controls. On Sessions home, Memory adds explicit create, author-only revise and manual reconciliation to inert, transient reads, including structured list. |
+| C-02 | local-web | `src/server/` | chat-ui | Existing OAuth gates; private, no-store Memory reads, writes and reconciliation. Validates list selectors. No legacy write route reuse. |
 | C-03 | conversation | `src/conversation/` | local-web | Released queue and controls, unchanged. |
 | C-04 | model-adapter | `src/model/` | conversation | Released restricted execution, unchanged. |
-| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web, oauth-admission, oauth-provision | Released workspace/search; no fixture persistence. Memory verifies isolated storage, projects safe reads and applies conditional immutable saves under the shared writer. |
+| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web, oauth-admission, oauth-provision | Released workspace/search; no fixture persistence. Memory verifies isolated storage, projects safe reads before filtering and applies conditional immutable saves under the shared writer. |
 | C-06 | transcript-import | `src/conversation/` | Operator | Released offline import. |
 | C-07 | identity-gate | `src/server/` | local-web | Released fixture admission and actor/session mapping. |
 | C-08 | provider-fixture | `tests/` | identity-gate by injection; harness | Synthetic sign-in only. |
@@ -176,7 +179,7 @@ Preserve the [v0.22 installation, authority and projection contract](../exec-pla
 1. **Install offline.** Verify OAuth provision and membership, then install empty private `c4_oauth_memory` tables with the exact catalog and object-bound marker. No legacy adoption, repair, public marker or unrelated version/state change.
 2. **Read explicitly.** Sessions home only; same-origin bounded JSON `POST /api/oauth/memory/{list,detail,history}` (read-only, selectors out of URLs). Strict Host, Origin and cookies; no forwarding, query, extra fields, Session selector, polling or prefetch. Private, no-store results.
 3. **Authorize twice.** Check local browser/session/recovery binding, roster, fresh proof, exact active generation and workspace membership in the short verified read-only snapshot and again outside it before disclosure, including missing. Neither Claim nor authorship grants read access.
-4. **Project safely.** List heads by descending creation ID with optional canonical creator; detail uses a positive 32-bit ID; history descends by revision. Exclusive cursor, fetch ≤21, return ≤20, no totals or text filter. Validate whole fields and attribution/time, including lookahead; refuse the entire unsafe result without excerpts or diagnostic values. Preserve inert display, transient state, distinct empty/missing/unavailable and clearing on denial, error, logout, navigation or late response. No request IDs in member reads.
+4. **Project safely.** List follows flow 24. Detail uses a positive 32-bit ID; history descends by revision with an exclusive cursor, fetch ≤21, return ≤20 and no totals. Validate whole fields and attribution/time, including lookahead; refuse unsafe results without excerpts or diagnostic values. Preserve inert display, transient state, distinct empty/missing/unavailable and clearing on denial, error, logout, navigation or late response. No request IDs in member reads.
 
 ### 23. Create or revise an OAuth Workspace Memory note
 
@@ -187,11 +190,17 @@ Preserve the [v0.22 installation, authority and projection contract](../exec-pla
 5. **Confirm or check.** Report success only after confirmed commit and fresh disclosure authorization. Unknown commit or lost response is not proof of failure. Explicit read-only reconciliation under current authority matches exact workspace, original numeric author, operation and request ID, then compares submitted bytes and, for Revise, note ID and expected revision. Return only a minimal confirmed receipt, mismatch or not confirmed. Never infer success from the current head or identical text. No automatic retry or replay; review stale edits against the current head before a new explicit save. Keep one attempt in page memory only; clear on authority loss or leaving Memory. Never persist browser drafts or IDs.
 6. **Keep diagnostics private.** Use parameterized SQL and generic errors without raw input, selectors or driver details. Before binding note text, verify the effective PostgreSQL diagnostic settings on the scoped writer suppress bind values and row details, including on errors. Require bounded exact-candidate tests of settings, synthetic writer failures and their emitted diagnostics; application redaction alone is insufficient. Do not modify host policy or unrelated writer behavior. Fail closed if diagnostic privacy cannot be established.
 
+### 24. Query OAuth Workspace Memory
+
+1. **Apply explicitly.** Use flow 22’s protected POST and both authority checks. UI offers All entries (default) or My entries, never arbitrary actor IDs as selectors. Server derives `me` from the verified numeric account, not Claim. No peer-directory lookup.
+2. **Keep API compatibility.** Accept only optional `author` (`all`/`me`), legacy exact canonical `creator` (null means unset), `text` and `before` (exclusive positive int32, null starts over). Reject requests containing both `author` and `creator`. Cap JSON at 2 KiB and text at 64 code points/256 UTF-8 bytes. Reject malformed UTF-8, duplicate/unknown fields, blank supplied text, NUL, lone surrogates and existing secret shapes. Keep selectors out of URLs, storage, diagnostics and errors; never bind search text to SQL.
+3. **Validate, match, then page.** Within existing deadlines, read ≤1,001 heads in the verified read-only snapshot. Overflow (>1,000), any unsafe projected head or incomplete validation makes the whole list unavailable before either selector, text, cursor or counting. Text is a case-sensitive literal substring of current title OR body, without normalization, ANDed with creator scope. Otherwise preserve default list semantics: descending creation ID, ≤20 results, one matching lookahead, no totals. Next uses the last returned ID and unchanged filters; changes restart and suppress late results. Separate snapshots: higher IDs require restart; revisions may change later matches.
+
 ## Architecture invariants
 
 Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) and [A-10–A-13](../versions/design-v0.12.md#architecture-invariants).
 
-- **A-14 — Current OAuth authorization.** Protected browser calls require roster (at most ten numeric IDs), membership, unambiguous binding and proof under five minutes. Flows 17–20 and 22–23 do not refresh proof. Worker proof is separate. Only flows 14 and 15 send to the model in OAuth mode; flow 21 governs their shared boundary.
+- **A-14 — Current OAuth authorization.** Protected browser calls require roster (at most ten numeric IDs), membership, unambiguous binding and proof under five minutes. Flows 17–20 and 22–24 do not refresh proof. Worker proof is separate. Only flows 14 and 15 send to the model in OAuth mode; flow 21 governs their shared boundary.
 - **A-15 — Live admission proof stays separate.** Preserve [v0.13 paired criteria](../versions/design-v0.13.md#architecture-invariants).
 - **A-16 — Released one-shot proof stays separate.** Preserve [v0.14 account, source, reply and retirement criteria](../versions/design-v0.14.md#architecture-invariants).
 - **A-17 — Durable execution and shared status.** Keep fixed-validation proof separate; demonstrate exact binding, lost acknowledgment, authority changes, restart/no replay and no overlap on the exact candidate.
@@ -202,9 +211,11 @@ Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) 
 - **A-22 — Fixed runtime admission and retirement share a fence.** Preserve the [controlled proof requirements](../exec-plans/active/fixed-fence.md#m-21--fence-the-fixed-one-shot-and-fixed-queue), including both entry orders, durable marker refusal, late intent and uncertain retirement/settlement without replay.
 - **A-23 — Memory reads and install stay isolated.** Preserve the [controlled proof requirements](../exec-plans/active/workspace-memory.md#m-22--read-oauth-workspace-memory): exact empty offline install, incompatible storage refusal, bounded reads without writes, mid-read authority loss, no fallback or external effects.
 - **A-24 — Only authorized, exact human saves change Memory.** Prove original-author and nonholder behavior, denial and authority races, immutable history, stale and duplicate rejection, lost acknowledgment and restart readback without replay, and privacy under actual writer failure. Preserve unrelated schema/state, grants, pending controls and fixed execution. No provider, repository, slot, queue or runner effects. Use [controlled environments](../../AGENTS.md#environments); no live or CI credit.
+- **A-25 — Query is read-only.** No schema/state changes, writes, refresh, provider or dispatch. Prove refusal, paging and disclosure boundaries in the [controlled environments](../../AGENTS.md#environments).
 
 ## Open questions and risks
 
 - **Recovery lifetime and diagnostic proof.** Losing the page loses the browser’s attempt; there is no persistent receipt inbox. Effective diagnostic privacy remains unproven until the bounded checks in flow 23 pass.
 - **Refusal tradeoff.** Secret-shape detection is not a guarantee of absence, and one unsafe item can block a page. No skipped rows, leaked match positions or partial bytes.
-- **Prior risks remain.** Retained filesystem fences can block both fixed paths after restart even with clear SQL; no manual unfence. Pending free-text execution requires separate approval and proof of no retention or retries; fixed prompts, controlled doubles and scratch deletion are not proof. Structured Query, target redaction/tools, v0.16 live observation and the v0.15 live gate remain outstanding. [Released simulation risks](../versions/design-v0.10.md#open-questions-and-risks) still apply.
+- **Query cost.** Full validation repeats per page; capacity within existing deadlines remains unproven.
+- **Prior risks remain.** Retained filesystem fences can block both fixed paths after restart even with clear SQL; no manual unfence. Pending free-text execution requires separate approval and proof of no retention or retries; fixed prompts, controlled doubles and scratch deletion are not proof. Wider structured queries, target redaction/tools, v0.16 live observation and the v0.15 live gate remain outstanding. [Released simulation risks](../versions/design-v0.10.md#open-questions-and-risks) still apply.

@@ -173,3 +173,11 @@
 - **Adds:** Workspace members can create notes and original authors can append immutable revisions after handoff. Expected heads prevent stale edits; private exact receipts support reconciliation without replay.
 - **Verification:** The [115-input candidate](../exec-plans/active/memory-saves.md#progress-log) passed package and regression gates, actual Ubuntu PostgreSQL migration, authority, diagnostics and lost-COMMIT checks, plus pinned two-profile Windows Edge. No live provider or host configuration changes; disposable resources were removed.
 - **Deferred:** Model-facing Memory, live acceptance and independent review.
+
+## v0.24 — Structured OAuth Memory query (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 04:46–05:22 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#24-query-oauth-workspace-memory) (2,981 words) and [M-24](../exec-plans/active/memory-query.md) (2,147 words); release snapshots deferred.
+- **Adds:** Workspace members can filter current notes by All/My and optional literal text. The existing creator API stays compatible. The app validates the bounded snapshot before filtering or paging and refuses unsafe or incomplete results.
+- **Verification:** The [115-input candidate](../exec-plans/active/memory-query.md#progress-log) passed both package gates and actual Ubuntu PostgreSQL tests, including 1,000 maximum-byte heads with 50 revisions each, overflow and deadline refusal. The bounded pinned Windows Edge pair passed after two test-harness corrections; disposable resources were removed. No live provider calls.
+- **Deferred:** Model-facing queries, hosted CI evidence, independent review and live acceptance.

@@ -292,6 +292,13 @@ const searchField = (field: 'title' | 'prompt' | 'reply') =>
   `CASE WHEN octet_length(${field}) <= ${searchLimits.fieldBytes * 4}
     THEN CASE WHEN octet_length(convert_to(${field}, 'UTF8')) <= ${searchLimits.fieldBytes} THEN ${field} END END AS ${field}`;
 
+type MemoryAuthority = {
+  actor: string;
+  generation: string;
+  fresh: () => boolean;
+  validUntil: (connection: Pick<Writer, 'query'>) => Promise<number | undefined>;
+};
+
 // Deliberately exposes no writer/queue/recovery initialization or workspace writes.
 export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
   async function readOnly<T>(action: (connection: Pick<Writer, 'query'>) => Promise<T>) {
@@ -314,17 +321,31 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
       await client.end().catch(() => {});
     }
   }
+  async function verifyMemory(connection: Pick<Writer, 'query'>, authority: MemoryAuthority) {
+    const { actor, generation, fresh } = authority;
+    if (!fresh() || !await isWorkspaceMember(connection, actor) || !fresh()) return;
+    const expires = await authority.validUntil(connection);
+    const current = () => expires !== undefined && Date.now() < expires && fresh();
+    if (current()) return { actor, generation, current };
+  }
   await readOnly(async () => {});
   const summaries = `SELECT ${sessionColumns} FROM public.c4_session s WHERE s.workspace_id = 1 AND ${member}`;
   return {
     isMember(actor: string) {
       return readOnly(connection => isWorkspaceMember(connection, actor));
     },
-    memory(actor: string, operation: MemoryAction | MemoryReconcile) {
+    memory(authority: MemoryAuthority, operation: MemoryAction | MemoryReconcile | null, withinDeadline: () => void) {
       return readOnly(async connection => {
-        if (!await isWorkspaceMember(connection, actor)) return undefined;
-        return operation.kind === 'reconcile' ? reconcileOAuthMemory(connection, actor, operation)
-          : readOAuthMemory(connection, operation, actor);
+        withinDeadline();
+        const verified = await verifyMemory(connection, authority);
+        withinDeadline();
+        if (!verified?.current()) return;
+        // A disclosure check verifies authority without reopening note storage.
+        if (operation === null) return { verified, value: null };
+        const value = operation.kind === 'reconcile' ? await reconcileOAuthMemory(connection, verified.actor, operation)
+          : await readOAuthMemory(connection, operation, verified.actor, withinDeadline);
+        withinDeadline();
+        if (verified.current()) return { verified, value };
       });
     },
     list(actor: string) {

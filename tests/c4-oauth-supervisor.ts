@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { privateDir, privateFile, readDatabaseSettings } from '../src/conversation/private-input.ts';
 import { openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
+import { readOAuthMemory } from '../src/conversation/note-store.ts';
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { http, origin } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
@@ -186,7 +187,10 @@ try {
   if (controlled && !rehearsal) {
     const installed = await run('src/server/oauth-provision.ts', childEnv, '--install-memory');
     assert.ok(installed.stdout === 'Private OAuth Memory installation confirmed.\n' && !installed.stderr);
-    const empty = await reads.memory(`github-${aliceID}`, { kind: 'list', creator: null, before: null });
+    const empty = await sql(fixture.settings, async connection => {
+      await connection.query('BEGIN READ ONLY; SET LOCAL search_path = pg_catalog');
+      return readOAuthMemory(connection, { kind: 'list', creator: null, before: null }, `github-${aliceID}`);
+    });
     assert.deepEqual(empty, { items: [], next: null });
     const upgraded = await run('src/server/oauth-provision.ts', childEnv, '--upgrade-memory');
     assert.ok(upgraded.stdout === 'Private OAuth Memory receipt upgrade confirmed.\n' && !upgraded.stderr);
@@ -444,7 +448,20 @@ try {
     ]);
     assert.ok(await snapshot() === afterClaim && memoryAfter !== memoryBefore);
     await assertMemoryOnly(expectedPending('pending', '1'), memoryAfter);
+    await sql(fixture.settings, client => client.query(`WITH fixture AS (
+      INSERT INTO c4_oauth_memory.c4_note (workspace_id, creator, request_id, revision)
+        SELECT 1, CASE WHEN n % 6 = 0 THEN $1 ELSE $2 END, gen_random_uuid(), 1
+        FROM generate_series(1,27) n RETURNING id, creator)
+      INSERT INTO c4_oauth_memory.c4_note_revision (note_id, revision, actor, title, body)
+        SELECT id, 1, creator, 'Paired query ' || id, 'Exact [.*] 🐈' FROM fixture`,
+    [`github-${aliceID}`, `github-${bobID}`]));
+    const queryFixture = await memoryState();
     await put('memory-saved-checked');
+    stage = 'explicit filtered Memory pagination and retirement of obsolete browser reads';
+    await waitFor('memory-query-checked');
+    assert.ok(await snapshot() === afterClaim);
+    await assertMemoryOnly(expectedPending('pending', '1'), queryFixture);
+    await put('memory-query-durable');
     stage = 'one confirmed Stop with dropped HTTP response and no external effects';
     await waitFor('control-stopped');
     assert.deepEqual(await pending(), expectedPending('stopped', '2'));

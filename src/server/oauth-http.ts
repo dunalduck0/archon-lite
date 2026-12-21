@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { Duplex } from 'node:stream';
-import { decodeMemoryInput, isMemoryKind, maxMemoryEnvelope } from '../conversation/note-store.ts';
+import { decodeMemoryInput, isMemoryKind, maxMemoryEnvelope, maxMemoryListEnvelope } from '../conversation/note-store.ts';
 import { type openOAuthWorkspaceReads, sessionIdPattern } from '../conversation/workspace-store.ts';
 import { clearOAuthCookies, decodePendingControl, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
   oauthSessionCookies, type oauthAdmission, type PendingAction } from './oauth-admission.ts';
@@ -108,31 +108,47 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
       const save = kind === 'create' || kind === 'revise' || kind === 'reconcile';
       const length = Number(lengths[0]);
       if (request['transfer-encoding'] || request['content-encoding'] || lengths.length !== 1 ||
-          !/^[1-9]\d{0,4}$/.test(lengths[0]) || length > (save ? maxMemoryEnvelope : 256) ||
+          !/^[1-9]\d{0,4}$/.test(lengths[0]) ||
+          length > (save ? maxMemoryEnvelope : kind === 'list' ? maxMemoryListEnvelope : 256) ||
           request['content-type']?.length !== 1 || request['content-type'][0] !== 'application/json')
         return fail(res, 400, 'invalid_request');
       const abort = new AbortController();
       res.once('close', () => abort.abort());
       const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
-      const body = await readBody(req, length);
-      if (res.destroyed) return;
-      if (!body) return fail(res, 400, 'invalid_request');
-      const operation = decodeMemoryInput(kind, body);
-      if (!operation) return fail(res, 400, 'invalid_request');
-      const state = oauthCookies(request.cookie ?? []);
-      if (!state?.browser || !state.session || !state.recovery) return fail(res, 401, 'unauthorized');
-      const { browser, session, recovery } = state;
-      const authorize = () => identity.authorizeSearch(browser, session, recovery, signal);
+      const deadline = performance.now() + 10_000;
+      const withinDeadline = () => {
+        if (signal.aborted || performance.now() >= deadline) throw new Error('Memory request expired');
+      };
       try {
-        const before = await authorize();
+        const body = await readBody(req, length);
+        withinDeadline();
+        if (!body) return fail(res, 400, 'invalid_request');
+        const operation = decodeMemoryInput(kind, body);
+        if (!operation) return fail(res, 400, 'invalid_request');
+        const state = oauthCookies(request.cookie ?? []);
+        if (!state?.browser || !state.session || !state.recovery) return fail(res, 401, 'unauthorized');
+        const { browser, session, recovery } = state;
+        const local = () => identity.memoryAuthority(browser, session, recovery, signal);
+        withinDeadline();
+        const bound = local();
+        if (!bound) return fail(res, 403, 'memory_denied');
+        const authorize = async (binding: typeof bound) => (await reads.memory(binding, null, withinDeadline))?.verified;
+        let result;
+        if (operation.kind === 'create' || operation.kind === 'revise') {
+          const verified = await authorize(bound);
+          withinDeadline();
+          if (!verified?.current()) return fail(res, 403, 'memory_denied');
+          result = { verified, value: await identity.saveMemory(browser, session, recovery, signal, operation) };
+        } else {
+          result = await reads.memory(bound, operation, withinDeadline);
+        }
+        withinDeadline();
         if (res.destroyed) return;
-        if (!before?.current()) return fail(res, 403, 'memory_denied');
-        const value = operation.kind === 'create' || operation.kind === 'revise'
-          ? await identity.saveMemory(browser, session, recovery, signal, operation)
-          : await reads.memory(before.actor, operation);
-        if (res.destroyed) return;
-        if (value === undefined || !before.current()) return fail(res, 403, 'memory_denied');
-        const after = await authorize();
+        if (!result || result.value === undefined || !result.verified.current()) return fail(res, 403, 'memory_denied');
+        const { verified: before, value } = result;
+        const latest = local();
+        const after = latest && await authorize(latest);
+        withinDeadline();
         if (res.destroyed) return;
         if (!before.current() || !after?.current() || before.actor !== after.actor ||
             before.generation !== after.generation) return fail(res, 403, 'memory_denied');
@@ -140,7 +156,12 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
         if (value === 'mismatch') return fail(res, 409, 'memory_mismatch');
         if (value === 'not_confirmed') return fail(res, 404, 'memory_not_confirmed');
         if (value === 'note_limit' || value === 'revision_limit') return fail(res, 409, `memory_${value}`);
-        return value === null || value === 'missing' ? fail(res, 404, 'memory_missing') : json(res, 200, value);
+        if (value === null || value === 'missing') return fail(res, 404, 'memory_missing');
+        const output = JSON.stringify(value);
+        withinDeadline();
+        if (!before.current() || !after.current()) return fail(res, 403, 'memory_denied');
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        return res.end(output);
       } catch {
         if (!res.destroyed) return fail(res, 503, 'memory_unavailable');
       }

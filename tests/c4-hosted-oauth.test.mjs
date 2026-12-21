@@ -234,14 +234,18 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   const detail = `/sessions/${id}`;
   async function page(pathname, authorized, claimant = 'github-2', requests = []) {
     const fields = new Map(), calls = [];
-    const node = () => ({ hidden: true, disabled: false, children: [],
+    const node = () => ({ hidden: true, disabled: false, value: '', children: [],
       get textContent() { return this.text ?? ''; },
       set textContent(value) { this.text = value; this.children.length = 0; },
       append(...children) { this.children.push(...children); },
       replaceChildren(...children) { this.children = children; },
       addEventListener(_name, listen) { this.click = listen; } });
     const field = id => {
-      if (!fields.has(id)) fields.set(id, node());
+      if (!fields.has(id)) {
+        const element = node();
+        if (id === 'memory-author') element.value = 'all';
+        fields.set(id, element);
+      }
       return fields.get(id);
     };
     const reply = Promise.withResolvers();
@@ -310,7 +314,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   const memoryRead = memory.calls.at(-1);
   assert.equal(memoryRead.path, '/api/oauth/memory/list');
   assert.equal(memoryRead.options.method, 'POST');
-  assert.equal(memoryRead.options.body, '{}');
+  assert.equal(memoryRead.options.body, '{"author":"all"}');
   const leavingMemory = memory.signOut.click();
   assert.equal(memoryRead.options.signal.aborted, true);
   assert.equal(memory.memoryPanel.hidden, true);
