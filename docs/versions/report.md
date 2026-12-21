@@ -33,6 +33,21 @@ The latest independent report passed S1-S3, S5-S7, S8B, S9, U1-U4 and R1;
 S4 still requires human grant revocation. None of those results proves the
 new inline path.
 
+M-26 source `80cce026d43db6b1170f1d5eff42274a4c4fb0a1` was deployed
+at `2026-12-21T21:05:18.511Z`. Alice and Bob retained their pre-restart
+cookies, all 104 previous browser sessions remained, and protected
+configuration and the database were preserved. Fresh live S8 capture is
+failed on this build after a real failed CI check and same-PR repair
+([C3 PR 7](https://github.com/dunalduck0/archon-lite-arena-c3/pull/7)).
+GitHub legitimately returned a pending Copilot reviewer as `Bot`, while the
+observer accepted only `User` and `Team`, so the agent could not complete its
+inline actions. The next correction explicitly queries and validates `Bot`
+logins; unknown reviewer shapes still fail closed. Its regression, all 174
+Windows offline tests (one additional Linux-only skip), all 175 Ubuntu tests,
+typechecks and all 12 disposable Edge journeys pass. The failed live attempt
+is preserved in `evidence/e2e-m26-attempt1/`; a successful fresh S8 is not yet
+claimed.
+
 The independent Edge retest of the `19:07:56Z` deployment passed scenarios 1, 2, 3, 5, 6, 7 and 9; scenario 4 remains human-gated. S8/S8B failed: the SDK hid rejected merges behind generic errors, the agent blocked before yielding to the existing repair scheduler, and a container-created commit used Copilot rather than Alice as its primary author. PRs were present in PostgreSQL despite a stale browser count. A fresh Edge probe reproduced the HTTP/1.1 connection ceiling: five of eight additional SSE streams opened, three remained connecting, alongside the page's original stream.
 
 The resumed candidate returns explicit redacted SDK tool failures, exposes an author/attempt-scoped PR-status read, instructs the agent to yield after opening or repairing a PR, and corrects original-author attribution on unpublished container commits without force-pushing or changing their files. Waiting PRs take priority over background observations under the same 20-second spacing and 900-cost/hour bound. HTTPS now multiplexes SSE over HTTP/2 with HTTP/1.1 fallback. Normal deployment no longer imports the historical lost-merge-response fault injector.

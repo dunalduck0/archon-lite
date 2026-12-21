@@ -799,7 +799,7 @@ export function createLiveGitHubAdapter(
                   }
                   reviewRequests(first: 100, after: $reviewersAfter) {
                     nodes {
-                      requestedReviewer { __typename ... on User { login } }
+                      requestedReviewer { __typename ... on User { login } ... on Bot { login } }
                     }
                     pageInfo { hasNextPage endCursor }
                   }
@@ -872,7 +872,8 @@ export function createLiveGitHubAdapter(
             if (!isRecord(node) || !isRecord(node.requestedReviewer)) throw invalidObservation();
             const reviewer = node.requestedReviewer;
             let name: string;
-            if (reviewer.__typename === "User" && typeof reviewer.login === "string" && reviewer.login.trim()) {
+            if ((reviewer.__typename === "User" || reviewer.__typename === "Bot") &&
+              typeof reviewer.login === "string" && reviewer.login.trim()) {
               name = reviewer.login.trim();
             } else if (reviewer.__typename === "Team") {
               // Team.slug in GraphQL requires read:org; the PR REST response needs only repo.

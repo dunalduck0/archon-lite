@@ -1,0 +1,45 @@
+{
+  "revision": "80cce026d43db6b1170f1d5eff42274a4c4fb0a1",
+  "url": "https://192.168.1.55:4343",
+  "deployedAt": "2026-12-21T21:05:28.574Z",
+  "startedAt": "2026-12-21T21:05:18.511Z",
+  "pid": 3682598,
+  "verification": {
+    "windowsTypecheck": "pass",
+    "targetedTestsPassed": 64,
+    "windowsOfflinePassed": 173,
+    "windowsOfflineLinuxOnlySkipped": 1,
+    "disposableHeadlessEdgeJourneysPassed": 12,
+    "ubuntuNode": "24.24.0",
+    "ubuntuTypecheck": "pass",
+    "ubuntuOfflinePassed": 174,
+    "postgresInlineRoundTrip": "pass",
+    "postgresScope": "New c3_ scratch database, dropped after verification; production database untouched",
+    "postgresRoundTripFields": [
+      "consumedPrFeedbackKeys",
+      "pendingPrRepairContext",
+      "githubWrites reply and resolution scope, payload, dispatch and outcome",
+      "legacy optional-field absence"
+    ],
+    "fullLegacyPostgresHarness": "Failed before the new check: its second prompt expected waiting but remained queued. No full-harness pass claimed.",
+    "independentSimplificationReview": "Not performed; runtime model identities unavailable",
+    "freshLiveS8": "Failed after a real CI failure and same-PR repair: GitHub's pending Copilot requestedReviewer was a Bot, rejected by the User/Team-only observer. Evidence: e2e-m26-attempt1/observations.json."
+  },
+  "preservation": {
+    "aliceSamePreRestartCookieHttp": 200,
+    "bobSamePreRestartCookieHttp": 200,
+    "previousBrowserSessionRowsRetained": 104,
+    "protectedConfigurationUnchanged": true,
+    "databaseRestarted": false,
+    "freshSignInRequired": false
+  },
+  "productionEntrypoint": "node src/index.ts",
+  "injectedMergeFailure": false,
+  "independentPreviousBuild": {
+    "revision": "6c14b434219ffa0895e5743d79104ba946905a02",
+    "passed": ["S1", "S2", "S3", "S5", "S6", "S7", "S8B", "S9", "U1", "U2", "U3", "U4", "R1"],
+    "failed": ["S8: unresolved inline review never reached the agent"],
+    "untested": ["S4: requires human grant revocation"],
+    "limitation": "Previous-build results are not fresh acceptance of M26."
+  }
+}

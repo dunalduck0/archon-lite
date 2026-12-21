@@ -286,10 +286,11 @@ function inlineApiFixture() {
         thread: { id: "thread-1", isResolved: true } } } });
     }
     state.beforeObservation();
+    assert.match(request.query, /\.\.\. on Bot \{ login \}/);
     return reviewObservationResponse(state.movedGraphqlHead ? "b".repeat(40) : state.headSha, state.branch, [{
       id: "thread-1", isResolved: state.resolved, isOutdated: false, path: "sum.test.js", line: 6,
       comments: { nodes: state.comments, pageInfo: { hasNextPage: state.incomplete, endCursor: null } },
-    }]);
+    }], undefined, [{ requestedReviewer: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }]);
   } });
   const input = {
     repo: "acme/repo", prNumber: 1, branch: "feature", expectedHeadSha: state.headSha,
@@ -299,6 +300,15 @@ function inlineApiFixture() {
   };
   return { github, state, input };
 }
+
+test("M-26 inline replies accept a pending Copilot Bot reviewer without weakening thread checks", async () => {
+  const { github, state, input } = inlineApiFixture();
+  try {
+    const reply = await github.replyToPullRequest!(input);
+    assert.equal(reply.threadId, input.threadId);
+    assert.deepEqual(state.mutations, ["reply"]);
+  } finally { await github.dispose(); }
+});
 
 test("M-26 inline actions reject foreign threads, changed head/branch/author, incomplete context and stale attempts before mutation", async (t) => {
   for (const scenario of ["thread", "head", "branch", "author", "graphql-head", "incomplete", "attempt", "resolved"] as const) {

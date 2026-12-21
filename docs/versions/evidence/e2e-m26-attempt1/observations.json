@@ -1,0 +1,227 @@
+{
+  "capturedAt": "2026-12-21T21:06:11.520Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "80cce026d43db6b1170f1d5eff42274a4c4fb0a1",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "s8": {
+    "sessionId": "15089b49-d19b-48f9-845e-a7ef10debbb9",
+    "runId": "259e317d-1642-4e98-ab18-e7463de8ac87",
+    "opened": {
+      "run_id": "259e317d-1642-4e98-ab18-e7463de8ac87",
+      "pr_number": 7,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/7",
+      "status": "open",
+      "repair_attempts": 0,
+      "head_sha": "212764abb15af7a4d1635b145f1dfa5b0737a0b0",
+      "branch": "c3/v21-review-mxxrlo00"
+    },
+    "failedCi": {
+      "id": 157114705239,
+      "name": "c3-node-tests",
+      "node_id": "CR_kwDOWcQkas8AAAAklMQlVw",
+      "head_sha": "212764abb15af7a4d1635b145f1dfa5b0737a0b0",
+      "external_id": "132ecc2d-b20e-5adc-a5aa-67e7c33fe926",
+      "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/check-runs/157114705239",
+      "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/actions/runs/50899112746/job/157114705239",
+      "details_url": "https://github.com/dunalduck0/archon-lite-arena-c3/actions/runs/50899112746/job/157114705239",
+      "status": "completed",
+      "conclusion": "failure",
+      "started_at": "2026-12-21T21:06:36Z",
+      "completed_at": "2026-12-21T21:07:43Z",
+      "output": {
+        "title": null,
+        "summary": null,
+        "text": null,
+        "annotations_count": 2,
+        "annotations_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/check-runs/157114705239/annotations"
+      },
+      "check_suite": {
+        "id": 137520534912
+      },
+      "app": {
+        "id": 15368,
+        "client_id": "Iv1.05c79e9ad1f6bdfa",
+        "slug": "github-actions",
+        "node_id": "MDM6QXBwMTUzNjg=",
+        "owner": {
+          "login": "github",
+          "id": 9919,
+          "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+          "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/github",
+          "html_url": "https://github.com/github",
+          "followers_url": "https://api.github.com/users/github/followers",
+          "following_url": "https://api.github.com/users/github/following{/other_user}",
+          "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+          "organizations_url": "https://api.github.com/users/github/orgs",
+          "repos_url": "https://api.github.com/users/github/repos",
+          "events_url": "https://api.github.com/users/github/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/github/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "name": "GitHub Actions",
+        "description": "Automate your workflow from idea to production",
+        "external_url": "https://help.github.com/en/actions",
+        "html_url": "https://github.com/apps/github-actions",
+        "created_at": "2018-07-30T09:30:17Z",
+        "updated_at": "2026-06-18T16:17:48Z",
+        "permissions": {
+          "actions": "write",
+          "administration": "read",
+          "artifact_metadata": "write",
+          "attestations": "write",
+          "checks": "write",
+          "code_quality": "write",
+          "contents": "write",
+          "copilot_requests": "write",
+          "deployments": "write",
+          "discussions": "write",
+          "drives": "write",
+          "issues": "write",
+          "merge_queues": "write",
+          "metadata": "read",
+          "models": "read",
+          "packages": "write",
+          "pages": "write",
+          "pull_requests": "write",
+          "repository_hooks": "write",
+          "repository_projects": "write",
+          "security_events": "write",
+          "statuses": "write",
+          "vulnerability_alerts": "read"
+        },
+        "events": [
+          "branch_protection_rule",
+          "check_run",
+          "check_suite",
+          "create",
+          "delete",
+          "deployment",
+          "deployment_status",
+          "discussion",
+          "discussion_comment",
+          "fork",
+          "gollum",
+          "issues",
+          "issue_comment",
+          "label",
+          "merge_group",
+          "milestone",
+          "page_build",
+          "public",
+          "pull_request",
+          "pull_request_review",
+          "pull_request_review_comment",
+          "push",
+          "registry_package",
+          "release",
+          "repository",
+          "repository_dispatch",
+          "status",
+          "watch",
+          "workflow_dispatch",
+          "workflow_run"
+        ]
+      },
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/7",
+          "id": 5960905103,
+          "number": 7,
+          "head": {
+            "ref": "c3/v21-review-mxxrlo00",
+            "sha": "212764abb15af7a4d1635b145f1dfa5b0737a0b0",
+            "repo": {
+              "id": 1506026602,
+              "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3",
+              "name": "archon-lite-arena-c3"
+            }
+          },
+          "base": {
+            "ref": "main",
+            "sha": "d2a151d7063b92ee1cd72a11a08d97689326c874",
+            "repo": {
+              "id": 1506026602,
+              "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3",
+              "name": "archon-lite-arena-c3"
+            }
+          }
+        }
+      ]
+    },
+    "repaired": {
+      "run_id": "259e317d-1642-4e98-ab18-e7463de8ac87",
+      "pr_number": 7,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/7",
+      "status": "open",
+      "repair_attempts": 1,
+      "head_sha": "2502fdfe49561a47da35e989eb4a72e186ebecd8",
+      "branch": "c3/v21-review-mxxrlo00"
+    }
+  },
+  "captureError": "S8 run blocked: Pushed the fix (head 2502fdf, local test passed). The thread replies are unconfirmed: the first reply returned an incomplete-observation error, the second was rejected because of that unconfirmed write, and the PR status read also fails. I can't tell whether the first reply posted, so I'm not retrying it.\nNext action: Check PR #7 threads PRRT_kwDOWcQkas7HOXMm and PRRT_kwDOWcQkas7HOXNg to see whether my replies posted. Then resume the run to post any missing replies (the 60s test is kept intentionally) and resolve the addressed threads.",
+  "finishedAt": "2026-12-21T21:11:29.957Z",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "The agent opens its own real PR; the session records the PR link",
+      "image": "s8-pr-repair/01-pr-opened.png",
+      "url": "https://192.168.1.55:4343/sessions/15089b49-d19b-48f9-845e-a7ef10debbb9"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "New PR on GitHub before repair",
+      "image": "s8-pr-repair/02-github-open.png",
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/7"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "The initial published SHA has an actual failed GitHub Actions check",
+      "image": "s8-pr-repair/02a-real-ci-failure.png",
+      "url": "https://192.168.1.55:4343/sessions/15089b49-d19b-48f9-845e-a7ef10debbb9"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Agent pushes a new commit after GitHub CI failure",
+      "image": "s8-pr-repair/03-ci-repaired.png",
+      "url": "https://192.168.1.55:4343/sessions/15089b49-d19b-48f9-845e-a7ef10debbb9"
+    },
+    {
+      "scenario": "capture-status",
+      "label": "Capture stopped",
+      "note": "S8 run blocked: Pushed the fix (head 2502fdf, local test passed). The thread replies are unconfirmed: the first reply returned an incomplete-observation error, the second was rejected because of that unconfirmed write, and the PR status read also fails. I can't tell whether the first reply posted, so I'm not retrying it.\nNext action: Check PR #7 threads PRRT_kwDOWcQkas7HOXMm and PRRT_kwDOWcQkas7HOXNg to see whether my replies posted. Then resume the run to post any missing replies (the 60s test is kept intentionally) and resolve the addressed threads."
+    }
+  ]
+}
