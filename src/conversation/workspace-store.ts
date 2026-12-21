@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { runProjection, workspaceQueue, type QueueSummary, type RunStatus } from './queue-store.ts';
-import { notesMarker, workspaceNotes } from './note-store.ts';
+import { hasSecret, notesMarker, workspaceNotes } from './note-store.ts';
 import { artifactMarker, workspaceArtifacts } from './artifact-store.ts';
 import { acquireWriter, readLegacySnapshot, validTranscriptText, type DatabaseSettings, type Writer } from './snapshot-store.ts';
 
@@ -285,6 +285,12 @@ export async function requireOAuthWorkspace(connection: Pick<Writer, 'query'>) {
   if (rows[0]?.valid !== true) throw workspaceUnavailable();
 }
 
+const searchLimits = { sessions: 32, turns: 512, fieldBytes: 8192, results: 20, excerpt: 160 };
+// Only bounded fields cross the database boundary, even in a non-UTF8 database.
+const searchField = (field: 'title' | 'prompt' | 'reply') =>
+  `CASE WHEN octet_length(${field}) <= ${searchLimits.fieldBytes * 4}
+    THEN CASE WHEN octet_length(convert_to(${field}, 'UTF8')) <= ${searchLimits.fieldBytes} THEN ${field} END END AS ${field}`;
+
 // Deliberately exposes no writer/queue/recovery initialization or workspace writes.
 export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
   async function readOnly<T>(action: (connection: Pick<Writer, 'query'>) => Promise<T>) {
@@ -326,6 +332,45 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
         const turns = (await connection.query<Turn>(`SELECT position, author, prompt, reply, status, failure,
           context_lost AS "contextLost", legacy FROM public.c4_turn WHERE session_id = $1 ORDER BY position`, [id])).rows;
         return { ...row, turns };
+      });
+    },
+    search(actor: string, query: string) {
+      return readOnly(async connection => {
+        if (!await isWorkspaceMember(connection, actor)) return undefined;
+        const { rows: sessions } = await connection.query<{ id: string; title: string | null }>(`SELECT id,
+          ${searchField('title')} FROM (SELECT id, title FROM public.c4_session WHERE workspace_id = 1
+            LIMIT ${searchLimits.sessions + 1}) AS bounded ORDER BY id COLLATE "C"`);
+        if (sessions.length > searchLimits.sessions) return undefined;
+        const { rows: turns } = await connection.query<{
+          session_id: string; prompt: string | null; reply: string | null;
+        }>(`SELECT session_id, ${searchField('prompt')}, ${searchField('reply')} FROM (
+            SELECT session_id, position, prompt, reply FROM public.c4_turn
+            WHERE workspace_id = 1 AND session_id = ANY($1::text[]) LIMIT ${searchLimits.turns + 1}
+          ) AS bounded ORDER BY session_id COLLATE "C", position`, [sessions.map(({ id }) => id)]);
+        if (turns.length > searchLimits.turns) return undefined;
+
+        const results: { href: string; excerpt: string }[] = [];
+        function match(id: string, field: string | null) {
+          if (field === null || results.length === searchLimits.results || hasSecret({ title: '', body: field })) return;
+          const index = field.indexOf(query);
+          if (index < 0) return;
+          const points = Array.from(field);
+          const offset = Array.from(field.slice(0, index)).length;
+          const start = Math.max(0, Math.min(offset - 40, points.length - searchLimits.excerpt));
+          results.push({ href: `/sessions/${id}`, excerpt: points.slice(start, start + searchLimits.excerpt).join('') });
+        }
+        let next = 0;
+        for (const { id, title } of sessions) {
+          if (!sessionIdPattern.test(id)) throw workspaceUnavailable();
+          match(id, title);
+          while (turns[next]?.session_id === id) {
+            const { prompt, reply } = turns[next++];
+            match(id, prompt);
+            match(id, reply);
+          }
+        }
+        if (next !== turns.length) throw workspaceUnavailable();
+        return results;
       });
     },
   };

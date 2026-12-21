@@ -261,6 +261,21 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
         return { status: 'unavailable' } as const;
       }
     },
+    async authorizeSearch(browser: string, token: string, recovery: string, signal: AbortSignal) {
+      const session = sessions.get(token);
+      if (!session || session.browser !== browser || session.recovery !== recovery) return undefined;
+      const { accountId, generation, checkedAt, expiresAt } = session;
+      const actor = oauthAccountActor(accountId);
+      const fresh = () => {
+        const time = now();
+        return !signal.aborted && !shutdown.signal.aborted && sessions.get(token) === session && ids.has(accountId) &&
+          time < expiresAt && time >= checkedAt && time - checkedAt < proofLifetime;
+      };
+      if (!fresh() || !await isMember(actor) || !fresh()) return undefined;
+      const validUntil = await grants.searchValidUntil(recovery, accountId, generation);
+      const current = () => validUntil !== undefined && Date.now() < validUntil && fresh();
+      return current() ? { actor, current } : undefined;
+    },
     async repositoryMetadata(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
       request: AbortSignal) {
       const session = sessions.get(token);

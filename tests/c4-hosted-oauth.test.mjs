@@ -245,7 +245,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     const location = { pathname, replace() {}, reload() {} };
     runInNewContext(script, {
       document: { getElementById: field, createElement: node }, location, addEventListener() {},
-      AbortController, setTimeout, clearTimeout,
+      AbortController, TextEncoder, setTimeout, clearTimeout,
       async fetch(path, options) {
         calls.push({ path, options });
         if (path === '/api/logout') return logout.promise;
@@ -256,6 +256,8 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     });
     await setImmediate();
     return { button: field('copilot-access'), metadata: field('repository-metadata'),
+      search: field('session-search'), query: field('search-query'), results: field('search-results'),
+      searchStatus: field('search-status'),
       metadataResult: field('metadata-result'), signOut: field('logout'), status: field('status'), calls, reply, logout };
   }
   for (const [path, authorized] of [['/', true], [detail, false]]) {
@@ -299,6 +301,23 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   assert.equal(metadataView.metadataResult.textContent, '');
   metadataView.logout.resolve(Response.json({ ok: true }));
   await leaving;
+
+  const searchView = await page('/', true);
+  assert.equal(searchView.search.hidden, false, 'authorized Session list must expose explicit search');
+  assert.equal(searchView.calls.length, 1, 'opening the list must not search');
+  searchView.query.value = 'literal [.*] 🐈';
+  const searching = searchView.search.click({ preventDefault() {} });
+  assert.equal(searchView.calls[1].path, '/api/sessions/search');
+  assert.equal(searchView.calls[1].options.method, 'POST');
+  assert.equal(searchView.calls[1].options.body, searchView.query.value);
+  const signingOut = searchView.signOut.click();
+  assert.equal(searchView.calls[1].options.signal.aborted, true);
+  searchView.reply.resolve(Response.json({ results: [{ excerpt: 'late result', href: detail }] }));
+  await searching;
+  assert.equal(searchView.results.textContent, '');
+  assert.equal(searchView.searchStatus.textContent, '');
+  searchView.logout.resolve(Response.json({ ok: true }));
+  await signingOut;
 });
 
 test('OAuth code copy follows the visible code and never lets stale results replace the current notice', async () => {

@@ -179,6 +179,12 @@ try {
   const bob = await reads.list('github-371530974');
   assert.ok(alice?.length === 1 && bob?.length === 1 && alice[0].id === bob[0].id);
   const sessionId = alice[0].id;
+  if (controlled && !rehearsal) {
+    await sql(fixture.settings, async client => {
+      await client.query(`INSERT INTO public.c4_turn VALUES (1,$1,1,$2,$3,$4,'complete',NULL,NULL,false)`,
+        [sessionId, 'github-51274745', 'Shared passage [.*] <b>literal</b> 🐈', 'Shared passage reply']);
+    });
+  }
   const snapshot = () => sql(fixture.settings, async client => {
     await client.query('BEGIN READ ONLY ISOLATION LEVEL REPEATABLE READ');
     const rows = [];

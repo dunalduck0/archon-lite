@@ -6,6 +6,11 @@ let copyAttempt = 0;
 let accessAttempt;
 const accessButton = field('copilot-access');
 const detail = /^\/sessions\/([A-Za-z0-9_-]{24})$/.exec(location.pathname);
+const searchForm = field('session-search');
+const searchQuery = field('search-query');
+const searchStatus = field('search-status');
+const searchResults = field('search-results');
+let searchAttempt;
 const metadataButton = field('repository-metadata');
 const metadataResult = field('metadata-result');
 const metadataLifetime = new AbortController();
@@ -96,6 +101,7 @@ async function load() {
     metadataButton.hidden = false;
     field('validation').hidden = false;
   } else {
+    searchForm.hidden = false;
     for (const session of data) {
       const item = document.createElement('li');
       const link = document.createElement('a');
@@ -115,7 +121,59 @@ function leave() {
   accessAttempt?.abort();
   clearValidation();
   clearMetadata();
+  clearSearch();
 }
+
+function resetSearch() {
+  searchAttempt?.abort();
+  searchAttempt = undefined;
+  searchResults.textContent = '';
+  searchStatus.textContent = '';
+}
+
+function clearSearch() {
+  resetSearch();
+  searchQuery.value = '';
+  searchForm.hidden = true;
+}
+
+searchQuery.addEventListener('input', resetSearch);
+searchForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (searchForm.hidden) return;
+  resetSearch();
+  const body = searchQuery.value;
+  if (!body.trim() || new TextEncoder().encode(body).length > 1024) {
+    searchStatus.textContent = 'Enter nonempty search text up to 1024 UTF-8 bytes.';
+    return;
+  }
+  const attempt = searchAttempt = new AbortController();
+  searchStatus.textContent = 'Searching…';
+  try {
+    const result = await request('/api/sessions/search', {
+      ...post, headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body, signal: attempt.signal,
+    });
+    if (searchAttempt !== attempt) return;
+    const hits = result.body?.results;
+    if (result.status !== 200 || !Array.isArray(hits) || hits.length > 20 || !hits.every(hit =>
+      typeof hit?.excerpt === 'string' && Array.from(hit.excerpt).length <= 160 &&
+      typeof hit.href === 'string' && /^\/sessions\/[A-Za-z0-9_-]{24}$/.test(hit.href) && hit.href.length === 34)) {
+      searchStatus.textContent = 'Search could not be completed.';
+      return;
+    }
+    for (const { href, excerpt } of hits) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = href;
+      link.textContent = excerpt;
+      item.append(link);
+      searchResults.append(item);
+    }
+    searchStatus.textContent = hits.length ? 'Search complete.' : 'No matches.';
+  } catch {
+    if (searchAttempt === attempt) searchStatus.textContent = 'Search could not be completed.';
+  }
+});
 
 function clearMetadata() {
   metadataLifetime.abort();

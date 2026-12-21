@@ -1,10 +1,10 @@
 # Repository map
 
-Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an OAuth Copilot access test, a controlled-only queued validation checkpoint and a v0.16 design for requester-only repository metadata checks, and separate operator validation.
+Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an OAuth Copilot access test, controlled-only queued validation and requester-only repository metadata checkpoints, a v0.17 design for explicit read-only OAuth Session search, and separate operator validation.
 
 ## Documents
 
-- [Design](docs/design-docs/design.md): product scope, contracts and flows, including the [released per-author Copilot access test](docs/design-docs/design.md#14-test-copilot-access-for-this-author), [v0.15 queued Copilot validation](docs/design-docs/design.md#15-queue-fixed-copilot-validation-and-check-its-status) and [v0.16 repository metadata check](docs/design-docs/design.md#16-check-repository-metadata). Written by `talk-feature`.
+- [Design](docs/design-docs/design.md): product scope, contracts and flows, including the [released per-author Copilot access test](docs/design-docs/design.md#14-test-copilot-access-for-this-author), [v0.15 queued Copilot validation](docs/design-docs/design.md#15-queue-fixed-copilot-validation-and-check-its-status), [v0.16 repository metadata check](docs/design-docs/design.md#16-check-repository-metadata) and [v0.17 retained Session search](docs/design-docs/design.md#17-search-retained-sessions). Written by `talk-feature`.
 - [Plan](docs/exec-plans/active/plan.md): roadmap, execution policy and release history.
 - [Hosted chat plan](docs/exec-plans/active/hosted-chat.md): v0.2 ownership, acceptance and progress.
 - [PostgreSQL cutover plan](docs/exec-plans/active/postgres.md): v0.3 storage, import and restart acceptance.
@@ -21,6 +21,7 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an OAu
 - [Copilot access plan](docs/exec-plans/active/copilot-access.md): v0.14 credential-source proof, authorized Session action and serial two-author acceptance.
 - [Queued validation plan](docs/exec-plans/active/oauth-validation.md): v0.15 durable fixed requests and shared execution safety. Its [checkpoint record](docs/exec-plans/active/oauth-validation.md#progress-log) covers controlled proof only (`51bd0f6`); the [live gate](docs/exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) remains deferred and unaccepted.
 - [Repository metadata plan](docs/exec-plans/active/repository-metadata.md): v0.16 requester-only check, controlled checkpoint and separate morning observation.
+- [Session search plan](docs/exec-plans/active/session-search.md): v0.17 read-only OAuth search and controlled verification.
 - [PR workflow](docs/pr-workflow.md): the arena's no-PR policy and release authority.
 - [README](README.md): the arena starting point and long-term product direction.
 - [Edge/SSH probe](docs/design-docs/edge-ssh-probe.md): prior disposable Edge evidence, not an app acceptance run.
@@ -46,7 +47,7 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an OAu
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/`: Loopback chat, hosted sign-in and Sessions pages; OAuth detail has a requester-only repository metadata action, and fixture detail has synthetic status, explicit owner confirmation and manual reconciliation.
+- `src/web/`: Loopback chat, hosted sign-in and Sessions pages; OAuth lists have explicit retained Session search and OAuth details have a requester-only repository metadata action. Fixture detail has synthetic status, explicit owner confirmation and manual reconciliation.
 - `src/server/`: Loopback HTTP and hosted HTTPS endpoints, explicit hosted modes, fixture and OAuth browser admission, bounded GitHub repository metadata reads, OAuth validation storage and shared execution ownership, validated synthetic evidence, process-local receipts and private startup.
 - `src/conversation/`: Turn admission, deadlines, fenced hosted dispatch, durable queue and retirement recovery, PostgreSQL stores for chat, note revisions and artifacts, and offline migration.
 - `src/model/`: Model contract and restricted CLI/SDK adapter.

@@ -1,16 +1,16 @@
 # Archon-Lite arena c4
 
-**Goal:** Add [Check repository metadata](../../design-docs/design.md#16-check-repository-metadata) to the controlled `51bd0f6` baseline without changing either Copilot action.
+**Goal:** Add [Search retained Sessions](../../design-docs/design.md#17-search-retained-sessions) to controlled `6604219` without changing metadata or either Copilot action.
 
 ## Execution policy
 
-Proxy approval covers design and planning only. Await explicit approval for `code-feature` in one isolated worktree. The [metadata checkpoint](repository-metadata.md#milestones) does not require Alice recovery or [queue live acceptance](oauth-validation.md#milestones). Serialize overlapping edits and hosted runs; keep candidates and evidence separate. No outreach, fresh consent, product PRs, CI or reviewer gate. No Git writes or remote mutation by these assignments; one eventual release commit reserved to the contestant. Released assignments are historical. Scenario and invariant references mean End-to-end flows and Architecture invariants.
+Approval covers design and planning only. After explicit implementation approval, `code-feature` can proceed in one isolated worktree without Alice recovery, [queue live acceptance](oauth-validation.md#milestones) or [metadata observation](repository-metadata.md#separate-morning-live-check). Serialize overlapping edits and hosted runs; keep candidates and evidence separate. No outreach, consent, product PRs, Git publication or live checks. Only an eventual controlled checkpoint by the contestant, not a release. Released assignments are historical. Scenario and invariant references mean End-to-end flows and Architecture invariants.
 
-Use exact-candidate arena evidence, not production named CI or review gates. [Existing CI](../../../.github/workflows/ci.yml) selects Linux Node 24 and package tests only; no hosted CI claim. Leave `docs/target/` and `docs/versions/` untouched.
+Use exact-candidate arena evidence, not production named CI or review gates. Hosted CI is not a prerequisite. Only [default package CI](../../../.github/workflows/ci.yml) runs on push (Linux Node 24, `npm ci`, `npm test --if-present`). Leave `docs/target/` and `docs/versions/` untouched.
 
 ## Test approach
 
-Offline: package checks and import/route inspection. Integration: network-denied pinned SDK/CLI, actual Ubuntu PostgreSQL with transport faults, direct HTTPS and Windows Edge under [Environments](../../../AGENTS.md#environments). Substitute only GitHub transport, external SDK client/events and clock for controlled OAuth; retain separate Windows loopback and released synthetic provider/delivery fixture regression. Live: arena coordinator, same digest, existing authority only, no doubles. See [assignments and limits](oauth-validation.md#milestones).
+Use the [controlled search checks](session-search.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -64,6 +64,9 @@ flowchart TD
   subgraph Metadata["Round 2 · private repository metadata"]
     M16["M-16 Check repository metadata"]
   end
+  subgraph Search["Round 2 · controlled Session search"]
+    M17["M-17 Search retained Sessions"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -79,6 +82,7 @@ flowchart TD
   M13 --> M14
   M14 --> M15
   M14 --> M16
+  M16 --> M17
 ```
 
 ## Milestones
@@ -99,6 +103,7 @@ flowchart TD
 - M-14 — [Test Copilot access for this author](copilot-access.md#milestones), complete; depends only on [M-13](oauth.md#milestones).
 - M-15 — [Queue fixed validation and check status](oauth-validation.md#milestones), controlled checkpoint only; T-25 partial, T-24 deferred. Depends only on [M-14](copilot-access.md#milestones).
 - M-16 — [Check repository metadata](repository-metadata.md#milestones), controlled only. Depends on [M-14](copilot-access.md#milestones) with the frozen v0.15 input, not M-15 completion.
+- M-17 — [Search retained Sessions](session-search.md#milestones), planned. Depends only on the [M-16 controlled checkpoint](repository-metadata.md#progress-log).
 
 ## Progress log
 
@@ -137,3 +142,4 @@ flowchart TD
 - 2026-12-20 — PLAN UPDATED IN PLACE. M-14 DONE at `572d146` per [report](../../versions/report.md#v014--live-per-author-copilot-access) and [exact acceptance](../../versions/plan-v0.14.md#progress-log). M-15 planned; no queue evidence or surviving browser authority established.
 - 2026-12-20 — PLAN UPDATED IN PLACE. [M-15 corrective assignment and live hold](oauth-validation.md#milestones) synchronized; milestone dependencies unchanged.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Added M-16 from controlled `51bd0f6`; no change to the recovery hold or live gates.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Added M-17 from controlled `6604219`. No search proof or change to prior live holds.

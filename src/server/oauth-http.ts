@@ -19,6 +19,9 @@ const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
 const repositoryMetadata = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/repository-metadata$/;
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
 const maxValidationBytes = 256;
+const searchPath = '/api/sessions/search';
+const maxSearchBytes = 1024;
+const searchType = 'text/plain; charset=utf-8';
 const headers = {
   'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -31,19 +34,35 @@ function json(res: ServerResponse, status: number, body: object) {
 }
 const fail = (res: ServerResponse, status: number, code: string) => json(res, status, { error: { code } });
 
-async function validationInput(req: IncomingMessage, length: number) {
+async function readBody(req: IncomingMessage, length: number) {
   let size = 0;
   const chunks: Buffer[] = [];
   for await (const chunk of req) {
     if (!Buffer.isBuffer(chunk) || (size += chunk.length) > length) return;
     chunks.push(chunk);
   }
-  if (size !== length) return;
+  if (size === length) return Buffer.concat(chunks, size);
+}
+
+async function searchInput(req: IncomingMessage, length: number) {
+  const body = await readBody(req, length);
+  if (!body) return;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body);
+    if (text.trim() && !text.includes('\0')) return text;
+  } catch {
+    // Malformed UTF-8 is not a literal query.
+  }
+}
+
+async function validationInput(req: IncomingMessage, length: number) {
+  const body = await readBody(req, length);
+  if (!body) return;
   // Exactly two literal keys and ASCII strings; no escapes, duplicate keys,
   // selectors, or other JSON shapes. Compare content only; never execute it.
   const pair = String.raw`"(requestId|content)"[ \t\r\n]*:[ \t\r\n]*"([\x21\x23-\x5b\x5d-\x7e]{1,64})"`;
   const match = new RegExp(String.raw`^[ \t\r\n]*\{[ \t\r\n]*${pair}[ \t\r\n]*,[ \t\r\n]*${pair}[ \t\r\n]*\}[ \t\r\n]*$`)
-    .exec(Buffer.concat(chunks).toString('utf8'));
+    .exec(body.toString('utf8'));
   if (!match || match[1] === match[3]) return;
   const [requestId, content] = match[1] === 'requestId' ? [match[2], match[4]] : [match[4], match[2]];
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(requestId)) return;
@@ -63,7 +82,8 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const method = req.method;
     const path = req.url ?? '';
     const metadataId = method === 'POST' ? repositoryMetadata.exec(path)?.[1] : undefined;
-    if (metadataId) res.setHeader('Cache-Control', 'private, no-store');
+    const searchRoute = path.split('?', 1)[0] === searchPath;
+    if (metadataId || searchRoute) res.setHeader('Cache-Control', 'private, no-store');
     const origins = request.origin ?? [];
     if (request.host?.length !== 1 || request.host[0] !== authority.host || origins.length > 1 ||
         (origins.length === 1 && origins[0] !== oauthOrigin) || (method === 'POST' && origins.length !== 1) ||
@@ -73,6 +93,34 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const queued = copilotValidation.exec(path);
     const queuedPost = queued && method === 'POST';
     const lengths = request['content-length'] ?? [];
+    if (searchRoute) {
+      if (method !== 'POST' || path !== searchPath) return fail(res, 404, 'invalid_request');
+      const length = Number(lengths[0]);
+      if (request['transfer-encoding'] || request['content-encoding'] || lengths.length !== 1 ||
+          !/^[1-9]\d{0,3}$/.test(lengths[0]) || length > maxSearchBytes ||
+          request['content-type']?.length !== 1 || request['content-type'][0]?.toLowerCase() !== searchType)
+        return fail(res, 400, 'invalid_request');
+      const state = oauthCookies(request.cookie ?? []);
+      if (!state?.browser || !state.session || !state.recovery) return fail(res, 401, 'unauthorized');
+      const { browser, session, recovery } = state;
+      const abort = new AbortController();
+      res.once('close', () => abort.abort());
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
+      const query = await searchInput(req, length);
+      if (res.destroyed) return;
+      if (!query) return fail(res, 400, 'invalid_request');
+      const authorize = () => identity.authorizeSearch(browser, session, recovery, signal);
+      const before = await authorize();
+      if (res.destroyed) return;
+      if (!before?.current()) return fail(res, 403, 'search_denied');
+      const results = await reads.search(before.actor, query);
+      if (res.destroyed) return;
+      if (!results || !before.current()) return fail(res, 403, 'search_denied');
+      const after = await authorize();
+      if (res.destroyed) return;
+      if (!before.current() || !after?.current()) return fail(res, 403, 'search_denied');
+      return json(res, 200, { results });
+    }
     const bytes = queuedPost ? Number(lengths[0]) : 0;
     if (request['transfer-encoding'] || request['content-encoding'] || (queuedPost
       ? lengths.length !== 1 || !/^[1-9]\d{0,2}$/.test(lengths[0]) || bytes > maxValidationBytes ||

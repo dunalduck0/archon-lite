@@ -29,6 +29,11 @@ test('real HTTP protects the browser boundary before admission and preserves ord
     assert.equal(initial.headers.get('x-frame-options'), 'DENY');
     assert.match(initial.headers.get('content-security-policy') ?? '', /frame-ancestors 'none'/);
     assert.deepEqual(await initial.json(), { messages: [], pending: false, error: null });
+    assert.doesNotMatch(await (await fetch(origin)).text(), /session-search|Search retained Sessions/);
+    for (const init of [{}, { method: 'POST', headers: { origin, 'content-type': 'text/plain; charset=utf-8' },
+      body: 'synthetic search' }]) {
+      assert.equal((await fetch(`${origin}/api/sessions/search`, init)).status, 404);
+    }
     const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
       request(api, { headers: { host: 'localhost:4401' } }, response => {
         response.resume();

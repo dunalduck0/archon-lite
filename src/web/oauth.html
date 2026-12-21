@@ -24,6 +24,13 @@
       <button id="logout" type="button">Sign out</button>
       <h2 id="title">Sessions</h2>
       <a id="back" href="/" hidden>All Sessions</a>
+      <form id="session-search" autocomplete="off" hidden>
+        <label for="search-query">Search retained Sessions</label>
+        <input id="search-query" type="text" maxlength="1024" required>
+        <button type="submit">Search</button>
+        <p id="search-status" role="status"></p>
+        <ul id="search-results" aria-label="Session search results"></ul>
+      </form>
       <button id="repository-metadata" type="button" hidden>Check repository metadata</button>
       <p id="metadata-result" role="status"></p>
       <button id="copilot-access" type="button" hidden>Test Copilot access</button>

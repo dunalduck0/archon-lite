@@ -327,7 +327,8 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     { page: a, context: aContext, fixture: 'alice-fixture', actor: 'github-51274745' },
     { page: b, context: bContext, fixture: 'bob-fixture', actor: 'github-371530974' },
   ] as const;
-  const counts = people.map(() => ({ starts: 0, submits: 0, recovers: 0, external: 0, metadata: 0 }));
+  const counts = people.map(() => ({ starts: 0, submits: 0, recovers: 0, external: 0, metadata: 0, searches: 0 }));
+  const searchPath = '/api/sessions/search';
   const metadataButton = (page: Page) => page.getByRole('button', { name: 'Check repository metadata', exact: true });
   const metadataResult = (page: Page) => page.locator('#metadata-result');
   let id: string | undefined;
@@ -354,6 +355,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       if (!request.url().startsWith(`${origin}/`)) counts[i].external++;
       if (request.method() !== 'POST') return;
       const path = new URL(request.url()).pathname;
+      if (path === searchPath) counts[i].searches++;
       if (path === startPath) counts[i].starts++;
       if (path === recoverPath) counts[i].recovers++;
       if (path.endsWith('/copilot-validation')) counts[i].submits++;
@@ -425,6 +427,44 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     assert.ok(!await page.locator('#device').isVisible());
     await context.clearCookies();
   };
+
+  stage = 'explicit requester-only retained Session search and protected navigation';
+  const searchBox = (page: Page) => page.getByLabel('Search retained Sessions', { exact: true });
+  const hits = (page: Page) => page.locator('#search-results a');
+  const submitSearch = async (page: Page, query: string, excerpts: string[]) => {
+    await searchBox(page).fill(query);
+    assert.deepEqual(await hits(page).allTextContents(), []);
+    const [response] = await Promise.all([
+      page.waitForResponse(item => item.url() === `${origin}${searchPath}`, { timeout: 8_000 }),
+      page.getByRole('button', { name: 'Search', exact: true }).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    assert.equal(response.request().method(), 'POST');
+    assert.equal(response.request().postData(), query);
+    assert.equal(response.headers()['cache-control'], 'private, no-store');
+    assert.deepEqual(await response.json(), { results: excerpts.map(excerpt => ({ href: detail, excerpt })) });
+    await result(page, excerpts.length ? 'Search complete.' : 'No matches.');
+    assert.deepEqual(await hits(page).allTextContents(), excerpts);
+    assert.equal(await page.locator('#search-results b').count(), 0);
+    assert.equal(page.url(), `${origin}/`);
+  };
+  await Promise.all([visit(a, '/'), visit(b, '/')]);
+  await Promise.all([searchBox(a).waitFor(), searchBox(b).waitFor()]);
+  await searchBox(a).fill('Shared passage');
+  assert.ok(counts.every(count => count.searches === 0));
+  assert.equal(await searchBox(b).inputValue(), '');
+  const literal = 'Shared passage [.*] <b>literal</b> 🐈';
+  await submitSearch(a, 'Shared passage', [literal, 'Shared passage reply']);
+  assert.equal(await hits(b).count(), 0);
+  await submitSearch(b, '[.*]', [literal]);
+  assert.equal(await searchBox(a).inputValue(), 'Shared passage');
+  assert.deepEqual(await hits(a).allTextContents(), [literal, 'Shared passage reply']);
+  await submitSearch(a, 'shared passage', []);
+  await hits(b).first().click();
+  await b.waitForURL(`${origin}${detail}`);
+  assert.equal((await read(b, `/api${detail}`)).viewer, people[1].actor);
+  await visit(a, detail);
+  await visible(a, '#viewer');
 
   stage = 'explicit validation button on authorized detail';
   for (const { page } of people) {
@@ -581,8 +621,13 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await signInPage(b, detail);
   assert.equal((await validation(b)).status, 401);
   assert.equal(await queueButton(b).count(), 0);
-  assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0, metadata: 2 },
-    { starts: 0, submits: 1, recovers: 3, external: 0, metadata: 2 }]);
+  assert.equal(await searchBox(a).isVisible(), false);
+  assert.equal(await b.evaluate(async url => (await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'text/plain; charset=utf-8' }, body: 'Shared passage',
+    signal: AbortSignal.timeout(4_000),
+  })).status, searchPath), 401);
+  assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0, metadata: 2, searches: 2 },
+    { starts: 0, submits: 1, recovers: 3, external: 0, metadata: 2, searches: 2 }]);
 }
 
 async function profileReopen(fixture: Parameters<Parameters<typeof withBrowser>[1]>[0], freshContext: BrowserContext) {

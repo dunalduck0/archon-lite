@@ -27,7 +27,7 @@ const cookie = (kind: string, value: string) => `__Host-c4-oauth-${kind}=${value
 const input = (requestId: string, content = fixedValidationContent) => JSON.stringify({ requestId, content });
 
 function client(cert: Buffer) {
-  return (path: string, headers: RequestOptions['headers'] = {}, method = 'GET', body?: string) => {
+  return (path: string, headers: RequestOptions['headers'] = {}, method = 'GET', body?: string | Buffer) => {
     const response = Promise.withResolvers<{ status: number | undefined; text: string; cookies: string[]; cache?: string }>();
     const url = new URL(path, oauthOrigin);
     // Keep TLS identity tied to the direct destination even for an invalid HTTP Host.
@@ -94,7 +94,7 @@ function sdkDouble(parent: string, send: (id: number) => Promise<void>) {
   }));
 }
 
-test('real HTTPS protects submission, author lookup and shared durable state', { timeout: 90_000 }, async () => {
+test('real HTTPS protects search, submission, author lookup and shared durable state', { timeout: 90_000 }, async t => {
   await assertFree('0.0.0.0', 4434);
   const db = await disposablePostgres();
   let owner: Awaited<ReturnType<typeof openOAuthGrantStore>> | undefined;
@@ -177,7 +177,8 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
       isAllowed: async (id, session) => !!await reads.read(oauthAccountActor(id), session) });
     const routes = oauthValidationRoutes(queue, store);
     const firstId = randomUUID(), secondId = randomUUID(), missing = randomUUID();
-    const timing = { now: () => Date.now() + offset, pause: (ms: number, signal: AbortSignal) =>
+    const clock = Date.now;
+    const timing = { now: () => clock() + offset, pause: (ms: number, signal: AbortSignal) =>
       delay(ms, undefined, { signal }) };
     app = await listenOAuth(reads, oauthAdmission(provider, grants, [alice, bob], reads.isMember, timing, { slot },
       oauthMetadataOptions(transport)),
@@ -205,6 +206,20 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
       cursor = calls.length;
     };
     called(`account:${alice}`, `account:${bob}`);
+    const searchPath = '/api/sessions/search';
+    const search = (cookies = author, body: string | Buffer = 'Shared Session', extra?: Record<string, string>,
+      url = searchPath) => https(url, {
+      Cookie: cookies, Origin: oauthOrigin, 'Content-Type': 'text/plain; charset=utf-8',
+      'Content-Length': String(Buffer.byteLength(body)), ...extra,
+    }, 'POST', body);
+    for (const cookies of [author, peer]) {
+      const observed = await search(cookies).done;
+      assert.equal(observed.status, 200, 'authorized members can explicitly search retained Sessions');
+      assert.deepEqual(JSON.parse(observed.text), { results: [{ href: `/sessions/${sessionId}`, excerpt: 'Shared Session' }] });
+      assert.equal(observed.cache, 'private, no-store');
+      assert.deepEqual(observed.cookies, []);
+    }
+    called();
     for (const [label, status, response] of [
       ['GET', 404, () => get(metadata, author)],
       ['query selector', 404, () => post(`${metadata}?account=${bob}`, author).done],
@@ -228,6 +243,145 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
     called();
     const removeBob = () => query('DELETE FROM public.c4_membership WHERE actor = $1', [oauthAccountActor(bob)]);
     const addBob = () => query('INSERT INTO public.c4_membership(workspace_id, actor) VALUES (1, $1)', [oauthAccountActor(bob)]);
+    const refusedSearch = async (response: ReturnType<typeof search>['done'], status: number) => {
+      const observed = await response;
+      assert.equal(observed.status, status);
+      assert.equal(observed.cache, 'private, no-store');
+      assert.deepEqual(observed.cookies, []);
+      assert.match(observed.text, /^\{"error":\{"code":"(?:invalid_request|unauthorized|forbidden|search_denied|storage_unavailable)"\}\}$/);
+    };
+    for (const [status, response] of [
+      [404, get(searchPath, author)],
+      [404, search(author, 'needle', {}, `${searchPath}?q=needle`).done],
+      [403, search(author, 'needle', { Origin: 'https://wrong.invalid' }).done],
+      [403, search(author, 'needle', { Host: 'wrong.invalid' }).done],
+      [403, search(author, 'needle', { 'X-Forwarded-Host': new URL(oauthOrigin).host }).done],
+      [403, https(searchPath, { Cookie: author }, 'POST').done],
+      [400, search(author, 'needle', { 'Content-Encoding': 'gzip' }).done],
+      [400, search(author, 'needle', { 'Content-Type': 'application/json' }).done],
+      [400, https(searchPath, { Cookie: author, Origin: oauthOrigin, 'Transfer-Encoding': 'chunked' }, 'POST', 'needle').done],
+      [400, search(author, '').done],
+      [400, search(author, ' \t ').done],
+      [400, search(author, '\0').done],
+      [400, search(author, Buffer.from([0xc3, 0x28])).done],
+      [400, search(author, `${'🐈'.repeat(256)}x`).done],
+      [401, search('').done],
+      [401, search(a.slice(0, 2).join('; ')).done],
+      [401, search(`${author}; ${a[2]}`).done],
+      [403, search([a[0], b[1], b[2]].join('; ')).done],
+      [403, search([a[0], a[1], b[2]].join('; ')).done],
+    ] as const) await refusedSearch(response, status);
+
+    const hits = async (value: string, cookies = author) => {
+      const response = await search(cookies, value).done;
+      assert.equal(response.status, 200);
+      assert.equal(response.cache, 'private, no-store');
+      assert.deepEqual(response.cookies, []);
+      return JSON.parse(response.text);
+    };
+    assert.deepEqual(await hits('🐈'.repeat(256)), { results: [] });
+    const low = '0'.repeat(24), high = 'z'.repeat(24);
+    const link = (id: string, excerpt: string) => ({ href: `/sessions/${id}`, excerpt });
+    const insertTurn = (id: string, position: number, prompt: string, reply: string | null = null) =>
+      query(`INSERT INTO public.c4_turn VALUES (1,$1,$2,$3,$4,$5,
+        CASE WHEN $5::text IS NULL THEN 'legacy_unanswered' ELSE 'complete' END,NULL,NULL,$5 IS NULL)`,
+      [id, position, oauthAccountActor(alice), prompt, reply]);
+    const needle = '[.*] <b>literal</b>';
+    const querySentinel = 'synthetic-search-query-not-retained';
+    const excerptSentinel = 'synthetic-search-excerpt-not-logged';
+    const exactField = `byte-limit${'🐈'.repeat(2045)}xx`;
+    assert.equal(Buffer.byteLength(exactField), 8192);
+    await query('INSERT INTO public.c4_session VALUES ($1,1,$3,$4),($2,1,$3,$4)',
+      [low, high, `${needle} title`, oauthAccountActor(alice)]);
+    await insertTurn(high, 1, `${needle} high`);
+    await insertTurn(low, 10, `${needle} tenth`);
+    await insertTurn(low, 2, `${needle} ${excerptSentinel}`, `${needle} reply`);
+    await insertTurn(low, 11, exactField);
+    const ordered = { results: [link(low, `${needle} title`), link(low, `${needle} ${excerptSentinel}`),
+      link(low, `${needle} reply`), link(low, `${needle} tenth`), link(high, `${needle} title`), link(high, `${needle} high`)] };
+    assert.deepEqual(await hits(needle), ordered);
+    await insertTurn(low, 12, `${needle} ${'🐈'.repeat(180)} -----BEGIN PRIVATE KEY-----`, `${exactField}x ${needle}`);
+    assert.deepEqual(await hits(needle, peer), ordered, 'withheld fields add no observable matches');
+    assert.deepEqual(await hits('byte-limit'), { results: [link(low, `byte-limit${'🐈'.repeat(150)}`)] });
+    assert.deepEqual(await hits('<b>LITERAL</b>'), { results: [] });
+    assert.deepEqual(await hits(querySentinel), { results: [] });
+
+    await query(`INSERT INTO public.c4_session SELECT lpad(n::text,24,'a'),1,'No title hit',$1
+      FROM generate_series(1,29) n`, [oauthAccountActor(alice)]);
+    await query(`INSERT INTO public.c4_turn SELECT 1,$1,n,$2,'cap-hit ' || n,NULL,'legacy_unanswered',NULL,NULL,true
+      FROM generate_series(20,526) n`, [low, oauthAccountActor(alice)]);
+    assert.equal((await query('SELECT count(*)::int AS n FROM public.c4_turn')).rows[0].n, 512);
+    assert.deepEqual(await hits('cap-hit 52'), { results: [52, 520, 521, 522, 523, 524, 525, 526]
+      .map(n => link(low, `cap-hit ${n}`)) });
+    const capped = { results: Array.from({ length: 20 }, (_, i) => link(low, `cap-hit ${i + 20}`)) };
+    await query('UPDATE public.c4_turn SET prompt = $2 WHERE session_id = $1 AND position > 39', [low, 'no hit']);
+    assert.deepEqual(await hits('cap-hit'), capped);
+    await query('UPDATE public.c4_turn SET prompt = $2 WHERE session_id = $1 AND position = 40', [low, 'cap-hit 40']);
+    assert.deepEqual(await hits('cap-hit'), capped);
+    await insertTurn(low, 527, 'overflow turn');
+    await refusedSearch(search(author, 'cap-hit').done, 403);
+    await query('DELETE FROM public.c4_turn WHERE session_id = $1 AND position = 527', [low]);
+    await query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)', ['y'.repeat(24), 'Overflow', oauthAccountActor(alice)]);
+    await refusedSearch(search(author, 'cap-hit').done, 403);
+    await query('DELETE FROM public.c4_session WHERE id = $1', ['y'.repeat(24)]);
+    await query('DELETE FROM public.c4_turn');
+    await query('DELETE FROM public.c4_session WHERE id <> $1', [sessionId]);
+    assert.deepEqual(await inspectWorkspace(settings), workspace);
+    db.assertQuiet([querySentinel, excerptSentinel]);
+
+    const duringSearch = async (cookies: string, change: (lock: Parameters<Parameters<typeof sql>[1]>[0],
+      pending: ReturnType<typeof search>) => Promise<unknown>, status: number | 'disconnect' = 403) => {
+      let pending: ReturnType<typeof search> | undefined;
+      await sql(settings, async lock => {
+        await lock.query('BEGIN');
+        await lock.query('LOCK TABLE public.c4_turn IN ACCESS EXCLUSIVE MODE');
+        pending = search(cookies);
+        const early = pending.done.then(() => assert.fail('Search did not enter the real corpus read'));
+        const entered = async () => {
+          for (let i = 0; i < 60; i++) {
+            const result = await lock.query<{ waiting: boolean }>(`SELECT EXISTS (SELECT FROM pg_locks
+              WHERE relation = 'public.c4_turn'::regclass AND mode = 'AccessShareLock' AND NOT granted) AS waiting`);
+            if (result.rows[0].waiting) return;
+            await delay(25);
+          }
+          assert.fail('Timed out waiting for the real corpus read');
+        };
+        try {
+          await Promise.race([early, entered()]);
+          await change(lock, pending);
+        } finally {
+          await lock.query('COMMIT');
+        }
+      });
+      assert.ok(pending);
+      if (status === 'disconnect') await assert.rejects(pending.done);
+      else await refusedSearch(pending.done, status);
+    };
+    const authorizationRows = async () => (await query(`SELECT jsonb_build_array(
+      (SELECT jsonb_agg(g ORDER BY account_id) FROM public.c4_oauth_grant g),
+      (SELECT jsonb_agg(r ORDER BY digest) FROM public.c4_oauth_recovery r))::text AS state`)).rows[0].state;
+    const authorityBefore = await authorizationRows();
+    // The membership DELETE checks the turn FK. Run it in the lock owner so
+    // the reader remains blocked until both the deletion and unlock commit.
+    await duringSearch(peer, lock => lock.query('DELETE FROM public.c4_membership WHERE actor = $1', [oauthAccountActor(bob)]));
+    await refusedSearch(search(peer).done, 403);
+    await addBob();
+    await duringSearch(peer, async () => { offset = 5 * 60_000; });
+    await refusedSearch(search(peer).done, 403);
+    offset = 0;
+    await duringSearch(peer, async (_lock, pending) => { pending.disconnect(); }, 'disconnect');
+    await query('ALTER TABLE public.c4_membership RENAME TO c4_membership_unreadable');
+    await refusedSearch(search(peer).done, 503);
+    await query('ALTER TABLE public.c4_membership_unreadable RENAME TO c4_membership');
+    await duringSearch(peer, () => query('UPDATE public.c4_oauth_recovery SET expires_ms = expires_ms + 1 WHERE account_id = $1', [bob]), 503);
+    await query('UPDATE public.c4_oauth_recovery SET expires_ms = expires_ms - 1 WHERE account_id = $1', [bob]);
+    await query('ALTER TABLE public.c4_turn RENAME TO c4_turn_unreadable');
+    await refusedSearch(search(peer).done, 503);
+    await query('ALTER TABLE public.c4_turn_unreadable RENAME TO c4_turn');
+    assert.deepEqual(await authorizationRows(), authorityBefore, 'search never mutates grant or recovery state');
+    assert.deepEqual(await rows(), []);
+    assert.deepEqual(sent, []);
+    called();
     await removeBob();
     assert.equal((await post(metadata, peer).done).status, 403);
     await addBob();
@@ -370,6 +524,36 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
     called(`account:${bob}`);
     assert.equal((await post(metadata, disabledCookies).done).status, 403);
     called();
+    const searchGrant = await grants.commit(bob, token(bob));
+    const searchCookies = (await recover(searchGrant.secret)).join('; ');
+    called(`account:${bob}`);
+    await duringSearch(searchCookies, () => post('/api/logout', searchCookies).done);
+    await refusedSearch(search(searchCookies).done, 403);
+    called();
+    const active = await grants.commit(bob, token(bob));
+    const activeCookies = await recover(active.secret);
+    called(`account:${bob}`);
+    let replaced = '';
+    await duringSearch(activeCookies.join('; '), async () => {
+      const signedIn = await post('/auth/device/recover', activeCookies.join('; ')).done;
+      assert.equal(signedIn.text, '{"status":"signed_in"}');
+      replaced = [activeCookies[0], ...signedIn.cookies.map(value => value.split(';')[0])].join('; ');
+    });
+    called(`account:${bob}`);
+    await duringSearch(replaced, () => grants.commit(bob, token(bob)));
+    called();
+    const expiringAt = clock() + 60_000;
+    const expiring = await grants.commit(bob, token(bob), expiringAt);
+    const expiringCookies = (await recover(expiring.secret)).join('; ');
+    called(`account:${bob}`);
+    const beforeExpiry = await authorizationRows();
+    try {
+      await duringSearch(expiringCookies, async () => { t.mock.method(Date, 'now', () => expiringAt); });
+      await refusedSearch(search(expiringCookies).done, 403);
+      assert.deepEqual(await authorizationRows(), beforeExpiry, 'expired search does not disable a grant');
+    } finally { t.mock.restoreAll(); }
+    await duringSearch(expiringCookies, () => grants.disable(bob, expiring.generation));
+    called();
     offset += 8 * 60 * 60_000;
     assert.equal((await get(path, peer)).status, 401);
     await app.close();
@@ -381,6 +565,7 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
     const cookieHeader = `${home.cookies[0].split(';')[0]}; ${cookie('recovery', outsider.secret)}`;
     assert.equal((await post('/auth/device/recover', cookieHeader).done).text, '{"status":"denied"}');
     assert.equal((await post(metadata, cookieHeader).done).status, 401);
+    await refusedSearch(search(cookieHeader).done, 401);
     called();
     assert.deepEqual(await inspectWorkspace(settings), workspace);
     assert.equal(unexpected, 0);

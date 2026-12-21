@@ -70,18 +70,20 @@ test('explicit provisioning seeds exactly one shared Session and refuses reiniti
 
     await t.test('both numeric actors read only the shared provision; current membership and marker are required', async () => {
       const workspace = await openOAuthWorkspaceReads(settings);
-      assert.deepEqual(Object.keys(workspace).sort(), ['isMember', 'list', 'read']);
+      assert.deepEqual(Object.keys(workspace).sort(), ['isMember', 'list', 'read', 'search']);
       const id: string = before.sessions[0].id;
       for (const actor of [`github-${alice}`, `github-${bob}`]) {
         assert.equal(await workspace.isMember(actor), true);
         assert.deepEqual(await workspace.list(actor), before.sessions);
         assert.deepEqual(await workspace.read(actor, id), { ...before.sessions[0], turns: [] });
         assert.equal(await workspace.read(actor, 'abcdefghijklmnopqrstuvwx'), undefined);
+        assert.deepEqual(await workspace.search(actor, 'shared'), []);
       }
       for (const actor of ['alice', 'bob', 'dunalduck0', 'dunalduck2', 'github-3', '']) {
         assert.equal(await workspace.isMember(actor), false);
         assert.equal(await workspace.list(actor), undefined);
         assert.equal(await workspace.read(actor, id), undefined);
+        assert.equal(await workspace.search(actor, 'Shared'), undefined);
       }
       await query(`DELETE FROM public.c4_membership WHERE actor = 'github-${bob}'`);
       try { assert.equal(await workspace.read(`github-${bob}`, id), undefined); }
@@ -150,7 +152,12 @@ test('explicit provisioning seeds exactly one shared Session and refuses reiniti
         assert.equal(await store.recover(randomBytes(32).toString('base64url')), undefined);
         const found = await store.recover(first.secret);
         assert.ok(found?.accountId === alice && found.token === refreshToken && found.generation === refreshed.generation);
+        assert.equal(await store.searchValidUntil(first.secret, alice, refreshed.generation), first.expiresAt);
+        assert.equal(await store.searchValidUntil(first.secret, bob, peer.generation), undefined);
+        assert.equal(await store.searchValidUntil(first.secret, alice, first.generation), undefined);
         t.mock.method(Date, 'now', () => first.expiresAt);
+        assert.equal(await store.searchValidUntil(first.secret, alice, refreshed.generation), undefined);
+        assert.ok(await state() === beforeRestart);
         assert.equal(await store.recover(first.secret), undefined);
       });
 
@@ -165,6 +172,7 @@ test('explicit provisioning seeds exactly one shared Session and refuses reiniti
           const damaged = await state();
           try {
             await assert.rejects(store.recover(first.secret), grantUnavailable);
+            await assert.rejects(store.searchValidUntil(first.secret, alice, refreshed.generation), grantUnavailable);
             await assert.rejects(store.commit(alice, sample()), grantUnavailable);
             await assert.rejects(store.disable(alice, refreshed.generation), grantUnavailable);
             assert.ok(await state() === damaged, 'unreadable rows are preserved');
@@ -174,6 +182,7 @@ test('explicit provisioning seeds exactly one shared Session and refuses reiniti
         await query(`UPDATE public.c4_oauth_recovery SET expires_ms = expires_ms + 1 WHERE account_id = ${alice}`);
         const damaged = await state();
         await assert.rejects(store.recover(first.secret), grantUnavailable);
+        await assert.rejects(store.searchValidUntil(first.secret, alice, refreshed.generation), grantUnavailable);
         await assert.rejects(store.invalidate(first.secret), grantUnavailable);
         assert.ok(await state() === damaged, 'unreadable recovery record is preserved');
         await query(`UPDATE public.c4_oauth_recovery SET expires_ms = expires_ms - 1 WHERE account_id = ${alice}`);
@@ -200,6 +209,9 @@ test('explicit provisioning seeds exactly one shared Session and refuses reiniti
         const record = await store.commit(779, sample(), now + 60_000);
         assert.ok(await store.recover(record.secret));
         t.mock.method(Date, 'now', () => now + 60_000);
+        const beforeExpiry = await state();
+        assert.equal(await store.searchValidUntil(record.secret, 779, record.generation), undefined);
+        assert.equal(await state(), beforeExpiry);
         assert.equal(await store.recover(record.secret), undefined);
         const persisted = await query('SELECT disabled FROM public.c4_oauth_grant WHERE account_id = 779');
         assert.ok(persisted.rows[0]?.disabled);

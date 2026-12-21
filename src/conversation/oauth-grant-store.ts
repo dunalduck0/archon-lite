@@ -97,12 +97,13 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
   const writer = await acquireWriter(settings).catch(() => { throw unavailable(); });
   let tail: Promise<unknown> = Promise.resolve();
   let stopping = false;
-  function run<T>(action: () => Promise<T>) {
+  function run<T>(action: () => Promise<T>, readOnly = false) {
     const result = tail.then(async () => {
       if (stopping) throw unavailable();
       let committing = false;
       try {
-        await writer.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+        await writer.query(readOnly ? 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY' :
+          'BEGIN ISOLATION LEVEL REPEATABLE READ');
         await requireOAuthWorkspace(writer);
         await verifyKey(writer, expectedKeyCheck);
         const value = await action();
@@ -123,11 +124,11 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
     return result;
   }
 
-  const grant = async (id: number) => (await writer.query<GrantRow>(`SELECT generation, disabled, expires_ms, nonce, tag, ciphertext
-    FROM public.c4_oauth_grant WHERE account_id = $1 FOR UPDATE`, [id])).rows[0];
-  async function recovery(digest: Buffer) {
+  const grant = async (id: number, lock = true) => (await writer.query<GrantRow>(`SELECT generation, disabled, expires_ms, nonce, tag, ciphertext
+    FROM public.c4_oauth_grant WHERE account_id = $1${lock ? ' FOR UPDATE' : ''}`, [id])).rows[0];
+  async function recovery(digest: Buffer, lock = true) {
     const row = (await writer.query<RecoveryRow>(`SELECT account_id, expires_ms, verifier FROM public.c4_oauth_recovery
-      WHERE digest = $1 FOR UPDATE`, [digest])).rows[0];
+      WHERE digest = $1${lock ? ' FOR UPDATE' : ''}`, [digest])).rows[0];
     if (!row) return undefined;
     const accountId = Number(row.account_id);
     const expiresAt = Number(row.expires_ms);
@@ -200,6 +201,18 @@ export async function openOAuthGrantStore(settings: DatabaseSettings, key: Buffe
         if (inserted.rowCount !== 1 || bound.rowCount !== 1) throw unavailable();
         return { generation, secret, expiresAt };
       });
+    },
+    async searchValidUntil(secret: string, accountId: number, generation: string) {
+      if (!validSecret(secret) || !validAccount(accountId)) return undefined;
+      return run(async () => {
+        const binding = await recovery(digestSecret(secret), false);
+        if (binding?.accountId !== accountId) return undefined;
+        const row = await grant(accountId, false);
+        if (!row || row.generation !== generation) return undefined;
+        unseal(accountId, row); // Authenticate all grant metadata without exporting plaintext.
+        const expiresAt = Math.min(binding.expiresAt, grantExpiry(row) ?? binding.expiresAt);
+        return !row.disabled && Number.isSafeInteger(expiresAt) && Date.now() < expiresAt ? expiresAt : undefined;
+      }, true);
     },
     async recover(secret: string) {
       if (!validSecret(secret)) return undefined;
