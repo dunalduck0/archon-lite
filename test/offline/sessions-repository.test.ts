@@ -4,13 +4,14 @@
 // turn and the session's tools, a turn-local context (later and wrong-author calls refused), tool entries
 // before the reply, and a call cut off by a restart or a failed turn recorded once as interrupted.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AgentError } from "../../src/agent/agent.ts";
 import type { Agent, AgentTool } from "../../src/agent/agent.ts";
-import { NOTICES, RESTART_NOTICE, branchFor, createSessions, isRepository } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, branchFor, createSessions, isRepository, noticeFor } from "../../src/sessions/sessions.ts";
 import type { SessionEvent, SessionsOptions } from "../../src/sessions/sessions.ts";
 import { assertSession } from "../../src/store/store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
@@ -27,6 +28,7 @@ import { createMemoryStore } from "../support/memory-store.ts";
 import type { MemoryStore } from "../support/memory-store.ts";
 import { AUTHOR_TOKEN, createGate, createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import { OWNER_ID, repositorySession } from "../support/store-records.ts";
+import { createRun, sendRun } from "../support/runs.ts";
 import { waitFor } from "../support/wait.ts";
 
 const TOOL_NAMES = ["list_files", "read_file", "write_file", "edit_file", "run_command", "git_status", "git_diff", "git_commit"];
@@ -68,7 +70,8 @@ const settled = (store: MemoryStore, id: string, turns: number) => () => {
 };
 
 function turnEvents(events: SessionEvent[]): string[] {
-  return events.filter((e) => e.type !== "session-changed").map((e) => e.type);
+  // The run's start may come before a test subscribes; run states are covered in runs.test.ts.
+  return events.filter((e) => e.type !== "session-changed" && e.type !== "runs-changed" && e.type !== "turn-started").map((e) => e.type);
 }
 
 test("a repository is owner/name with GitHub's characters, never . or .. (C-03)", () => {
@@ -113,7 +116,7 @@ test("repository bindings and tool entries survive later turns and saves; views 
   assert.equal(view?.repository, "c1-fixture/demo");
   assert.equal(view?.branch, "archon/1a2b3c4d");
   assert.equal(view?.runningTool, null);
-  assert.equal(sessions.send(saved.id, "and divide"), "started");
+  await sendRun(sessions, saved.id, "and divide", OWNER_ID);
   await waitFor(settled(store, saved.id, 2), "the turn is saved");
   const after = store.saved.get(saved.id);
   assert.deepEqual(after?.messages.slice(5).map((m) => m.role), ["user", "notice", "assistant"], "the prompt, the resume notice and the reply");
@@ -147,7 +150,7 @@ test("a tool call cut off by a restart is recovered once as interrupted, before 
   // Before anything changes, a second restart recovers the same history, not a second entry.
   const second = createSessions(createScriptedAgent(), store, tokenStub(), toolOptions(scriptedWorkspaces()));
   await second.load();
-  second.send(running.id, "again");
+  await sendRun(second, running.id, "again", OWNER_ID);
   await waitFor(() => store.saved.get(running.id)?.state === "idle", "the next turn is saved");
   const saved = store.saved.get(running.id);
   assert.equal(saved?.pendingTool, undefined);
@@ -175,7 +178,7 @@ test("create binds a valid repository and its fixed branch; invalid-repository m
   const events: SessionEvent[] = [];
   sessions.subscribe("list", (event) => events.push(event));
   for (const bad of ["", "demo", "a/..", "a/b/c", " c1-fixture/demo", "https://github.com/a/b", "<b>x</b>/y"]) {
-    assert.equal(sessions.create("hello", OWNER_ID, bad), "invalid-repository", JSON.stringify(bad));
+    assert.equal(await sessions.create("hello", OWNER_ID, bad, randomUUID()), "invalid-repository", JSON.stringify(bad));
   }
   assert.deepEqual(sessions.list(), []);
   assert.deepEqual(events, []);
@@ -183,7 +186,7 @@ test("create binds a valid repository and its fixed branch; invalid-repository m
   assert.equal(agent.opens, 0);
   assert.equal(workspaces.requests.length, 0);
 
-  const created = sessions.create("add multiply", OWNER_ID, "c1-fixture/demo");
+  const created = await createRun(sessions, "add multiply", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof created === "object");
   const branch = branchFor(created.id);
   assert.match(branch, /^archon\/[0-9a-f]{8}$/);
@@ -197,7 +200,7 @@ test("create binds a valid repository and its fixed branch; invalid-repository m
   assert.equal(saved?.repository, "c1-fixture/demo");
   assert.equal(saved?.branch, branch);
 
-  const chat = sessions.create("just chat", OWNER_ID, undefined);
+  const chat = await createRun(sessions, "just chat", OWNER_ID);
   assert.ok(typeof chat === "object");
   await waitFor(settled(store, chat.id, 1), "the chat turn is saved");
   assert.deepEqual(agent.opened[1], { tools: [], options: ["user"] }, "chat-only turns get no tools (A-02)");
@@ -234,7 +237,7 @@ test("Flow 2 over a real clone: tool entries come before the reply; refusals and
   const sessions = createSessions(agent, store, tokenStub(new Map([[OWNER_ID, FAKE_TOKEN]])), { ...options, log: (line) => logs.push(line) });
   const events: SessionEvent[] = [];
   sessions.subscribe("list", (event) => events.push(event));
-  const created = sessions.create("add multiply", OWNER_ID, "c1-fixture/demo");
+  const created = await createRun(sessions, "add multiply", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof created === "object");
   const id = created.id;
   const mine: SessionEvent[] = [];
@@ -272,8 +275,8 @@ test("Flow 2 over a real clone: tool entries come before the reply; refusals and
   assert.equal(existsSync(join(worktree, "late.txt")), false);
   assert.equal(store.saved.get(id)?.messages.length, 5);
 
-  // A run by someone other than the author is refused but still ends in a reply.
-  assert.equal(sessions.send(id, "again", 77), "started");
+  // A run by someone other than the session's author: its tools are refused but it still ends in a reply.
+  await sendRun(sessions, id, "again", 77);
   await waitFor(settled(store, id, 2), "the second turn is saved", 20_000);
   const again = store.saved.get(id);
   assert.deepEqual(again?.messages.slice(5).map(({ role, status, text }) => [role, status ?? "", text]), [
@@ -283,8 +286,10 @@ test("Flow 2 over a real clone: tool entries come before the reply; refusals and
   ]);
   assert.equal(existsSync(join(worktree, "intruder.txt")), false);
   assert.equal(again?.worktree, worktree, "the same working copy");
-  assert.deepEqual(agent.users.map((user) => user.githubId), [OWNER_ID, OWNER_ID], "every turn runs on the author's client");
-  assert.ok(agent.users.every((user) => user.token === FAKE_TOKEN));
+  assert.deepEqual(agent.users, [
+    { githubId: OWNER_ID, token: FAKE_TOKEN },
+    { githubId: 77, token: AUTHOR_TOKEN },
+  ], "every run uses its own author's client, never the session author's");
 
   // The fake token reaches no save, event or log line (A-05).
   assert.ok(!leaks(JSON.stringify(store.saves)), "saves");
@@ -292,23 +297,28 @@ test("Flow 2 over a real clone: tool entries come before the reply; refusals and
   assert.ok(!leaks(logs.join("\n")), "logs");
 });
 
-test("busy changes nothing for a repository session (A-04)", async () => {
+test("a send during a repository run queues; its working copy is prepared again only when it starts (A-04)", async () => {
   const gate = createGate();
   const store = createMemoryStore();
   const workspaces = scriptedWorkspaces();
   const sessions = createSessions(createScriptedAgent({ reply: () => ({ deltas: ["ok"], hold: gate.promise }) }), store, tokenStub(), toolOptions(workspaces));
-  const created = sessions.create("slow", OWNER_ID, "c1-fixture/demo");
+  const created = await createRun(sessions, "slow", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof created === "object");
   await waitFor(() => workspaces.requests.length === 1, "the working copy is prepared");
-  const before = JSON.stringify(sessions.get(created.id));
-  assert.equal(sessions.send(created.id, "more"), "busy");
-  assert.equal(JSON.stringify(sessions.get(created.id)), before);
+  const before = sessions.get(created.id);
+  const queued = await sendRun(sessions, created.id, "more", OWNER_ID);
+  const after = sessions.get(created.id);
+  assert.deepEqual(after?.messages, before?.messages, "the running reply is left alone");
+  assert.equal(after?.partial, before?.partial);
+  assert.deepEqual(after?.runs.map((r) => r.status), ["running", "queued"]);
   assert.equal(workspaces.requests.length, 1);
   gate.release();
-  await waitFor(settled(store, created.id, 1), "the turn is saved");
+  await waitFor(settled(store, created.id, 2), "both runs are saved");
+  assert.equal(workspaces.requests.length, 2);
+  assert.deepEqual(sessions.get(created.id)?.runs.map((r) => [r.id, r.status]), [[created.runId, "done"], [queued.runId, "done"]]);
 });
 
-test("missing, rejected and rotated credentials never fall back: each turn uses the author's current token and login (A-21)", async () => {
+test("missing, rejected and rotated credentials never fall back: each run uses its author's current token and login (A-21)", async () => {
   const tokens = new Map<number, string | undefined>([[OWNER_ID, undefined]]);
   const logins = new Map<number, string | undefined>();
   const store = createMemoryStore();
@@ -316,15 +326,15 @@ test("missing, rejected and rotated credentials never fall back: each turn uses 
   const agent = createScriptedAgent({ openError: (attempt) => (attempt === 2 ? "not-signed-in" : undefined) });
   const logs: string[] = [];
   const sessions = createSessions(agent, store, tokenStub(tokens, logins), { ...toolOptions(workspaces), log: (line) => logs.push(line) });
-  const created = sessions.create("one", OWNER_ID, "c1-fixture/demo");
+  const created = await createRun(sessions, "one", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof created === "object");
   const id = created.id;
   const turn = async (n: number, prompt?: string) => {
-    if (prompt) assert.equal(sessions.send(id, prompt), "started");
+    if (prompt) await sendRun(sessions, id, prompt, OWNER_ID);
     await waitFor(settled(store, id, n), `turn ${n} is saved`);
     return store.saved.get(id);
   };
-  assert.equal((await turn(1))?.messages.at(-1)?.text, NOTICES["no-credentials"], "no token: no-credentials");
+  assert.equal((await turn(1))?.messages.at(-1)?.text, NOTICES["signin-needed"], "no token: signin-needed");
   assert.equal(workspaces.requests.length, 0, "nothing was cloned without a token");
   assert.equal(agent.opens, 0);
 
@@ -332,11 +342,11 @@ test("missing, rejected and rotated credentials never fall back: each turn uses 
   assert.equal((await turn(2, "two"))?.messages.at(-1)?.text, "Reply to: two");
 
   logins.set(OWNER_ID, undefined);
-  assert.equal((await turn(3, "three"))?.messages.at(-1)?.text, NOTICES["no-credentials"], "no profile: no-credentials");
+  assert.equal((await turn(3, "three"))?.messages.at(-1)?.text, NOTICES["signin-needed"], "no profile: signin-needed");
   logins.delete(OWNER_ID);
 
   tokens.set(OWNER_ID, "gho_rotated_token_two");
-  assert.equal((await turn(4, "four"))?.messages.at(-1)?.text, NOTICES["not-signed-in"], "a rejected token fails the turn");
+  assert.equal((await turn(4, "four"))?.messages.at(-1)?.text, NOTICES["copilot-refused"], "a token Copilot rejects fails the run");
   assert.equal((await turn(5, "five"))?.messages.at(-1)?.text, "Reply to: five");
 
   assert.deepEqual(workspaces.requests.map((r) => r.token), ["gho_rotated_token_one", "gho_rotated_token_two", "gho_rotated_token_two"]);
@@ -348,39 +358,42 @@ test("missing, rejected and rotated credentials never fall back: each turn uses 
   assert.ok(!logs.some((line) => line.includes("gho_rotated")), "tokens never reach the log");
 });
 
-test("an expired grant or a clone GitHub refuses (401) ends the turn as not-signed-in with history intact; a new sign-in's token works (C-03, C-10, A-21)", async () => {
+test("an expired grant ends the run as signin-needed and a clone GitHub refuses (401) as github-refused, history intact; a new sign-in's token works (C-03, C-10, A-21)", async () => {
   const tokens = new Map<number, string | undefined>([[OWNER_ID, "gho_first_grant"]]);
   const store = createMemoryStore();
   const workspaces = scriptedWorkspaces(["unauthorized"]);
   const agent = createScriptedAgent();
   const logs: string[] = [];
   const sessions = createSessions(agent, store, tokenStub(tokens), { ...toolOptions(workspaces), log: (line) => logs.push(line) });
-  const repo = sessions.create("repo", OWNER_ID, "c1-fixture/demo");
-  const chat = sessions.create("chat", OWNER_ID);
+  const repo = await createRun(sessions, "repo", OWNER_ID, "c1-fixture/demo");
+  const chat = await createRun(sessions, "chat", OWNER_ID);
   assert.ok(typeof repo === "object" && typeof chat === "object");
   await waitFor(settled(store, repo.id, 1), "the refused clone is saved");
   await waitFor(settled(store, chat.id, 1), "the chat turn is saved");
-  assert.deepEqual(store.saved.get(repo.id)?.messages.at(-1), { role: "notice", text: NOTICES["not-signed-in"], kind: "not-signed-in" });
+  const refused = noticeFor("github-refused", "c1-fixture/demo");
+  assert.equal(refused, "GitHub refused access to c1-fixture/demo. Check that your account can read it, sign in again, then send again.");
+  assert.deepEqual(store.saved.get(repo.id)?.messages.at(-1), { role: "notice", text: refused, kind: "github-refused", runId: repo.runId });
+  assert.equal(store.saved.get(repo.id)?.runs[0]?.outcome, "github-refused");
   assert.equal(store.saved.get(repo.id)?.worktree, undefined);
-  assert.ok(logs.includes(`session ${repo.id} turn failed: not-signed-in (NotSignedIn)`), logs.join("\n"));
+  assert.ok(logs.includes(`session ${repo.id} turn failed: github-refused (GithubRefused)`), logs.join("\n"));
   assert.equal(store.saved.get(chat.id)?.messages.at(-1)?.text, "Reply to: chat");
   const opens = agent.opens;
 
   tokens.set(OWNER_ID, "expired");
-  assert.equal(sessions.send(chat.id, "later"), "started");
+  await sendRun(sessions, chat.id, "later", OWNER_ID);
   await waitFor(settled(store, chat.id, 2), "the expired chat turn is saved");
   const failed = store.saved.get(chat.id);
   assert.equal(failed?.state, "failed");
-  assert.deepEqual(failed?.messages.map((m) => m.text), ["chat", "Reply to: chat", "later", NOTICES["not-signed-in"]], "history intact");
+  assert.deepEqual(failed?.messages.map((m) => m.text), ["chat", "Reply to: chat", "later", NOTICES["signin-needed"]], "history intact");
   assert.equal(agent.opens, opens, "an expired grant never reaches the adapter");
-  assert.equal(sessions.send(repo.id, "again"), "started");
+  await sendRun(sessions, repo.id, "again", OWNER_ID);
   await waitFor(settled(store, repo.id, 2), "the expired repository turn is saved");
-  assert.equal(store.saved.get(repo.id)?.messages.at(-1)?.text, NOTICES["not-signed-in"]);
+  assert.equal(store.saved.get(repo.id)?.messages.at(-1)?.text, NOTICES["signin-needed"]);
   assert.equal(workspaces.requests.length, 1, "nothing is cloned with an expired grant");
 
   tokens.set(OWNER_ID, "gho_second_grant");
-  assert.equal(sessions.send(chat.id, "signed in again"), "started");
-  assert.equal(sessions.send(repo.id, "clone now"), "started");
+  await sendRun(sessions, chat.id, "signed in again", OWNER_ID);
+  await sendRun(sessions, repo.id, "clone now", OWNER_ID);
   await waitFor(settled(store, chat.id, 3), "the chat turn after a new sign-in");
   await waitFor(settled(store, repo.id, 3), "the repository turn after a new sign-in");
   assert.equal(store.saved.get(chat.id)?.messages.at(-1)?.text, "Reply to: signed in again");
@@ -395,18 +408,18 @@ test("clone-failed lets the next send retry; worktree-missing stops every turn w
   const agent = createScriptedAgent();
   const logs: string[] = [];
   const sessions = createSessions(agent, store, tokenStub(), { ...toolOptions(workspaces), log: (line) => logs.push(line) });
-  const created = sessions.create("one", OWNER_ID, "c1-fixture/demo");
+  const created = await createRun(sessions, "one", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof created === "object");
   await waitFor(settled(store, created.id, 1), "the failed turn is saved");
   let saved = store.saved.get(created.id);
   assert.equal(saved?.state, "failed");
-  assert.deepEqual(saved?.messages.at(-1), { role: "notice", text: NOTICES["clone-failed"], kind: "clone-failed" });
+  assert.deepEqual(saved?.messages.at(-1), { role: "notice", text: NOTICES["clone-failed"], kind: "clone-failed", runId: created.runId });
   assert.equal(NOTICES["clone-failed"], "The repository could not be cloned. Check its name and your access to it, then send again.");
   assert.equal(saved?.worktree, undefined);
   assert.equal(agent.opens, 0);
   assert.ok(logs.includes(`session ${created.id} turn failed: clone-failed (Workspaces)`), logs.join("\n"));
 
-  assert.equal(sessions.send(created.id, "retry"), "started");
+  await sendRun(sessions, created.id, "retry", OWNER_ID);
   await waitFor(settled(store, created.id, 2), "the retry is saved");
   saved = store.saved.get(created.id);
   assert.equal(saved?.messages.at(-1)?.text, "Reply to: retry");
@@ -417,10 +430,10 @@ test("clone-failed lets the next send retry; worktree-missing stops every turn w
   const store2 = createMemoryStore();
   const agent2 = createScriptedAgent();
   const other = createSessions(agent2, store2, tokenStub(), toolOptions(lost));
-  const second = other.create("one", OWNER_ID, "c1-fixture/demo");
+  const second = await createRun(other, "one", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof second === "object");
   await waitFor(settled(store2, second.id, 1), "the first missing turn");
-  assert.equal(other.send(second.id, "two"), "started");
+  await sendRun(other, second.id, "two", OWNER_ID);
   await waitFor(settled(store2, second.id, 2), "the second missing turn");
   const notices = store2.saved.get(second.id)?.messages.filter((m) => m.role === "notice");
   assert.deepEqual(notices?.map((m) => m.kind), ["worktree-missing", "worktree-missing"]);
@@ -429,7 +442,7 @@ test("clone-failed lets the next send retry; worktree-missing stops every turn w
   assert.equal(lost.requests.length, 2);
 });
 
-test("a call running at a restart is saved as pending and recovered once as interrupted; its late finish changes nothing (C-03, A-11)", async () => {
+test("a call running at shutdown is saved as pending and its late finish changes nothing; the running run reloads held, not as a failed v0.5 turn (C-03, A-11)", async () => {
   const gate = createGate();
   const runner = createFakeRunner([
     async () => {
@@ -445,7 +458,7 @@ test("a call running at a restart is saved as pending and recovered once as inte
     toolOptions(scriptedWorkspaces(), runner),
   );
   const events: SessionEvent[] = [];
-  const created = first.create("test it", OWNER_ID, "c1-fixture/demo");
+  const created = await createRun(first, "test it", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof created === "object");
   first.subscribe({ id: created.id }, (event) => events.push(event));
   await waitFor(() => store.saved.get(created.id)?.pendingTool !== undefined, "the pending call is saved");
@@ -460,12 +473,11 @@ test("a call running at a restart is saved as pending and recovered once as inte
   const second = createSessions(createScriptedAgent(), store, tokenStub(), toolOptions(scriptedWorkspaces()));
   await second.load();
   const view = second.get(created.id);
-  assert.deepEqual(view?.messages, [
-    { role: "user", text: "test it" },
-    { role: "tool", text: "", toolName: "run_command", summary: "npm test", status: "interrupted" },
-    { role: "notice", text: RESTART_NOTICE },
-  ]);
-  assert.equal(view?.runningTool, null);
+  // Recovering it (an interrupted entry and the restart text) is M-22's; until then it holds the session.
+  assert.deepEqual(view?.messages, [{ role: "user", text: "test it", runId: created.runId }]);
+  assert.equal(view?.state, "running");
+  assert.equal(view?.notice, null);
+  assert.deepEqual(view?.runningTool, { toolName: "run_command", summary: "npm test" });
 });
 
 test("a turn that fails during a call keeps it once as interrupted, before the notice; the call's late finish is ignored", async () => {
@@ -493,17 +505,18 @@ test("a turn that fails during a call keeps it once as interrupted, before the n
   const store = createMemoryStore();
   const sessions = createSessions(agent, store, tokenStub(), toolOptions(scriptedWorkspaces(), runner));
   const events: SessionEvent[] = [];
-  const created = sessions.create("go", OWNER_ID, "c1-fixture/demo");
+  const created = await createRun(sessions, "go", OWNER_ID, "c1-fixture/demo");
   assert.ok(typeof created === "object");
   sessions.subscribe({ id: created.id }, (event) => events.push(event));
   await waitFor(settled(store, created.id, 1), "the failed turn is saved");
   gate.release();
   await new Promise((resolve) => setTimeout(resolve, 50));
   const saved: StoredSession | undefined = store.saved.get(created.id);
+  const runId = created.runId;
   assert.deepEqual(saved?.messages, [
-    { role: "user", text: "go" },
-    { role: "tool", text: "", toolName: "run_command", summary: "sleep 999", status: "interrupted" },
-    { role: "notice", text: NOTICES.network, kind: "network" },
+    { role: "user", text: "go", runId },
+    { role: "tool", text: "", toolName: "run_command", summary: "sleep 999", status: "interrupted", runId },
+    { role: "notice", text: NOTICES.network, kind: "network", runId },
   ]);
   assert.equal(saved?.pendingTool, undefined);
   assert.deepEqual(turnEvents(events), ["tool-started", "turn-failed"], "no finish after the turn ended");

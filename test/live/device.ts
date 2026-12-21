@@ -19,6 +19,11 @@
 //     --server-log (a file holding that server's output) it reports the granted scopes the server
 //     logged: at sign-in, or at the first start of a grant sealed before scopes were recorded.
 //   --oauth-url/--api-url point a started server at a fake GitHub (offline dry runs with --signin-only).
+//   --queue (M-19, C-02/C-03, A-30) replaces the repository and chat-only sessions with three real
+//     replies in one chat-only session: the first prompt from the home form, two more sent in the
+//     page while it runs; the first form post repeated byte for byte answers 303 to the same
+//     session and its request ID with other content 409; the three run once each in order. With
+//     --data-dir it checks the saved session file holds exactly those three runs.
 //
 // Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
 // environment values. Uses no host GitHub login: the server's child environment drops ARCHON_*
@@ -36,7 +41,7 @@ import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
 import { SCOPES } from "../../src/identity/identity.ts";
 import { CONTAINER_UNAVAILABLE } from "../../src/tools/tools.ts";
-import { SESSION_COOKIE } from "../../src/web/web.ts";
+import { REQUEST_REUSED, SESSION_COOKIE } from "../../src/web/web.ts";
 import { launchEdge } from "../e2e/edge.ts";
 import type { Edge } from "../e2e/edge.ts";
 
@@ -61,6 +66,7 @@ const { values: args } = parseArgs({
     "oauth-url": { type: "string" },
     "api-url": { type: "string" },
     "signin-only": { type: "boolean", default: false },
+    queue: { type: "boolean", default: false },
   },
   strict: true,
 });
@@ -71,6 +77,11 @@ if (reuse && (args.url === undefined || args["cookie-file"] === undefined || arg
 }
 if (!reuse && args["server-log"] !== undefined) {
   console.error("usage: --server-log goes with --url and --cookie-file");
+  process.exit(2);
+}
+
+if (args.queue && args["signin-only"]) {
+  console.error("usage: --queue needs Copilot replies, so not with --signin-only");
   process.exit(2);
 }
 
@@ -359,6 +370,71 @@ async function chatOnlyCheck(page: Page, url: string): Promise<void> {
   check(/pineapple/i.test(reply), "chat-only session got a real Copilot reply");
 }
 
+const SESSION_URL = /\/sessions\/[0-9a-f-]{36}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const QUEUE_PROMPTS = ["one", "two", "three"].map((word) => `[device.ts --queue] Reply with the single word ${word} and nothing else. Do not use any tools.`);
+
+/**
+ * M-19's queue on the real server (C-02/C-03, A-30): one admission from the home form, two quick
+ * sends queued behind it, a byte-for-byte repeat of the first post (303 to the same session, no
+ * new run) and a conflicting reuse of its ID (409); three real replies, in order, once each.
+ */
+async function queueChecks(page: Page, url: string, dataDir: string | undefined): Promise<void> {
+  await page.goto(url);
+  await page.locator("#new-prompt").fill(QUEUE_PROMPTS[0] ?? "");
+  const fields = await page.locator("form.new-session").evaluate((form) => [...new FormData(form as HTMLFormElement)].map(([name, value]) => [name, String(value)]));
+  const form = Object.fromEntries(fields);
+  check(UUID.test(form.requestId ?? ""), "the home form carries a random request ID");
+  await Promise.all([page.waitForURL(SESSION_URL), page.locator("form.new-session button").click()]);
+  const path = new URL(page.url()).pathname;
+  const id = path.slice(path.lastIndexOf("/") + 1);
+  ok("the first prompt was accepted: 303 to its session");
+  for (const prompt of QUEUE_PROMPTS.slice(1)) {
+    await page.locator("#reply-prompt").fill(prompt);
+    await page.locator("form.reply button").click();
+    await until(async () => ((await page.locator("#reply-prompt").inputValue()) === "" ? true : undefined), 60_000, "the in-page send to be accepted");
+  }
+  ok("two more sends were accepted in the page, the box enabled throughout");
+
+  const post = (prompt: string) =>
+    page.request.post(`${url}/sessions`, { form: { ...form, prompt }, headers: { Origin: url }, maxRedirects: 0, failOnStatusCode: false });
+  const repeat = await post(form.prompt ?? "");
+  check(repeat.status() === 303 && repeat.headers().location === path, `repeating the first post answers 303 to the same session (got ${repeat.status()})`);
+  const conflict = await post("[device.ts --queue] other content");
+  check(conflict.status() === 409 && (await conflict.text()).includes(REQUEST_REUSED), `its request ID with other content is refused with 409 (got ${conflict.status()})`);
+
+  await until(
+    async () => {
+      await page.reload();
+      const settled = (await page.locator(".partial, section.queued").count()) === 0;
+      return settled && (await page.locator("li.message.assistant, li.message.notice").count()) >= QUEUE_PROMPTS.length ? true : undefined;
+    },
+    REPLY_WAIT_MS,
+    "the three replies",
+  );
+  if ((await page.locator(PROBLEMS).count()) > 0) throw new CheckFailed(`a run failed: ${(await page.locator(PROBLEMS).last().innerText()).trim()}`);
+  const prompts = (await page.locator("li.message.user .text").allTextContents()).map((t) => t.trim());
+  check(JSON.stringify(prompts) === JSON.stringify(QUEUE_PROMPTS), "the three prompts ran once each, in the order sent");
+  const states = await page.locator("li.message.user .run-state").allTextContents();
+  check(states.length === 3 && states.every((state) => state === "Done"), `each run is Done (${states.join(", ")})`);
+  const replies = (await page.locator("li.message.assistant .text").allTextContents()).map((t) => t.trim());
+  check(replies.length === 3 && replies.every((reply) => reply !== ""), "three real Copilot replies");
+  console.log(`replies - ${replies.map((reply) => reply.slice(0, 40)).join(" | ")}`);
+  await page.goto(url);
+  check((await page.locator(`ul.sessions a[href="${path}"]`).count()) === 1, "the repeat and the conflict made no other session");
+  if (dataDir === undefined) {
+    console.log("skipped - saved-file checks (no --data-dir)");
+    return;
+  }
+  const saved: unknown = JSON.parse(readFileSync(join(dataDir, "sessions", `${id}.json`), "utf8"));
+  const runs: unknown = typeof saved === "object" && saved !== null ? Reflect.get(saved, "runs") : undefined;
+  check(Array.isArray(runs) && runs.length === 3, "the saved session file holds three runs");
+  const field = (run: unknown, name: string): unknown => (typeof run === "object" && run !== null ? Reflect.get(run, name) : undefined);
+  check(field(runs[0], "requestId") === form.requestId, "the first run carries the home form's request ID");
+  check(new Set(runs.map((run) => field(run, "requestId"))).size === 3, "one run per request ID");
+  check(runs.every((run) => field(run, "state") === "finished" && field(run, "outcome") === "done"), "each saved run finished done");
+}
+
 let server: Server | undefined;
 let edge: Edge | undefined;
 let failed = false;
@@ -383,6 +459,8 @@ try {
   scopesCheck(reuse ? (args["server-log"] === undefined ? undefined : serverLog(args["server-log"])) : server?.output);
   if (args["signin-only"]) {
     console.log("skipped - Copilot checks (--signin-only)");
+  } else if (args.queue) {
+    await queueChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
   } else {
     await repositoryChecks(page, url, reuse ? args["data-dir"] : server?.dataDir);
     await chatOnlyCheck(page, url);

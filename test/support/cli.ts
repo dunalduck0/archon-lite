@@ -6,7 +6,7 @@ import { createCopilotAgent } from "../../src/agent/copilot.ts";
 import type { SdkClientFolders } from "../../src/agent/copilot.ts";
 import type { CliIo } from "../../src/main.ts";
 import { createScriptedSdk } from "./scripted-sdk.ts";
-import type { ScriptedSdk } from "./scripted-sdk.ts";
+import type { ScriptedSdk, ScriptedSdkOptions } from "./scripted-sdk.ts";
 import { assertPortReleased, onFreePort } from "./server-fixture.ts";
 import { CLIENT_ID, NO_GITHUB } from "./sign-in.ts";
 import { OWNER_ID } from "./store-records.ts";
@@ -58,8 +58,8 @@ export interface FakeIo extends CliIo {
   stop?: () => void;
 }
 
-/** CLI I/O whose adapter is the real one over a scripted SDK; GITHUB_ENV unless `env` overrides it. */
-export function fakeIo(env: Record<string, string | undefined>): FakeIo {
+/** CLI I/O whose adapter is the real one over a scripted SDK (`sdk` scripts it); GITHUB_ENV unless `env` overrides it. */
+export function fakeIo(env: Record<string, string | undefined>, sdk: ScriptedSdkOptions = {}): FakeIo {
   const io: FakeIo = {
     // PATH lets Main find git (C-12); everything else is the test's.
     env: { PATH: process.env.PATH, ...GITHUB_ENV, ...env },
@@ -69,7 +69,7 @@ export function fakeIo(env: Record<string, string | undefined>): FakeIo {
     exits: [],
     agents: [],
     createAgent(folders) {
-      const record = { folders, sdk: createScriptedSdk(), closed: false };
+      const record = { folders, sdk: createScriptedSdk(sdk), closed: false };
       io.agents.push(record);
       const adapter = createCopilotAgent({ ...folders, createClient: record.sdk.createClient });
       return {

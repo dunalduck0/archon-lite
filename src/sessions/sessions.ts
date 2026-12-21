@@ -1,16 +1,36 @@
-// C-03 Sessions: session records, turn state and the busy rule, saved through the C-05
-// store interface and recovered from it after a restart. Knows nothing of HTTP, files or SDK
-// types; reaches Copilot only through the C-04 interface.
-import { randomUUID } from "node:crypto";
+// C-03 Sessions: session records, runs, the queue and the slots, saved through the C-05 store
+// interface and recovered from it after a restart. Knows nothing of HTTP, files or SDK types;
+// reaches Copilot only through the C-04 interface.
+import { createHash, randomUUID } from "node:crypto";
 import { AgentError, errorTypeName } from "../agent/agent.ts";
-import type { Agent, AgentErrorCategory, AgentTool, Conversation, OpenOptions } from "../agent/agent.ts";
+import type { Agent, AgentTool, Conversation, OpenOptions } from "../agent/agent.ts";
 import type { Identity } from "../identity/identity.ts";
 import { SESSION_FORMAT_VERSION, cutToolText, isGithubId, sessionStateOf } from "../store/store.ts";
-import type { PendingTool, SessionStore, StoredMessage, StoredRun, StoredSession, ToolStatus } from "../store/store.ts";
+import type { PendingTool, RunFence, RunState, SessionStore, StoredMessage, StoredRun, StoredSession, ToolStatus } from "../store/store.ts";
 import type { ToolReport, Tools } from "../tools/tools.ts";
 import type { Workspaces } from "../workspaces/workspaces.ts";
 
+export type { RunState } from "../store/store.ts";
+
+/** The legacy turn state: `running` while a run is queued or running, `failed` after a failed run. */
 export type SessionState = "idle" | "running" | "failed";
+
+/**
+ * What a run shows (C-02): its state, with a queued run whose session is free but which waits for
+ * a slot shown as `waiting-capacity`, and a finished one as `done` or `failed` by its outcome.
+ */
+export type RunStatus = "queued" | "waiting-capacity" | "running" | "waiting" | "stopped" | "blocked" | "done" | "failed";
+
+export const RUN_LABELS: Readonly<Record<RunStatus, string>> = {
+  queued: "Queued",
+  "waiting-capacity": "Waiting for capacity",
+  running: "Running",
+  waiting: "Waiting for your answer",
+  stopped: "Stopped",
+  blocked: "Blocked",
+  done: "Done",
+  failed: "Failed",
+};
 
 export interface Message {
   role: "user" | "assistant" | "notice" | "tool";
@@ -19,75 +39,114 @@ export interface Message {
   toolName?: string;
   summary?: string;
   status?: ToolStatus;
+  /** A run's prompt only: the run it started. */
+  runId?: string;
 }
 
 export interface SessionSummary {
   id: string;
   title: string;
   state: SessionState;
+  /** The run that holds the session, else the next queued one, else the last one (C-02). */
+  status: RunStatus;
   lastActivity: Date;
+}
+
+/** A run as pages show it: its state and its prompt's first line (for the Queued list). */
+export interface RunView {
+  id: string;
+  seq: number;
+  state: RunState;
+  status: RunStatus;
+  firstLine: string;
 }
 
 export interface SessionView extends SessionSummary {
   messages: Message[];
-  /** The reply so far while running; null otherwise. */
+  /** The reply so far while a run executes (or was saved running); null otherwise. */
   partial: string | null;
-  /** The fixed notice of the last turn if it failed; null otherwise. */
+  /** The fixed notice of the last run if it failed; null otherwise. */
   notice: string | null;
   /** Repository sessions only (null: chat-only): `owner/name` and its branch, fixed at creation. */
   repository: string | null;
   branch: string | null;
   /** The tool call in progress while running; null otherwise. */
   runningTool: PendingTool | null;
+  /** The session's runs in submission order. */
+  runs: RunView[];
+  /** The sequence of the last committed update (C-03). */
+  eventSeq: number;
 }
 
-export type SendResult = "started" | "busy" | "not-found";
+/** An accepted prompt: its session and run, as now; `repeat` when the request ID had already made it (A-30). */
+export interface AcceptedRun {
+  sessionId: string;
+  runId: string;
+  state: RunState;
+  repeat: boolean;
+}
+
+/**
+ * `request-reused`: the author's request ID already made a run with other content.
+ * `unavailable`: the run could not be saved (the database is down), so nothing was accepted (Flow 5).
+ */
+export type CreateResult = AcceptedRun | "invalid-repository" | "request-reused" | "unavailable";
+export type SendResult = AcceptedRun | "not-found" | "request-reused" | "unavailable";
 
 /** Changes published to subscribers. Only fixed notices, never raw errors, appear here. */
 export type SessionEvent =
-  | { type: "turn-started"; id: string; prompt: string }
+  | { type: "turn-started"; id: string; runId: string; prompt: string }
   | { type: "reply-delta"; id: string; text: string }
   | { type: "turn-finished"; id: string; reply: string }
   /** `partial` is the reply text kept in history before the notice, if any. */
   | { type: "turn-failed"; id: string; partial: string | null; notice: string }
-  /** A notice added to the history during a turn (the resume notice). */
+  /** A notice added to the history during a run (the resume notice). */
   | { type: "notice"; id: string; text: string }
   /** A tool call began; the session's runningTool. */
   | { type: "tool-started"; id: string; toolName: string; summary: string }
   /** A tool call ended; its entry (output cut to 4 KB) joined the history. */
   | { type: "tool-finished"; id: string; toolName: string; summary: string; status: ToolStatus; text: string }
+  /** A run was accepted, started or ended: every run's state, at the session's committed sequence. */
+  | { type: "runs-changed"; id: string; seq: number; state: SessionState; status: RunStatus; runs: RunView[] }
   | { type: "session-changed"; session: SessionSummary };
 
 /** "list": session-changed for every session. `{ id }`: every event for that session only. */
 export type Scope = "list" | { id: string };
 
 export interface Sessions {
-  /** Starts a chat-only session by this author (a numeric GitHub ID, C-10) with its first turn. */
-  create(prompt: string, authorId: number): SessionSummary;
-  /** With a repository: bound to it for life, or "invalid-repository" and nothing made (C-03). */
-  create(prompt: string, authorId: number, repository: string | undefined): SessionSummary | "invalid-repository";
-  /** `senderId` is whose run the turn is (default: the session's author); tools refuse anyone else's run (A-25). */
-  send(id: string, prompt: string, senderId?: number): SendResult;
+  /**
+   * Accepts a prompt by this author (a numeric GitHub ID, C-10) as the first run of a new session,
+   * chat-only or bound for life to `repository` ("invalid-repository": nothing made). The run is
+   * saved before this resolves; a repeated request ID returns the original run (A-30).
+   */
+  create(prompt: string, authorId: number, repository: string | undefined, requestId: string): Promise<CreateResult>;
+  /** Accepts a prompt as a queued run of the session; `senderId` is the run's author (A-21, A-25). */
+  send(id: string, prompt: string, senderId: number, requestId: string): Promise<SendResult>;
   list(): SessionSummary[];
   get(id: string): SessionView | undefined;
-  /** Listeners are called synchronously; unsubscribing never affects a running turn. */
+  /** Listeners are called synchronously; unsubscribing never affects a run. */
   subscribe(scope: Scope, listener: (event: SessionEvent) => void): () => void;
-  /** Reads every saved session; call once, before serving. A session saved as running loads as failed with the restart notice. */
+  /**
+   * Reads every saved session; call once, before serving. A v0.5 session saved running loads as
+   * failed with the restart notice; runs load as saved, and queued runs of free sessions start.
+   */
   load(): Promise<void>;
-  /** Saves running sessions with their partial text and waits for every save; turns cut off by the stop change nothing afterwards. */
+  /** Shutdown (not Stop): saves running runs as running and waits for every save; nothing acts afterwards. */
   stop(): Promise<void>;
 }
 
 export interface SessionsOptions {
-  /** Receives one line per failed turn or save: session ID, then category and error type name, or error code. */
+  /** Receives one line per failed run or save: session ID, then the kind and error type name, or error code. */
   log?: (line: string) => void;
-  /** Least time between saves of a running turn's partial text. Default 5000. */
+  /** Least time between saves of a running reply's partial text. Default 5000. */
   checkpointMs?: number;
-  /** Prepares repository sessions' working copies (C-12). Without it and `tools`, repository turns end with `clone-failed`. */
+  /** Wait before starting runs again after a start could not be saved. Default 5000. */
+  retryMs?: number;
+  /** Prepares repository sessions' working copies (C-12). Without it and `tools`, repository runs end with `clone-failed`. */
   workspaces?: Pick<Workspaces, "prepare">;
-  /** Agent tools (C-13) for repository turns. */
+  /** Agent tools (C-13) for repository runs. */
   tools?: Tools;
-  /** What Main measured at start (C-01); M-19's scheduler runs at most `slots` executions at a time. */
+  /** What Main measured at start (C-01): at most `slots` executions at a time. Without it, no limit. */
   capacity?: Capacity;
 }
 
@@ -101,12 +160,13 @@ export interface Capacity {
   slots: number;
 }
 
-/** Why a turn failed: an adapter category, no token to run it on, or its working copy (C-03). */
-export type FailureKind = AgentErrorCategory | "no-credentials" | "clone-failed" | "worktree-missing";
+/** Why a run failed (its outcome): an adapter category, credentials or its working copy (C-03). */
+export type FailureKind = "network" | "model" | "unavailable" | "signin-needed" | "github-refused" | "copilot-refused" | "clone-failed" | "worktree-missing";
 
-export const NOTICES: Readonly<Record<FailureKind, string>> = {
-  "no-credentials": "Your GitHub sign-in for Copilot is missing. Sign out, sign in again, then send again.",
-  "not-signed-in": "Copilot did not accept your GitHub sign-in. Sign out, sign in again, then send again.",
+/** Every failure's fixed notice; `github-refused` names the repository (see noticeFor). */
+export const NOTICES: Readonly<Record<Exclude<FailureKind, "github-refused">, string>> = {
+  "signin-needed": "Your GitHub sign-in is missing or has expired. Sign out, sign in with GitHub again, then send again.",
+  "copilot-refused": "Copilot rejected your sign-in. Sign out, sign in with GitHub again, then send again.",
   network: "Copilot could not be reached. Check the network connection, then send again.",
   model: "The Copilot model could not finish this reply. Send again to retry.",
   unavailable: "Copilot could not reply. Send again to retry.",
@@ -114,7 +174,15 @@ export const NOTICES: Readonly<Record<FailureKind, string>> = {
   "worktree-missing": "This session's working copy is missing on the server, so its changes are lost.",
 };
 
-/** Ends a turn that was cut off by a restart. */
+/** The fixed notice of a failure kind; `github-refused` names the session's repository (C-03). */
+export function noticeFor(kind: FailureKind, repository: string | null): string {
+  if (kind === "github-refused") {
+    return `GitHub refused access to ${repository ?? "the repository"}. Check that your account can read it, sign in again, then send again.`;
+  }
+  return NOTICES[kind];
+}
+
+/** Ends a v0.5 turn that was cut off by a restart. */
 export const RESTART_NOTICE = "The server restarted during this reply. Send again.";
 /** Comes before a reply that had to start a new SDK conversation. */
 export const RESUME_NOTICE = "Earlier context was not available after the restart. This reply starts a new conversation.";
@@ -129,6 +197,8 @@ function saveErrorName(error: unknown): string {
 }
 
 const TITLE_LENGTH = 80;
+/** C-05's request IDs: 1–128 printable ASCII characters. */
+const REQUEST_ID = /^[\x21-\x7e]{1,128}$/;
 
 const REPOSITORY = /^([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})$/;
 
@@ -144,23 +214,45 @@ export function branchFor(sessionId: string): string {
   return `archon/${sessionId.slice(0, 8)}`;
 }
 
+/** Text with whitespace collapsed, cut to 80 characters ending in "…". */
+function shorten(text: string): string {
+  const chars = [...text.replace(/\s+/g, " ").trim()];
+  return chars.length <= TITLE_LENGTH ? chars.join("") : `${chars.slice(0, TITLE_LENGTH - 1).join("")}…`;
+}
+
 /** The first prompt with whitespace collapsed, cut to 80 characters ending in "…". */
 export function titleOf(prompt: string): string {
-  const chars = [...prompt.replace(/\s+/g, " ").trim()];
-  return chars.length <= TITLE_LENGTH ? chars.join("") : `${chars.slice(0, TITLE_LENGTH - 1).join("")}…`;
+  return shorten(prompt);
+}
+
+/** A prompt's first non-blank line, shortened like a title (the Queued list, C-02). */
+export function firstLineOf(prompt: string): string {
+  return shorten(prompt.split("\n").find((line) => line.trim() !== "") ?? "");
+}
+
+/** SHA-256 hex of session, repository and prompt: a repeat has the same, a reused ID other content (C-03). */
+export function contentHashOf(sessionId: string, repository: string | null, prompt: string): string {
+  return createHash("sha256").update(JSON.stringify([sessionId, repository, prompt])).digest("hex");
+}
+
+/** The execution acting for a run now: only its callbacks, tools and saves count (A-31). */
+interface Execution {
+  runId: string;
+  epoch: number;
 }
 
 interface SessionRecord {
   id: string;
   title: string;
-  state: SessionState;
+  /** The state of a session without runs (v0.5); with runs, the state follows them. */
+  legacyState: SessionState;
   /** Notices keep their kind for the store (C-05); views show only role and text. */
   messages: StoredMessage[];
   partial: string | null;
   notice: string | null;
   lastActivity: Date;
   order: number;
-  /** The SDK session to resume; kept when an open fails, so the next send retries it. */
+  /** The SDK session to resume; kept when an open fails, so the next run retries it. */
   sdkSessionId: string | null;
   /** The author's GitHub ID, kept through checkpoints and restarts. */
   authorId: number;
@@ -171,24 +263,28 @@ interface SessionRecord {
   worktree: string | null;
   /** Only while running: the tool call in progress, saved so a restart can record it (C-03). */
   pendingTool: PendingTool | null;
-  /** The session's runs as saved (C-05); none until Sessions accepts prompts as runs. */
+  /** The session's runs as saved (C-05), in submission order. */
   runs: StoredRun[];
   /** The sequence of the last committed update (C-03), kept through saves and restarts. */
   eventSeq: number;
-  turn: number;
-  /** The running save loop, if any; it saves again while `dirty`. */
-  saving: Promise<void> | undefined;
-  dirty: boolean;
+  /** The execution in this process, if one runs. */
+  execution: Execution | null;
+  /** The run whose start is being saved, if any; it holds the session and a slot meanwhile. */
+  starting: string | null;
+  /** Saves of this session, one after another. */
+  chain: Promise<unknown>;
+  /** A best-effort save waiting in the chain; it saves the state current when it runs. */
+  pendingSave: Promise<void> | undefined;
   checkpoint: NodeJS.Timeout | undefined;
 }
 
-/** The author had no token (or, for a repository turn, no profile) to run on; nothing reached the adapter (A-21). */
-class MissingCredentials extends Error {}
+/** The author has no token or profile to run on, or the grant expired; nothing reached the adapter (A-21). */
+class SigninNeeded extends Error {}
 
-/** The author's grant expired, or GitHub refused it for a clone (401); nothing reached the adapter (C-03, C-10). */
-class NotSignedIn extends Error {}
+/** GitHub refused the author's token for a clone (401); nothing reached the adapter (C-03, C-12). */
+class GithubRefused extends Error {}
 
-/** A repository turn's working copy could not be prepared (C-12). */
+/** A repository run's working copy could not be prepared (C-12). */
 class WorkingCopyFailure extends Error {
   readonly kind: "clone-failed" | "worktree-missing";
   constructor(kind: "clone-failed" | "worktree-missing") {
@@ -197,11 +293,18 @@ class WorkingCopyFailure extends Error {
   }
 }
 
+/** A copy of the record whose runs and messages can change without touching it. */
+function draftOf(record: SessionRecord): SessionRecord {
+  return { ...record, messages: [...record.messages], runs: record.runs.map((run) => ({ ...run })) };
+}
+
+const holds = (run: StoredRun) => run.state === "running" || run.state === "waiting" || run.state === "blocked";
+
 /**
- * Sessions over the adapter, the store and Identity: every turn runs on its author's token from
- * `identity.tokenFor`, asked again each turn, so a new sign-in applies from the next turn; an
- * expired grant ends the turn with `not-signed-in`, never reaching the adapter.
- * `profileFor` gives a repository turn's commit login; without it repository turns have no credentials.
+ * Sessions over the adapter, the store and Identity. Every execution runs on its run author's
+ * token from `identity.tokenFor`, asked again each time, so a new sign-in applies from the next
+ * execution; no token or an expired grant ends the run with `signin-needed`, never reaching the
+ * adapter. `profileFor` gives a repository run's commit login; without it repository runs need sign-in.
  */
 export function createSessions(
   agent: Agent,
@@ -211,17 +314,28 @@ export function createSessions(
 ): Sessions {
   const log = options.log ?? ((line: string) => console.error(line));
   const checkpointMs = options.checkpointMs ?? 5000;
+  const retryMs = options.retryMs ?? 5000;
+  const slots = options.capacity?.slots ?? Number.POSITIVE_INFINITY;
   const { workspaces, tools } = options;
   const records = new Map<string, SessionRecord>();
+  /** `<authorId>:<requestId>` → the run it made (A-30), across sessions. */
+  const requests = new Map<string, { record: SessionRecord; runId: string }>();
+  /** Admissions in progress by request key, so a concurrent repeat waits for the first. */
+  const admitting = new Map<string, Promise<unknown>>();
+  /** Sessions whose oldest queued run may start, in the order they became ready (C-03). */
+  const ready: SessionRecord[] = [];
   const subscribers = new Set<{ scope: Scope; listener: (event: SessionEvent) => void }>();
+  let active = 0;
   let activity = 0;
   let stopped = false;
+  /** Set after a start could not be saved: nothing starts until it fires or a save succeeds. */
+  let retryTimer: NodeJS.Timeout | undefined;
 
   function newRecord(id: string, title: string, authorId: number): SessionRecord {
     return {
       id,
       title,
-      state: "idle",
+      legacyState: "idle",
       messages: [],
       partial: null,
       notice: null,
@@ -235,16 +349,17 @@ export function createSessions(
       pendingTool: null,
       runs: [],
       eventSeq: 0,
-      turn: 0,
-      saving: undefined,
-      dirty: false,
+      execution: null,
+      starting: null,
+      chain: Promise.resolve(),
+      pendingSave: undefined,
       checkpoint: undefined,
     };
   }
 
   function stored(record: SessionRecord): StoredSession {
     // With runs, the legacy state is written from them (C-08).
-    const state = record.runs.length > 0 ? sessionStateOf(record.runs) : record.state;
+    const state = record.runs.length > 0 ? sessionStateOf(record.runs) : record.legacyState;
     return {
       version: SESSION_FORMAT_VERSION,
       id: record.id,
@@ -263,27 +378,52 @@ export function createSessions(
     };
   }
 
-  /** Saves the record's current state after any save in progress; resolves when it is saved or has failed. Never rejects. */
-  function persist(record: SessionRecord): Promise<void> {
-    record.dirty = true;
-    record.saving ??= drain(record);
-    return record.saving;
+  /** The running run's fence: a save made while it runs writes nothing once a newer epoch is saved (A-31). */
+  function fenceOf(session: StoredSession): RunFence | undefined {
+    const run = session.runs.find((r) => r.state === "running");
+    return run ? { runId: run.id, epoch: run.epoch } : undefined;
   }
 
-  async function drain(record: SessionRecord): Promise<void> {
+  /** Runs `job` after the session's earlier saves. */
+  function enqueue<T>(record: SessionRecord, job: () => Promise<T>): Promise<T> {
+    const result = record.chain.then(job);
+    record.chain = result.catch(() => {});
+    return result;
+  }
+
+  /** One save; failures and fenced saves are logged by code only. Never rejects. */
+  async function write(session: StoredSession): Promise<"saved" | "fenced" | "failed"> {
     try {
-      while (record.dirty) {
-        record.dirty = false;
-        try {
-          // Saves carry no fence until Sessions runs executions (M-19); a fenced save wrote nothing.
-          if ((await store.save(stored(record))) === "fenced") log(`session ${record.id} save fenced`);
-        } catch (error) {
-          log(`session ${record.id} save failed: ${saveErrorName(error)}`);
-        }
-      }
-    } finally {
-      record.saving = undefined;
+      const result = await store.save(session, fenceOf(session));
+      if (result === "fenced") log(`session ${session.id} save fenced`);
+      return result;
+    } catch (error) {
+      log(`session ${session.id} save failed: ${saveErrorName(error)}`);
+      return "failed";
     }
+  }
+
+  /** Best effort: saves the session as it is when the save runs; a failure is caught up by the next save (Flow 5). */
+  function persist(record: SessionRecord): Promise<void> {
+    record.pendingSave ??= enqueue(record, async () => {
+      record.pendingSave = undefined;
+      await write(stored(record));
+    });
+    return record.pendingSave;
+  }
+
+  /**
+   * Saves the session with `change` applied, and applies it in memory only once saved, so nothing
+   * acts on an unsaved run or epoch (A-30, A-31). `change` must give the same result both times.
+   */
+  function commit(record: SessionRecord, change: (draft: SessionRecord) => void): Promise<boolean> {
+    return enqueue(record, async () => {
+      const draft = draftOf(record);
+      change(draft);
+      if ((await write(stored(draft))) !== "saved") return false;
+      change(record);
+      return true;
+    });
   }
 
   function clearCheckpoint(record: SessionRecord): void {
@@ -292,17 +432,43 @@ export function createSessions(
   }
 
   /** Saves the partial reply once `checkpointMs` after the first unsaved delta. */
-  function scheduleCheckpoint(record: SessionRecord, turn: number): void {
+  function scheduleCheckpoint(record: SessionRecord, current: () => boolean): void {
     if (record.checkpoint) return;
     record.checkpoint = setTimeout(() => {
       record.checkpoint = undefined;
-      if (record.turn === turn && record.state === "running") void persist(record);
+      if (current()) void persist(record);
     }, checkpointMs);
     record.checkpoint.unref();
   }
 
+  const oldestQueued = (record: SessionRecord) => record.runs.find((run) => run.state === "queued");
+  /** A run holds the session (A-04), or a start is being saved. */
+  const held = (record: SessionRecord) => record.starting !== null || record.runs.some(holds);
+
+  function statusOf(record: SessionRecord, run: StoredRun): RunStatus {
+    if (run.state === "queued") return ready.includes(record) && oldestQueued(record) === run ? "waiting-capacity" : "queued";
+    if (run.state === "finished") return run.outcome === "done" ? "done" : "failed";
+    return run.state;
+  }
+
+  function stateOf(record: SessionRecord): SessionState {
+    if (record.runs.length === 0) return record.legacyState;
+    if (record.starting !== null || record.runs.some((run) => run.state === "queued" || run.state === "running")) return "running";
+    return sessionStateOf(record.runs);
+  }
+
+  function sessionStatus(record: SessionRecord): RunStatus {
+    const run = record.runs.find(holds) ?? oldestQueued(record) ?? record.runs.at(-1);
+    if (run) return statusOf(record, run);
+    return record.legacyState === "failed" ? "failed" : record.legacyState === "running" ? "running" : "done";
+  }
+
   function summary(record: SessionRecord): SessionSummary {
-    return { id: record.id, title: record.title, state: record.state, lastActivity: new Date(record.lastActivity) };
+    return { id: record.id, title: record.title, state: stateOf(record), status: sessionStatus(record), lastActivity: new Date(record.lastActivity) };
+  }
+
+  function runViews(record: SessionRecord): RunView[] {
+    return record.runs.map((run) => ({ id: run.id, seq: run.seq, state: run.state, status: statusOf(record, run), firstLine: firstLineOf(run.prompt) }));
   }
 
   function emit(id: string, event: SessionEvent): void {
@@ -317,93 +483,183 @@ export function createSessions(
     }
   }
 
-  /** Marks newest activity and publishes the new summary. */
-  function touch(record: SessionRecord): void {
-    record.lastActivity = new Date();
-    record.order = ++activity;
+  /** Publishes every run's state, then the session's summary. */
+  function emitRuns(record: SessionRecord): void {
+    emit(record.id, { type: "runs-changed", id: record.id, seq: record.eventSeq, state: stateOf(record), status: sessionStatus(record), runs: runViews(record) });
     emit(record.id, { type: "session-changed", session: summary(record) });
   }
 
-  function startTurn(record: SessionRecord, prompt: string, runAuthorId: number): void {
-    const turn = ++record.turn;
-    record.state = "running";
-    record.messages.push({ role: "user", text: prompt });
-    record.partial = "";
-    record.notice = null;
-    record.pendingTool = null;
-    emit(record.id, { type: "turn-started", id: record.id, prompt });
-    touch(record);
-    void persist(record);
-    void runTurn(record, turn, prompt, runAuthorId);
+  /** Marks newest activity (moving the session to the top) and publishes it. */
+  function touch(record: SessionRecord, at = new Date()): void {
+    record.lastActivity = at;
+    record.order = ++activity;
+    emitRuns(record);
   }
 
-  /** True while this turn of the record is the one running. */
-  function current(record: SessionRecord, turn: number): boolean {
-    return !stopped && record.turn === turn && record.state === "running";
+  // Scheduling --------------------------------------------------------------
+
+  /** A free session with a queued run joins the ready order once (C-03). */
+  function markReady(record: SessionRecord): void {
+    if (stopped || held(record) || !oldestQueued(record) || ready.includes(record)) return;
+    ready.push(record);
   }
+
+  /** Starts ready sessions' oldest queued runs while slots are free, in ready order (A-04, A-34). */
+  function pump(): void {
+    if (stopped || retryTimer) return;
+    while (active < slots && ready.length > 0) {
+      const record = ready.shift();
+      if (record) void dispatch(record);
+    }
+  }
+
+  /** After a start could not be saved, nothing starts for a while (Flow 5). */
+  function pauseStarts(): void {
+    if (retryTimer || stopped) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      pump();
+    }, retryMs);
+    retryTimer.unref();
+  }
+
+  function resumeStarts(): void {
+    clearTimeout(retryTimer);
+    retryTimer = undefined;
+  }
+
+  /**
+   * Starts the session's oldest queued run: raises its epoch, marks it running and adds its
+   * prompt to the history, saved before anything acts (A-31). If that cannot be saved the run
+   * stays queued at the front of the ready order and starts are paused.
+   */
+  async function dispatch(record: SessionRecord): Promise<void> {
+    const run = oldestQueued(record);
+    if (!run || held(record)) return;
+    const runId = run.id;
+    const epoch = run.epoch + 1;
+    const startedAt = new Date();
+    active++;
+    record.starting = runId;
+    const saved = await commit(record, (r) => {
+      const target = r.runs.find((x) => x.id === runId);
+      if (!target) return;
+      target.state = "running";
+      target.epoch = epoch;
+      target.startedAt = startedAt.toISOString();
+      r.messages.push({ role: "user", text: target.prompt, runId });
+      r.partial = "";
+      r.pendingTool = null;
+      r.notice = null;
+      r.eventSeq++;
+      r.lastActivity = startedAt;
+    });
+    record.starting = null;
+    if (!saved || stopped) {
+      active--;
+      if (!stopped) {
+        ready.unshift(record);
+        pauseStarts();
+        emitRuns(record);
+      }
+      return;
+    }
+    record.execution = { runId, epoch };
+    emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt });
+    touch(record, startedAt);
+    void execute(record, run, epoch);
+  }
+
+  /** Ends the execution: the run finished as `outcome`, its slot released and the next run started. */
+  function finish(record: SessionRecord, run: StoredRun, outcome: string, event: SessionEvent): void {
+    run.state = "finished";
+    run.outcome = outcome;
+    run.endedAt = new Date().toISOString();
+    record.execution = null;
+    record.partial = null;
+    record.pendingTool = null;
+    record.eventSeq++;
+    clearCheckpoint(record);
+    active--;
+    emit(record.id, event);
+    void persist(record);
+    // Its next run is queued, or waits for capacity, only once the free slots are taken.
+    markReady(record);
+    pump();
+    touch(record);
+  }
+
+  // Executions ---------------------------------------------------------------
 
   /** A call's start becomes the pending tool (saved); its finish becomes a tool entry before the reply (C-03). */
-  function reportTool(record: SessionRecord, turn: number, event: ToolReport): void {
-    if (!current(record, turn)) return;
+  function reportTool(record: SessionRecord, runId: string, current: () => boolean, event: ToolReport): void {
+    if (!current()) return;
     const { name: toolName, summary } = event;
     if (event.phase === "started") {
       record.pendingTool = { toolName, summary };
       emit(record.id, { type: "tool-started", id: record.id, toolName, summary });
+      // The pending call reaches the store even if it finishes before a coalesced save runs (A-11).
+      const snapshot = stored(record);
+      record.pendingSave = undefined;
+      void enqueue(record, () => write(snapshot));
     } else {
       const text = cutToolText(event.output);
       record.pendingTool = null;
-      record.messages.push({ role: "tool", text, toolName, summary, status: event.status });
+      record.messages.push({ role: "tool", text, toolName, summary, status: event.status, runId });
+      record.eventSeq++;
       emit(record.id, { type: "tool-finished", id: record.id, toolName, summary, status: event.status, text });
     }
     void persist(record);
   }
 
   /**
-   * A repository turn's working copy and tools: prepares the worktree with the author's token, then
-   * hands the tools a context that answers only while this turn runs (A-25).
+   * A repository run's working copy and tools: prepares the worktree with the run author's token,
+   * then hands the tools a context that answers only while this execution is current (A-25).
    */
-  async function repositoryTools(record: SessionRecord, turn: number, token: string, runAuthorId: number): Promise<AgentTool[] | undefined> {
+  async function repositoryTools(record: SessionRecord, run: StoredRun, current: () => boolean, token: string): Promise<AgentTool[] | undefined> {
     const { repository, branch } = record;
     if (repository === null || branch === null) return undefined;
-    const profile = identity.profileFor?.(record.authorId);
-    if (profile === undefined) throw new MissingCredentials();
+    const profile = identity.profileFor?.(run.authorId);
+    if (profile === undefined) throw new SigninNeeded();
     if (!workspaces || !tools) throw new WorkingCopyFailure("clone-failed");
     const prepared = await workspaces.prepare({ sessionId: record.id, repository, branch, token });
-    if (prepared === "unauthorized") throw new NotSignedIn();
+    if (prepared === "unauthorized") throw new GithubRefused();
     if (prepared === "clone-failed") throw new WorkingCopyFailure("clone-failed");
     if (prepared === "missing") throw new WorkingCopyFailure("worktree-missing");
+    if (!current()) return undefined;
     if (record.worktree !== prepared.worktree) {
       record.worktree = prepared.worktree;
       await persist(record);
     }
     const { worktree } = prepared;
     const login = profile.login;
-    const context = () => (current(record, turn) ? { authorId: record.authorId, runAuthorId, login, worktree } : undefined);
-    return tools.forSession(record.id, context, (event) => reportTool(record, turn, event));
+    const runAuthorId = run.authorId;
+    const context = () => (current() ? { authorId: record.authorId, runAuthorId, login, worktree } : undefined);
+    return tools.forSession(record.id, context, (event) => reportTool(record, run.id, current, event));
   }
 
   /**
-   * Opens the SDK conversation on the author's current token, resuming the saved one if any, and
-   * saves its ID before the first prompt. Never falls back to another login (A-21). A repository
-   * turn first prepares its working copy and opens with the session's tools; no turn has a time
+   * Opens the SDK conversation on the run author's current token, resuming the saved one if any,
+   * and saves its ID before the prompt. Never falls back to another login (A-21). A repository
+   * run first prepares its working copy and opens with the session's tools; no run has a time
    * limit of its own, only its steps do (C-04).
    */
-  async function startConversation(record: SessionRecord, turn: number, runAuthorId: number): Promise<Conversation | undefined> {
-    const token = identity.tokenFor(record.authorId);
-    if (token === undefined) throw new MissingCredentials();
-    if (token === "expired") throw new NotSignedIn();
-    const sessionTools = await repositoryTools(record, turn, token, runAuthorId);
-    if (stopped) return undefined;
+  async function startConversation(record: SessionRecord, run: StoredRun, current: () => boolean): Promise<Conversation | undefined> {
+    const token = identity.tokenFor(run.authorId);
+    if (token === undefined || token === "expired") throw new SigninNeeded();
+    const sessionTools = await repositoryTools(record, run, current, token);
+    if (!current()) return undefined;
     const resumeId = record.sdkSessionId ?? undefined;
-    const open: OpenOptions = { user: { githubId: record.authorId, token } };
+    const open: OpenOptions = { user: { githubId: run.authorId, token } };
     if (resumeId !== undefined) open.resumeId = resumeId;
     if (sessionTools !== undefined) open.tools = sessionTools;
     const conversation = await agent.openConversation(open);
-    if (stopped) return undefined;
+    if (!current()) return undefined;
     let changed = conversation.id !== record.sdkSessionId;
     record.sdkSessionId = conversation.id;
     if (resumeId !== undefined && !conversation.resumed) {
-      record.messages.push({ role: "notice", text: RESUME_NOTICE, kind: "resume" });
+      record.messages.push({ role: "notice", text: RESUME_NOTICE, kind: "resume", runId: run.id });
+      record.eventSeq++;
       emit(record.id, { type: "notice", id: record.id, text: RESUME_NOTICE });
       changed = true;
     }
@@ -411,68 +667,152 @@ export function createSessions(
     return conversation;
   }
 
-  async function runTurn(record: SessionRecord, turn: number, prompt: string, runAuthorId: number): Promise<void> {
-    let outcome: SessionEvent;
+  /** One execution of a running run; anything it reports once its epoch has moved on is dropped (A-31). */
+  async function execute(record: SessionRecord, run: StoredRun, epoch: number): Promise<void> {
+    const runId = run.id;
+    const current = () => !stopped && record.execution?.runId === runId && record.execution.epoch === epoch;
     try {
-      const conversation = await startConversation(record, turn, runAuthorId);
-      if (!conversation || stopped) return;
-      const final = await conversation.send(prompt, (text) => {
-        if (!current(record, turn)) return;
+      const conversation = await startConversation(record, run, current);
+      if (!conversation || !current()) return;
+      const final = await conversation.send(run.prompt, (text) => {
+        if (!current()) return;
         record.partial += text;
         emit(record.id, { type: "reply-delta", id: record.id, text });
-        scheduleCheckpoint(record, turn);
+        scheduleCheckpoint(record, current);
       });
-      if (stopped) return;
-      record.messages.push({ role: "assistant", text: final });
-      record.state = "idle";
-      outcome = { type: "turn-finished", id: record.id, reply: final };
+      if (!current()) return;
+      record.messages.push({ role: "assistant", text: final, runId });
+      finish(record, run, "done", { type: "turn-finished", id: record.id, reply: final });
     } catch (error) {
-      if (stopped) return;
-      const { category, typeName } = failureOf(error);
-      // A call still running when the turn failed joins the history once, before the partial reply.
-      if (record.pendingTool !== null) record.messages.push({ role: "tool", text: "", ...record.pendingTool, status: "interrupted" });
+      if (!current()) return;
+      const { kind, typeName } = failureOf(error);
+      const notice = noticeFor(kind, record.repository);
+      // A call still running when the run failed joins the history once, before the partial reply.
+      if (record.pendingTool !== null) record.messages.push({ role: "tool", text: "", ...record.pendingTool, status: "interrupted", runId });
       const partial = record.partial || null;
-      if (partial) record.messages.push({ role: "assistant", text: partial });
-      record.messages.push({ role: "notice", text: NOTICES[category], kind: category });
-      record.notice = NOTICES[category];
-      record.state = "failed";
-      log(`session ${record.id} turn failed: ${category} (${typeName})`);
-      outcome = { type: "turn-failed", id: record.id, partial, notice: NOTICES[category] };
+      if (partial) record.messages.push({ role: "assistant", text: partial, runId });
+      record.messages.push({ role: "notice", text: notice, kind, runId });
+      record.notice = notice;
+      log(`session ${record.id} turn failed: ${kind} (${typeName})`);
+      finish(record, run, kind, { type: "turn-failed", id: record.id, partial, notice });
     }
-    record.partial = null;
-    record.pendingTool = null;
-    clearCheckpoint(record);
-    emit(record.id, outcome);
-    touch(record);
-    void persist(record);
   }
 
-  /** The failure's notice category and, for the log, a type name (never a message). */
-  function failureOf(error: unknown): { category: FailureKind; typeName: string } {
-    if (error instanceof MissingCredentials) return { category: "no-credentials", typeName: "MissingCredentials" };
-    if (error instanceof NotSignedIn) return { category: "not-signed-in", typeName: "NotSignedIn" };
-    if (error instanceof WorkingCopyFailure) return { category: error.kind, typeName: "Workspaces" };
-    if (error instanceof AgentError) return { category: error.category, typeName: error.causeType };
-    return { category: "unavailable", typeName: errorTypeName(error) };
+  /** The failure's kind and, for the log, a type name (never a message). */
+  function failureOf(error: unknown): { kind: FailureKind; typeName: string } {
+    if (error instanceof SigninNeeded) return { kind: "signin-needed", typeName: "SigninNeeded" };
+    if (error instanceof GithubRefused) return { kind: "github-refused", typeName: "GithubRefused" };
+    if (error instanceof WorkingCopyFailure) return { kind: error.kind, typeName: "Workspaces" };
+    if (error instanceof AgentError) return { kind: error.category === "not-signed-in" ? "copilot-refused" : error.category, typeName: error.causeType };
+    return { kind: "unavailable", typeName: errorTypeName(error) };
   }
+
+  // Admission ----------------------------------------------------------------
+
+  const requestKey = (authorId: number, requestId: string) => `${authorId}:${requestId}`;
+
+  function checkRequest(authorId: number, requestId: string): void {
+    if (!isGithubId(authorId)) throw new TypeError("a run's author must be a GitHub ID");
+    if (typeof requestId !== "string" || !REQUEST_ID.test(requestId)) throw new TypeError("a request ID is 1-128 printable ASCII characters");
+  }
+
+  /** Runs one admission per request key at a time, so a concurrent repeat sees the first's run (A-30). */
+  async function admit<T>(key: string, attempt: () => Promise<T>): Promise<T> {
+    for (let busy = admitting.get(key); busy; busy = admitting.get(key)) await busy.catch(() => {});
+    const result = attempt();
+    admitting.set(key, result);
+    try {
+      return await result;
+    } finally {
+      if (admitting.get(key) === result) admitting.delete(key);
+    }
+  }
+
+  /** The original run for a repeat with the same content, else `request-reused`. */
+  function repeat(key: string, sessionId: string, repository: string | null, prompt: string): AcceptedRun | "request-reused" | undefined {
+    const found = requests.get(key);
+    if (!found) return undefined;
+    const run = found.record.runs.find((r) => r.id === found.runId);
+    if (!run || contentHashOf(sessionId, repository, prompt) !== run.contentHash) return "request-reused";
+    return { sessionId: found.record.id, runId: run.id, state: run.state, repeat: true };
+  }
+
+  /** Saves a new queued run before answering; nothing is kept in memory unless that save succeeds (Flow 5). */
+  async function accept(record: SessionRecord, isNew: boolean, prompt: string, authorId: number, requestId: string): Promise<AcceptedRun | "unavailable"> {
+    const runId = randomUUID();
+    const now = new Date();
+    const add = (r: SessionRecord) => {
+      r.runs.push({
+        id: runId,
+        seq: (r.runs.at(-1)?.seq ?? 0) + 1,
+        authorId,
+        ...(r.repository !== null ? { repository: r.repository } : {}),
+        requestId,
+        contentHash: contentHashOf(r.id, r.repository, prompt),
+        prompt,
+        state: "queued",
+        epoch: 0,
+        recoveries: 0,
+        createdAt: now.toISOString(),
+      });
+      r.eventSeq++;
+      r.lastActivity = now;
+    };
+    if (!(await commit(record, add))) return "unavailable";
+    if (isNew) records.set(record.id, record);
+    requests.set(requestKey(authorId, requestId), { record, runId });
+    resumeStarts();
+    markReady(record);
+    pump();
+    touch(record, now);
+    return { sessionId: record.id, runId, state: "queued", repeat: false };
+  }
+
+  async function create(prompt: string, authorId: number, repository: string | undefined, requestId: string): Promise<CreateResult> {
+    checkRequest(authorId, requestId);
+    if (repository !== undefined && !isRepository(repository)) return "invalid-repository";
+    const key = requestKey(authorId, requestId);
+    return admit(key, async () => {
+      const found = requests.get(key);
+      const again = found && repeat(key, found.record.id, repository ?? null, prompt);
+      if (again) return again;
+      const record = newRecord(randomUUID(), titleOf(prompt), authorId);
+      if (repository !== undefined) {
+        record.repository = repository;
+        record.branch = branchFor(record.id);
+      }
+      return accept(record, true, prompt, authorId, requestId);
+    });
+  }
+
+  async function send(id: string, prompt: string, senderId: number, requestId: string): Promise<SendResult> {
+    checkRequest(senderId, requestId);
+    const record = records.get(id);
+    if (!record) return "not-found";
+    const key = requestKey(senderId, requestId);
+    return admit(key, async () => repeat(key, record.id, record.repository, prompt) ?? accept(record, false, prompt, senderId, requestId));
+  }
+
+  // Loading ------------------------------------------------------------------
 
   /**
    * Turns a saved session back into a record. A session without runs cut off mid-turn (v0.5)
-   * becomes failed with the restart notice; one with runs loads as saved, runs included.
+   * becomes failed with the restart notice; one with runs loads as saved, runs included, and a
+   * running run keeps its partial reply and holds the session until it is recovered (M-22).
    */
   function recover(saved: StoredSession): SessionRecord {
     const record = newRecord(saved.id, saved.title, saved.authorId);
     record.messages = saved.messages.map((m) => ({ ...m }));
     record.lastActivity = new Date(saved.lastActivity);
     record.sdkSessionId = saved.sdkSessionId;
-    record.state = saved.state;
+    record.legacyState = saved.state;
     record.repository = saved.repository ?? null;
     record.branch = saved.branch ?? null;
     record.worktree = saved.worktree ?? null;
     record.runs = saved.runs.map((run) => ({ ...run }));
     record.eventSeq = saved.eventSeq;
     if (saved.state === "running" && saved.runs.length > 0) {
-      record.partial = saved.partial;
+      record.partial = saved.partial ?? "";
       record.pendingTool = saved.pendingTool ? { ...saved.pendingTool } : null;
     } else if (saved.state === "running") {
       // A tool call cut off by the restart joins the history once, before the partial reply (C-03).
@@ -482,38 +822,16 @@ export function createSessions(
       }
       if (saved.partial) record.messages.push({ role: "assistant", text: saved.partial });
       record.messages.push({ role: "notice", text: RESTART_NOTICE, kind: "restart" });
-      record.state = "failed";
+      record.legacyState = "failed";
     }
     const last = record.messages.at(-1);
-    record.notice = record.state === "failed" && last?.role === "notice" ? last.text : null;
+    record.notice = stateOf(record) === "failed" && last?.role === "notice" ? last.text : null;
     return record;
-  }
-
-  function create(prompt: string, authorId: number): SessionSummary;
-  function create(prompt: string, authorId: number, repository: string | undefined): SessionSummary | "invalid-repository";
-  function create(prompt: string, authorId: number, repository?: string): SessionSummary | "invalid-repository" {
-    if (!isGithubId(authorId)) throw new TypeError("authorId must be a GitHub ID");
-    if (repository !== undefined && !isRepository(repository)) return "invalid-repository";
-    const record = newRecord(randomUUID(), titleOf(prompt), authorId);
-    if (repository !== undefined) {
-      record.repository = repository;
-      record.branch = branchFor(record.id);
-    }
-    records.set(record.id, record);
-    startTurn(record, prompt, authorId);
-    return summary(record);
   }
 
   return {
     create,
-
-    send(id, prompt, senderId) {
-      const record = records.get(id);
-      if (!record) return "not-found";
-      if (record.state === "running") return "busy";
-      startTurn(record, prompt, senderId ?? record.authorId);
-      return "started";
-    },
+    send,
 
     list() {
       return [...records.values()].sort((a, b) => b.order - a.order).map(summary);
@@ -525,15 +843,19 @@ export function createSessions(
       return {
         ...summary(record),
         // Notices keep their kind for the store only; tool entries show their name, summary and status (C-02).
-        // Questions and answers stay out of views until Sessions asks them (M-19, M-20).
-        messages: record.messages.flatMap(({ role, text, toolName, summary, status }): Message[] =>
-          role === "question" || role === "answer" ? [] : [role === "tool" ? { role, text, toolName, summary, status } : { role, text }],
-        ),
+        // Questions and answers stay out of views until Sessions asks them (M-21).
+        messages: record.messages.flatMap(({ role, text, toolName, summary, status, runId }): Message[] => {
+          if (role === "question" || role === "answer") return [];
+          if (role === "tool") return [{ role, text, toolName, summary, status }];
+          return [role === "user" && runId !== undefined ? { role, text, runId } : { role, text }];
+        }),
         partial: record.partial,
         notice: record.notice,
         repository: record.repository,
         branch: record.branch,
-        runningTool: record.state === "running" && record.pendingTool !== null ? { ...record.pendingTool } : null,
+        runningTool: record.partial !== null && record.pendingTool !== null ? { ...record.pendingTool } : null,
+        runs: runViews(record),
+        eventSeq: record.eventSeq,
       };
     },
 
@@ -553,16 +875,24 @@ export function createSessions(
         const record = recover(session);
         record.order = ++activity;
         records.set(record.id, record);
+        for (const run of record.runs) requests.set(requestKey(run.authorId, run.requestId), { record, runId: run.id });
       }
+      // Queued runs of free sessions start in submission order (Flow 9.4).
+      const waiting = [...records.values()].filter((record) => !held(record) && oldestQueued(record) !== undefined);
+      const createdAt = (record: SessionRecord) => oldestQueued(record)?.createdAt ?? "";
+      for (const record of waiting.sort((a, b) => (createdAt(a) < createdAt(b) ? -1 : createdAt(a) > createdAt(b) ? 1 : 0))) markReady(record);
+      pump();
     },
 
     async stop() {
+      stopped = true;
+      resumeStarts();
+      ready.length = 0;
       for (const record of records.values()) {
         clearCheckpoint(record);
-        if (record.state === "running") void persist(record);
+        if (record.runs.some((run) => run.state === "running")) void persist(record);
       }
-      stopped = true;
-      await Promise.all([...records.values()].map((record) => record.saving));
+      await Promise.all([...records.values()].map((record) => record.chain));
     },
   };
 }

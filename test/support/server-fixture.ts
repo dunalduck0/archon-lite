@@ -3,6 +3,7 @@
 // SDK, the file store and Identity in a disposable data folder, waits for GET /healthz, signs the
 // owner in (unless told not to), can restart it in place, and on close frees everything it owns,
 // including the data folder.
+import { randomUUID } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,10 +21,12 @@ import { openIdentity } from "../../src/identity/identity.ts";
 import { agentFolders, sessionsFolder, startServer } from "../../src/main.ts";
 import type { RunningServer } from "../../src/main.ts";
 import { createFileStore } from "../../src/store/file-store.ts";
+import type { AppStore } from "../../src/store/store.ts";
 import { openWorkspaces } from "../../src/workspaces/workspaces.ts";
 import { createFakeRunner } from "./fake-runner.ts";
 import type { FakeRunner } from "./fake-runner.ts";
 import type { FakeGitHub, FakeGitHubUser } from "./fake-github.ts";
+import { hostileError } from "./hostile.ts";
 import { fileUrl, inertWorkspaces } from "./git-fixture.ts";
 import { testDataDir } from "./isolation.ts";
 import { FAST_POLL, OWNER, STRANGER, gitHubSettings, sessionCookieHeader, signInFlow, startGitHub } from "./sign-in.ts";
@@ -53,8 +56,11 @@ export interface RequestOptions {
   path?: string;
   /** Header overrides; undefined removes a default header. */
   headers?: Record<string, string | undefined>;
-  /** Form fields, sent url-encoded. */
-  form?: Record<string, string>;
+  /**
+   * Form fields, sent url-encoded; undefined leaves a field out. A form with a prompt carries a
+   * fresh request ID, as the pages' send forms do (C-02), unless it names `requestId` itself.
+   */
+  form?: Record<string, string | undefined>;
   /** Raw body (instead of form). */
   body?: string | Buffer;
   /** The IPv4 address to connect to. Default 127.0.0.1. */
@@ -65,10 +71,17 @@ export interface RequestOptions {
   ca?: Buffer;
 }
 
+function formBody(form: Record<string, string | undefined>): string {
+  const fields = "prompt" in form && !("requestId" in form) ? { ...form, requestId: randomUUID() } : form;
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(fields)) if (value !== undefined) params.append(name, value);
+  return params.toString();
+}
+
 /** One request on a fresh connection, with Host (and Origin for posts) naming the server by default. */
 export function request(port: number, options: RequestOptions = {}): Promise<HttpResult> {
   const method = options.method ?? (options.form || options.body !== undefined ? "POST" : "GET");
-  const body = options.form ? new URLSearchParams(options.form).toString() : options.body;
+  const body = options.form ? formBody(options.form) : options.body;
   const address = options.address ?? "127.0.0.1";
   const authority = `${options.authority ?? address}:${port}`;
   const defaults: Record<string, string | undefined> = { Host: authority };
@@ -178,6 +191,8 @@ export interface Fixture {
   logs: string[];
   /** Main's `capacity: …` line from each start (C-01), kept apart from `logs`. */
   capacity: string[];
+  /** While true, every session save fails with ECONNREFUSED, as a store whose database is down (Flow 5). */
+  storeDown: boolean;
   /** The fake GitHub this server signs in with. */
   github: FakeGitHub;
   /** The signed-in owner's session cookie value, sent by `request` (undefined once signed out). */
@@ -218,6 +233,8 @@ export interface FixtureOptions extends ScriptedAgentOptions {
   gitOwnerUrls?: Record<string, string>;
   /** The command runner (C-14). Default: a fresh fake runner. */
   runner?: FakeRunner;
+  /** Passed to the server instead of measuring (C-01): the slots follow from it. */
+  capacity?: { cores: number; memAvailableKiB: number };
 }
 
 /** Collects the sockets of event-stream requests to this port (Node's built-in HTTP diagnostics). */
@@ -257,11 +274,16 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
   const ownerId = users[0]?.id ?? OWNER.id;
   const github = await startGitHub(users, host);
   let closed = false;
+  let storeDown = false;
   let server: RunningServer;
   let port: number;
   const launch = async (p: number): Promise<RunningServer> => {
     const log = (line: string) => void (line.startsWith("capacity: ") ? capacity : logs).push(line);
-    const store = createFileStore(sessionsFolder(data.dir), { ownerId, log });
+    const files = createFileStore(sessionsFolder(data.dir), { ownerId, log });
+    const store: AppStore = {
+      ...files,
+      save: (session, fence) => (storeDown ? Promise.reject(hostileError({ code: "ECONNREFUSED" })) : files.save(session, fence)),
+    };
     const identity = await openIdentity({ dataDir: data.dir, store, github: gitHubSettings(github), ownerId, log, schedule: FAST_POLL });
     const adapter = createCopilotAgent({ ...folders, createClient: sdk.createClient });
     closed = false;
@@ -277,7 +299,7 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
         ? await openWorkspaces({ dataDir: data.dir, baseUrl: fileUrl(join(data.dir, "no-github")), ownerUrls: options.gitOwnerUrls, log })
         : inertWorkspaces();
       const container = options.runner ?? createFakeRunner();
-      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git, container, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs });
+      return await startServer({ host, port: p, tls: certificate, agent, dataDir: data.dir, store, identity, git, container, log, checkpointMs: options.checkpointMs, streamRecheckMs: options.streamRecheckMs, capacity: options.capacity });
     } catch (error) {
       identity.close();
       await adapter.close();
@@ -318,6 +340,12 @@ export async function startFixture(options: FixtureOptions = {}): Promise<Fixtur
     dataDir: data.dir,
     logs,
     capacity,
+    get storeDown() {
+      return storeDown;
+    },
+    set storeDown(down: boolean) {
+      storeDown = down;
+    },
     github,
     cookie: undefined,
     signIn,

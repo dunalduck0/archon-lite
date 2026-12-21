@@ -23,10 +23,15 @@ import {
   sessionPage,
   signinPage,
 } from "./html.ts";
-import type { Account } from "./html.ts";
+import type { Account, Draft } from "./html.ts";
 
 export const CONTENT_SECURITY_POLICY = `default-src 'self'; img-src 'self' ${AVATAR_ORIGIN}`;
-export const BUSY_MESSAGE = "This session is still replying";
+/** A send without a request ID the page rendered (C-02). */
+export const RELOAD_AND_SEND = "Reload the page and send again.";
+/** A request ID that already made a run with other content (A-30). */
+export const REQUEST_REUSED = "This request was already used for a different message.";
+/** Nothing could be saved, so nothing was accepted (A-18, Flow 5). */
+export const STORE_UNAVAILABLE = "The database is unavailable. Try again shortly.";
 export const SIGN_IN_FIRST = "Sign in first.";
 export const SESSION_COOKIE = "__Host-archon_session";
 export const SIGNIN_COOKIE = "__Host-archon_signin";
@@ -40,6 +45,7 @@ const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const SESSION_PATH = new RegExp(`^/sessions/(${UUID})$`);
 const SESSION_EVENTS_PATH = new RegExp(`^/sessions/(${UUID})/events$`);
 const MESSAGES_PATH = /^\/sessions\/([^/]+)\/messages$/;
+const REQUEST_ID = new RegExp(`^${UUID}$`);
 const STATIC_FILES: Record<string, string> = {
   "/static/style.css": "text/css; charset=utf-8",
   "/static/app.js": "text/javascript; charset=utf-8",
@@ -176,6 +182,12 @@ async function readForm(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
 }
 
+/** The form's request ID if it is one the page could have rendered (a random UUID, C-02). */
+function requestIdFrom(form: URLSearchParams): string | undefined {
+  const value = form.get("requestId") ?? "";
+  return REQUEST_ID.test(value) ? value : undefined;
+}
+
 /** Line breaks are normalized so a browser's CRLF counts as one character. */
 function promptFrom(form: URLSearchParams): string {
   return (form.get("prompt") ?? "").replace(/\r\n?/g, "\n");
@@ -209,16 +221,31 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     html(res, 404, notFoundPage(account, sessions.list(), LOST_SESSION));
   }
 
+  /**
+   * A send's refusal and what its form shows again: a reused or malformed request ID gets a new
+   * one; during an outage the draft and its request ID stay, so sending again is the same request.
+   */
+  function refusal(result: "request-reused" | "unavailable" | "invalid-request", requestId: string, prompt: string): { status: number; message: string; form: Draft } {
+    if (result === "unavailable") return { status: 503, message: STORE_UNAVAILABLE, form: { requestId, prompt } };
+    return result === "request-reused" ? { status: 409, message: REQUEST_REUSED, form: {} } : { status: 400, message: RELOAD_AND_SEND, form: {} };
+  }
+
   async function postMessage(req: IncomingMessage, res: ServerResponse, account: Account, user: User, id: string): Promise<void> {
     if (!sessions.get(id)) return lost(res, account);
-    const prompt = promptFrom(await readForm(req));
+    const form = await readForm(req);
+    const prompt = promptFrom(form);
+    const requestId = requestIdFrom(form);
     const problem = promptProblem(prompt);
-    const result = problem ? undefined : sessions.send(id, prompt, user.githubId);
-    if (result === "started") return redirect(res, `/sessions/${id}`);
-    const view = sessions.get(id);
-    if (!view || result === "not-found") return lost(res, account);
-    const status = problem ? problem.status : 409;
-    html(res, status, sessionPage(account, sessions.list(), view, problem ? problem.message : BUSY_MESSAGE));
+    const page = (status: number, message: string, draft?: Draft) => {
+      const view = sessions.get(id);
+      return view ? html(res, status, sessionPage(account, sessions.list(), view, message, draft)) : lost(res, account);
+    };
+    if (problem) return page(problem.status, problem.message);
+    const result = requestId === undefined ? "invalid-request" : await sessions.send(id, prompt, user.githubId, requestId);
+    if (typeof result === "object") return redirect(res, `/sessions/${result.sessionId}`);
+    if (result === "not-found") return lost(res, account);
+    const refused = refusal(result, requestId ?? "", prompt);
+    page(refused.status, refused.message, refused.form);
   }
 
   async function postSession(req: IncomingMessage, res: ServerResponse, account: Account, user: User): Promise<void> {
@@ -226,11 +253,15 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
     const prompt = promptFrom(form);
     const problem = promptProblem(prompt);
     if (problem) return html(res, problem.status, homePage(account, sessions.list(), problem.message, capacity));
+    const requestId = requestIdFrom(form);
     // An empty Repository field starts a chat-only session; Sessions checks any other value (C-03).
     const repository = (form.get("repository") ?? "").trim() || undefined;
-    const created = sessions.create(prompt, user.githubId, repository);
+    const created = requestId === undefined ? "invalid-request" : await sessions.create(prompt, user.githubId, repository, requestId);
+    if (typeof created === "object") return redirect(res, `/sessions/${created.sessionId}`);
     if (created === "invalid-repository") return html(res, 400, homePage(account, sessions.list(), INVALID_REPOSITORY, capacity));
-    redirect(res, `/sessions/${created.id}`);
+    const refused = refusal(created, requestId ?? "", prompt);
+    const draft = refused.status === 503 ? { ...refused.form, repository: repository ?? "" } : refused.form;
+    html(res, refused.status, homePage(account, sessions.list(), refused.message, capacity, draft));
   }
 
   /**

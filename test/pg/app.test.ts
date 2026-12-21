@@ -12,12 +12,16 @@ import { SECRET_KEY_FILE } from "../../src/identity/identity.ts";
 import { runCli } from "../../src/main.ts";
 import { RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
 import { importFiles } from "../../src/store/import.ts";
+import { STORE_UNAVAILABLE } from "../../src/web/web.ts";
 import { openPostgresStore } from "../../src/store/postgres-store.ts";
 import type { StoredSession } from "../../src/store/store.ts";
 import { fakeIo, freePort, stopCli } from "../support/cli.ts";
 import type { FakeIo } from "../support/cli.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { writeTestCertificate } from "../support/tls.ts";
+import { runsEnded } from "../support/runs.ts";
+import { createGate } from "../support/scripted-agent.ts";
+import type { ScriptedSdkOptions } from "../support/scripted-sdk.ts";
 import { assertPortReleased, request } from "../support/server-fixture.ts";
 import type { RequestOptions } from "../support/server-fixture.ts";
 import { OWNER, STRANGER, sessionCookieHeader, signInFlow, startGitHub } from "../support/sign-in.ts";
@@ -56,15 +60,18 @@ async function tempDir(): Promise<string> {
 }
 
 /** Starts the command line on the Postgres store; the caller checks the outcome. */
-async function start(dataDir: string, port: number, extra: Record<string, string> = {}): Promise<FakeIo> {
-  const io = fakeIo({
+async function start(dataDir: string, port: number, extra: Record<string, string> = {}, sdk: ScriptedSdkOptions = {}): Promise<FakeIo> {
+  const io = fakeIo(
+    {
     ARCHON_STORE: "postgres",
     ARCHON_DATABASE_URL: db.settings.url,
     ARCHON_DATABASE_PASSWORD_FILE: db.settings.passwordFile,
     ARCHON_PORT: String(port),
     ARCHON_DATA_DIR: dataDir,
     ...extra,
-  });
+    },
+    sdk,
+  );
   running.push(io);
   await runCli(io);
   return io;
@@ -234,7 +241,7 @@ test("the first start imports the v0.2 files once, authored by the owner: same l
 
     const sent = await request(port, { ...at, headers: cookie, path: `/sessions/${ID_A}/messages`, form: { prompt: "what was it?" } });
     assert.equal(sent.status, 303);
-    await until(async () => !(await request(port, { ...at, headers: cookie, path: `/sessions/${ID_A}` })).body.includes("Copilot is replying"), "the reply");
+    await until(async () => runsEnded((await request(port, { ...at, headers: cookie, path: `/sessions/${ID_A}` })).body), "the reply");
     assert.deepEqual(first.agents[0]?.sdk.resumes, ["sdk-a"], "the imported SDK ID is resumed");
     const authors = await db.query<{ author: string; n: number }>("SELECT author_github_id::text AS author, count(*)::int AS n FROM sessions GROUP BY 1");
     assert.deepEqual(authors, [{ author: String(OWNER_ID), n: 2 }], "every imported session is the owner's");
@@ -312,17 +319,24 @@ test("a rename that fails after the commit only logs; a repeated import is skipp
   }
 });
 
-test("a database outage: health, chat and signed-in browsers keep working; saves log codes; after recovery the next change saves everything (A-18)", async () => {
+test("Flow 5: during a database outage health, pages and cookies keep working; new prompts get 503 and nothing runs; a run in flight finishes in memory, logs codes and catches up on the next change; the identical retry runs once (A-18, A-30)", async () => {
   await db.reset();
   const dataDir = await tempDir();
   const port = await freePort();
   const { github, env, ca } = await gitHubFor(port);
   const at: RequestOptions = { address: OFF_LOOPBACK, ca };
-  const first = await start(dataDir, port, env);
+  const hold = createGate();
+  const first = await start(dataDir, port, env, {
+    turn: (prompt) =>
+      prompt === "in flight"
+        ? { events: [], hold: hold.promise, reply: { data: { content: "Reply: in flight" } } }
+        : { reply: { data: { content: `Reply: ${prompt}` } } },
+  });
+  const sdk = () => first.agents[0]?.sdk.sent.map((s) => s.prompt) ?? [];
   const key = (await readFile(join(dataDir, SECRET_KEY_FILE), "utf8")).trim();
   const page = async (cookie: Record<string, string>, path: string) => {
     let body = "";
-    await until(async () => !(body = (await request(port, { ...at, headers: cookie, path })).body).includes("Copilot is replying"), path);
+    await until(async () => runsEnded((body = (await request(port, { ...at, headers: cookie, path })).body)), path);
     return body;
   };
   const signedIn = await signIn(port, github, first, ca);
@@ -330,19 +344,39 @@ test("a database outage: health, chat and signed-in browsers keep working; saves
   const path = String(created.headers.location);
   const id = path.slice("/sessions/".length);
   await page(signedIn, path);
+  assert.equal((await request(port, { ...at, headers: signedIn, path: `${path}/messages`, form: { prompt: "in flight" } })).status, 303);
+  await waitFor(() => sdk().includes("in flight"), "the run in flight");
   first.failed.length = 0;
 
   await db.query("ALTER TABLE browser_sessions RENAME TO browser_sessions_away");
   await db.query("ALTER TABLE sessions RENAME TO sessions_away");
   await db.terminateStoreConnections();
+  const requestId = "8d1f3c2e-5b6a-4c7d-9e8f-0a1b2c3d4e5f";
+  const retry = { ...at, headers: signedIn, path: `${path}/messages`, form: { prompt: "during the outage", requestId } };
   let during: Record<string, string> = {};
   try {
     assert.equal((await request(port, { ...at, path: "/healthz" })).body, "ok", "health does not touch the database");
     assert.equal((await request(port, { ...at, headers: signedIn })).status, 200, "a signed-in browser stays signed in");
+    assert.equal((await request(port, { ...at, headers: signedIn, path })).status, 200, "an open page keeps working");
     during = await signIn(port, github, first, ca);
     assert.equal((await request(port, { ...at, headers: during })).status, 200, "a new sign-in works until the restart");
-    assert.equal((await request(port, { ...at, headers: signedIn, path: `${path}/messages`, form: { prompt: "during the outage" } })).status, 303);
-    assert.match(await page(signedIn, path), /Reply: during the outage/);
+
+    const refused = await request(port, retry);
+    assert.equal(refused.status, 503);
+    assert.ok(refused.body.includes(`<p class="error" role="alert">${STORE_UNAVAILABLE}</p>`), "the fixed retryable message");
+    assert.ok(refused.body.includes(">during the outage</textarea>"), "the draft is kept");
+    assert.ok(refused.body.includes(`name="requestId" value="${requestId}"`), "with its request ID");
+    const fresh = await request(port, { ...at, headers: signedIn, path: "/sessions", form: { prompt: "a new session" } });
+    assert.equal(fresh.status, 503, "no new session either");
+    assert.ok(fresh.body.includes(STORE_UNAVAILABLE));
+    assert.ok(!fresh.body.includes("a new session</span>"), "nothing listed");
+
+    // The run already executing finishes its reply in memory; its saves fail with a code.
+    hold.release();
+    const finished = await page(signedIn, path);
+    assert.equal(count(finished, '<div class="text">Reply: in flight</div>'), 1);
+    assert.ok(!finished.includes("during the outage</div>"), "the refused prompt was never added");
+    assert.deepEqual(sdk(), ["before the outage", "in flight"], "nothing ran for the refused prompts");
     await waitFor(() => first.failed.some((l) => l === `session ${id} save failed: 42P01`), "the failed save line");
     assert.deepEqual(first.failed.filter((l) => l.startsWith("sign-in save failed:")), ["sign-in save failed: 42P01"]);
     for (const line of first.failed) {
@@ -353,8 +387,14 @@ test("a database outage: health, chat and signed-in browsers keep working; saves
     await db.query("ALTER TABLE browser_sessions_away RENAME TO browser_sessions");
   }
   const failedSaves = first.failed.length;
-  assert.equal((await request(port, { ...at, headers: signedIn, path: `${path}/messages`, form: { prompt: "after recovery" } })).status, 303);
+  const accepted = await request(port, retry);
+  assert.equal(accepted.status, 303, "the identical retry is accepted once the database is back");
+  assert.equal(accepted.headers.location, path);
   await page(signedIn, path);
+  const repeat = await request(port, retry);
+  assert.equal(repeat.status, 303, "a repeat of it is the same acceptance");
+  assert.equal(repeat.headers.location, path);
+  assert.deepEqual(sdk(), ["before the outage", "in flight", "during the outage"], "the retry ran once");
   await stopCli(first);
   assert.deepEqual(first.exits, [0]);
   assert.equal(first.failed.length, failedSaves, "saves work again");
@@ -363,9 +403,10 @@ test("a database outage: health, chat and signed-in browsers keep working; saves
   try {
     assert.deepEqual(second.failed, []);
     const restored = await page(signedIn, path);
-    for (const text of ["before the outage", "during the outage", "Reply: during the outage", "after recovery", "Reply: after recovery"]) {
+    for (const text of ["before the outage", "Reply: before the outage", "in flight", "Reply: in flight", "during the outage", "Reply: during the outage"]) {
       assert.equal(count(restored, `<div class="text">${text}</div>`), 1, text);
     }
+    assert.ok(!restored.includes("a new session"), "the refused session was never saved");
     assert.equal((await request(port, { ...at, headers: during })).headers.location, "/signin", "the sign-in that was not saved ends at the restart");
   } finally {
     await stopCli(second);

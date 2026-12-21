@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { Page } from "playwright-core";
-import { NOTICES, RESTART_NOTICE, RESUME_NOTICE, branchFor, titleOf } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESUME_NOTICE, branchFor, titleOf } from "../../src/sessions/sessions.ts";
 import { INVALID_REPOSITORY } from "../../src/web/html.ts";
 import { createFakeRunner } from "../support/fake-runner.ts";
 import { bareRepo, fileUrl } from "../support/git-fixture.ts";
@@ -15,6 +15,7 @@ import type { TestDataDir } from "../support/isolation.ts";
 import { createGate } from "../support/scripted-agent.ts";
 import type { Gate } from "../support/scripted-agent.ts";
 import { missingSessionError } from "../support/scripted-sdk.ts";
+import { runsEnded } from "../support/runs.ts";
 import { startFixture } from "../support/server-fixture.ts";
 import type { Fixture, FixtureOptions } from "../support/server-fixture.ts";
 import { launchEdge, signInBrowser } from "./edge.ts";
@@ -117,6 +118,23 @@ async function sendInPage(page: Page, prompt: string): Promise<void> {
 
 const disabled = (page: Page) => page.locator("#reply-prompt").isDisabled();
 
+/** The session's run state line, and the queued runs as "first line | state". */
+const status = async (page: Page) => (await page.locator("p.session-status").textContent()) ?? "";
+async function queued(page: Page): Promise<string[]> {
+  const items = page.locator("section.queued li");
+  const out: string[] = [];
+  for (let i = 0; i < (await items.count()); i++) {
+    const item = items.nth(i);
+    out.push(`${await item.evaluate((node) => node.firstChild?.textContent ?? "")} | ${await item.locator(".run-state").textContent()}`);
+  }
+  return out;
+}
+
+/** True once the server's page for `url` shows no run queued or replying. */
+async function serverSettled(f: Fixture, url: string): Promise<boolean> {
+  return runsEnded((await f.request({ path: new URL(url).pathname })).body);
+}
+
 async function assertNoInjection(page: Page): Promise<void> {
   assert.equal(await page.locator(INJECTED).count(), 0, "no injected elements");
   assert.equal(await page.evaluate("window.__pwned"), undefined, "no injected script ran");
@@ -166,7 +184,7 @@ test("markup in prompt, title and reply stays literal text with whitespace kept,
   await page.close();
 });
 
-test("a live reply streams in, sending is disabled then enabled, and other tabs see newest activity (Flows 1–2, A-04)", async () => {
+test("a live reply streams in with the box enabled, run states show on the page and in other tabs, and other tabs see newest activity (Flows 1–2, A-04)", async () => {
   const hold = gate();
   const f = await fixture({
     reply: (prompt) =>
@@ -177,32 +195,36 @@ test("a live reply streams in, sending is disabled then enabled, and other tabs 
   await two.goto(f.url);
   await startSession(one, f.url, "slow");
   await until(async () => (await one.locator(".partial .text").textContent()) === "First part. ", "a partial reply before completion");
-  assert.ok(await disabled(one), "the send box is disabled while replying");
-  assert.ok(await one.locator("form.reply button").isDisabled());
-  await until(async () => (await sidebarTop(two)) === "slow | running", "the new session in the other tab");
+  assert.equal(await disabled(one), false, "the send box stays enabled while replying: a send queues (C-03)");
+  assert.equal(await one.locator("form.reply button").isDisabled(), false);
+  assert.equal(await status(one), "Running");
+  assert.equal(await one.locator(".message.user .run-state").textContent(), "Running", "the prompt shows its run's state");
+  await until(async () => (await sidebarTop(two)) === "slow | Running", "the new session in the other tab");
   assert.equal(await two.locator(".empty").count(), 0);
 
   hold.release();
-  await until(async () => !(await disabled(one)), "sending enabled again");
+  await until(() => replied(one, 2), "the final reply");
   assert.deepEqual(await messages(one), ["user: slow", "assistant: First part. Second part."], "one final reply");
-  await until(async () => (await sidebarTop(two)) === "slow | idle", "the idle state in the other tab");
+  await until(async () => (await status(one)) === "Done", "the run done on the page");
+  assert.equal(await one.locator(".message.user .run-state").textContent(), "Done");
+  await until(async () => (await sidebarTop(two)) === "slow | Done", "the done state in the other tab");
 
   await startSession(two, f.url, "fast");
-  await until(async () => (await sidebarTop(one)) === "fast | idle", "newest activity first in the first tab");
+  await until(async () => (await sidebarTop(one)) === "fast | Done", "newest activity first in the first tab");
   await one.evaluate("window.__samePage = true");
   await sendInPage(one, "follow  up");
   await until(() => replied(one, 4), "the in-page follow-up reply");
   assert.deepEqual((await messages(one)).slice(2), ["user: follow  up", "assistant: Reply to: follow  up"]);
   assert.equal(await one.evaluate("window.__samePage"), true, "sent without leaving the page");
   assert.equal(await one.locator("#reply-prompt").inputValue(), "", "the box is cleared");
-  await until(async () => (await sidebarTop(two)) === "slow | idle", "the follow-up moves the session to the top elsewhere");
+  await until(async () => (await sidebarTop(two)) === "slow | Done", "the follow-up moves the session to the top elsewhere");
   assert.equal(new Set(f.agent.sent.filter((s) => s.prompt !== "fast").map((s) => s.conversation)).size, 1);
   assert.deepEqual([...one.problems, ...two.problems], []);
   await one.close();
   await two.close();
 });
 
-test("a racing send shows the busy message beside the box while another session progresses (Flow 2, A-04)", async () => {
+test("sends while a session replies queue in order with their first lines, from any tab, while another session progresses (Flow 2, C-03, A-04)", async () => {
   const hold = gate();
   const f = await fixture({
     reply: (prompt) => (prompt === "slow" ? { deltas: ["working"], hold: hold.promise } : { deltas: [`Reply to: ${prompt}`] }),
@@ -211,31 +233,85 @@ test("a racing send shows the busy message beside the box while another session 
   const url = await startSession(one, f.url, "start");
   await until(() => replied(one, 2), "the first reply");
 
-  // The second tab gets no live updates, so its box stays enabled and its send races.
+  // The second tab gets no live updates; its send is queued all the same.
   const two = await tab();
   await two.route("**/events", () => {});
   await two.goto(url);
-  assert.equal(await disabled(two), false);
   await sendInPage(one, "slow");
   await until(async () => (await one.locator(".partial .text").textContent()) === "working", "the slow turn");
-  await sendInPage(two, "racing");
-  await until(async () => (await two.locator("form.reply .error").count()) === 1, "the busy message");
-  assert.equal(await two.locator("form.reply .error").textContent(), "This session is still replying");
-  assert.equal(await two.locator("form.reply .error").getAttribute("role"), "alert");
-  assert.equal(await two.locator("#reply-prompt").inputValue(), "racing", "the draft is kept");
-  assert.ok(!f.agent.sent.some((s) => s.prompt === "racing"), "the racing send changed nothing");
+  await sendInPage(one, "queued first\nsecond line");
+  await until(async () => (await queued(one)).length === 1, "the first queued run");
+  assert.equal(await one.locator("#reply-prompt").inputValue(), "", "the box is cleared once queued");
+  assert.equal(await disabled(one), false, "the box stays enabled");
+  await sendInPage(two, "queued second");
+  await until(async () => (await two.locator("#reply-prompt").inputValue()) === "", "the second tab's send accepted");
+  assert.equal(await two.locator("form.reply .error").count(), 0, "no refusal");
+  await until(async () => (await queued(one)).length === 2, "the second queued run, live in the first tab");
+  assert.deepEqual(await queued(one), ["queued first | Queued", "queued second | Queued"], "oldest first, by first line");
+  assert.equal(await one.locator("section.queued h2").textContent(), "Queued (2)");
+  assert.equal(await status(one), "Running");
 
   const three = await tab();
   await startSession(three, f.url, "elsewhere");
   await until(() => replied(three, 2), "another session replying meanwhile");
   assert.deepEqual(await messages(three), ["user: elsewhere", "assistant: Reply to: elsewhere"]);
-  assert.ok(await disabled(one), "the slow session is still replying");
+  assert.equal(await queued(one).then((q) => q.length), 2, "the slow session's queue waits for its run");
   hold.release();
-  await until(async () => !(await disabled(one)), "the slow turn to finish");
-  assert.deepEqual(await messages(one), ["user: start", "assistant: Reply to: start", "user: slow", "assistant: working"]);
+  await until(() => replied(one, 8), "the queued runs, in order");
+  assert.deepEqual(await messages(one), [
+    "user: start",
+    "assistant: Reply to: start",
+    "user: slow",
+    "assistant: working",
+    "user: queued first\nsecond line",
+    "assistant: Reply to: queued first\nsecond line",
+    "user: queued second",
+    "assistant: Reply to: queued second",
+  ]);
+  assert.equal(await one.locator("section.queued").count(), 0, "the queue is empty");
+  assert.deepEqual(
+    f.agent.sent.map((s) => s.prompt).filter((p) => p !== "elsewhere"),
+    ["start", "slow", "queued first\nsecond line", "queued second"],
+    "each run once, in order",
+  );
   await two.unrouteAll({ behavior: "ignoreErrors" });
-  assert.deepEqual([...one.problems, ...three.problems], []);
+  assert.deepEqual([...one.problems, ...two.problems, ...three.problems], []);
   await Promise.all([one.close(), two.close(), three.close()]);
+});
+
+test("a send whose answer was lost is sent again with the same request ID and runs once (C-02, A-30)", async () => {
+  const f = await fixture({ reply: (prompt) => ({ deltas: [`Reply to: ${prompt}`] }) });
+  const page = await tab();
+  const url = await startSession(page, f.url, "start");
+  await until(() => replied(page, 2), "the first reply");
+  const requestId = await page.locator("form.reply input[name='requestId']").inputValue();
+  assert.match(requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/, "a random UUID");
+
+  // The server accepts the send, but the answer never reaches the page.
+  let delivered = 0;
+  await page.route("**/messages", async (route) => {
+    await route.fetch({ maxRedirects: 0 });
+    delivered++;
+    await route.abort();
+  });
+  await sendInPage(page, "once");
+  await until(async () => (await page.locator("form.reply .error").count()) === 1, "the send failure");
+  assert.equal(delivered, 1, "the server got the send");
+  assert.equal(await page.locator("#reply-prompt").inputValue(), "once", "the draft is kept");
+  assert.equal(await page.locator("form.reply input[name='requestId']").inputValue(), requestId, "the same request ID");
+  await until(() => serverSettled(f, url), "the accepted run to finish");
+  await page.unroute("**/messages");
+  page.problems.splice(0);
+
+  await sendInPage(page, "once");
+  await until(async () => (await page.locator("#reply-prompt").inputValue()) === "", "the repeat accepted");
+  assert.equal(await page.locator("form.reply .error").count(), 0, "the error is gone");
+  assert.notEqual(await page.locator("form.reply input[name='requestId']").inputValue(), requestId, "a new ID for the next send");
+  await until(() => replied(page, 4), "one reply");
+  assert.deepEqual((await messages(page)).slice(2), ["user: once", "assistant: Reply to: once"], "one run for both sends");
+  assert.deepEqual(f.agent.sent.map((s) => s.prompt), ["start", "once"]);
+  assert.deepEqual(page.problems, []);
+  await page.close();
 });
 
 test("a mid-reply failure keeps the partial and notice, and sending again works (Flow 3, A-05)", async () => {
@@ -250,14 +326,15 @@ test("a mid-reply failure keeps the partial and notice, and sending again works 
   await until(async () => (await page.locator(".message.notice").count()) === 1, "the notice");
   assert.deepEqual(await messages(page), ["user: boom", "assistant: half done", `notice: ${NOTICES.network}`]);
   assert.equal(await page.locator(".message.notice").getAttribute("role"), "alert");
-  await until(async () => (await sidebarTop(page)) === "boom | failed", "the failed state");
+  await until(async () => (await sidebarTop(page)) === "boom | Failed", "the failed state");
+  assert.equal(await status(page), "Failed");
   assert.equal(await disabled(page), false, "sending is allowed after a failure");
   assert.ok(!(await page.content()).includes(FAKE_TOKEN), "no raw error on the page");
 
   await sendInPage(page, "retry");
   await until(() => replied(page, 5), "the retried reply");
   assert.equal((await messages(page))[4], "assistant: Reply to: retry");
-  await until(async () => (await sidebarTop(page)) === "boom | idle", "idle again");
+  await until(async () => (await sidebarTop(page)) === "boom | Done", "done again");
   assert.deepEqual(page.problems, []);
   await page.close();
 });
@@ -280,7 +357,7 @@ test("a dropped connection reconnects to current content without duplicates; reo
   assert.equal(f.dropEventStreams(), 1, "one stream per tab");
   await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
   first.release();
-  await until(async () => !(await f.request({ path: new URL(url).pathname })).body.includes("Copilot is replying"), "the turn to end");
+  await until(() => serverSettled(f, url), "the turn to end");
   assert.equal(await page.locator(".partial .text").textContent(), "partial ", "nothing arrived while disconnected");
   await page.unroute("**/events");
   await until(async () => (await page.locator("p.live").count()) === 0, "the reconnection");
@@ -302,7 +379,7 @@ test("a dropped connection reconnects to current content without duplicates; reo
   await reopened.close();
 });
 
-test("an open page reconnects across a restart to the saved partial and one restart notice; a fresh conversation shows the resume notice live (Flow 3, A-11)", async () => {
+test("an open page reconnects across a restart to the saved partial, held as Running with sends queued behind it; a fresh conversation shows the resume notice live (Flow 3, A-11)", async () => {
   const hold = gate();
   let lost = false;
   const f = await fixture({
@@ -313,31 +390,43 @@ test("an open page reconnects across a restart to the saved partial and one rest
     },
   });
   const page = await tab();
+  const other = await startSession(page, f.url, "earlier");
+  await until(() => replied(page, 2), "the earlier reply");
   const url = await startSession(page, f.url, "cut");
   await until(async () => ((await page.locator(".partial .text").textContent()) ?? "") === HOSTILE_DELTAS.join(""), "the live partial");
+  await page.evaluate("window.__samePage = true");
   await f.restart();
   hold.release();
-  await until(async () => (await page.locator(".message.notice").count()) === 1, "the reconnected snapshot");
+  await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
   await until(async () => (await page.locator("p.live").count()) === 0, "the live connection again");
-  const recovered = ["user: cut", `assistant: ${HOSTILE_DELTAS.join("")}`, `notice: ${RESTART_NOTICE}`];
-  assert.deepEqual(await messages(page), recovered, "no duplicates");
-  assert.equal(await page.locator(".message.assistant .text").innerText(), HOSTILE_DELTAS.join(""));
+  // Until M-22 resumes it, the cut-off run is held as Running with its saved partial (C-03).
+  await until(async () => ((await page.locator(".partial .text").textContent()) ?? "") === HOSTILE_DELTAS.join(""), "the saved partial");
+  assert.deepEqual(await messages(page), ["user: cut", `assistant partial: ${HOSTILE_DELTAS.join("")}`], "no duplicates and no restart notice");
+  assert.equal(await page.locator(".partial .text").innerText(), HOSTILE_DELTAS.join(""));
+  assert.equal(await status(page), "Running");
   await assertNoInjection(page);
-  await until(async () => (await sidebarTop(page)) === "cut | failed", "the failed state");
-  assert.equal(await disabled(page), false, "a cut-off session accepts messages");
+  assert.equal(await page.evaluate("window.__samePage"), true, "the same page, reconnected");
+  assert.equal(await disabled(page), false, "a held session accepts messages");
+  await sendInPage(page, "after");
+  await until(async () => (await queued(page)).length === 1, "the send queued behind the held run");
+  assert.deepEqual(await queued(page), ["after | Queued"]);
+  assert.ok(!f.agent.sent.some((s) => s.prompt === "after"), "nothing ran yet");
 
   lost = true;
+  await page.goto(other);
   await sendInPage(page, "retry");
   await until(
-    async () => (await page.locator(".partial").count()) === 1 && (await page.locator(".message.notice").count()) === 2,
+    async () => (await page.locator(".partial").count()) === 1 && (await page.locator(".message.notice").count()) === 1,
     "the resume notice while the fresh reply streams",
   );
-  await until(() => replied(page, 6), "the fresh reply");
-  const after = [...recovered, "user: retry", `notice: ${RESUME_NOTICE}`, "assistant: fresh reply"];
-  assert.deepEqual(await messages(page), after);
+  await until(() => replied(page, 5), "the fresh reply");
+  const history = ["user: earlier", "assistant: fresh reply", "user: retry", `notice: ${RESUME_NOTICE}`, "assistant: fresh reply"];
+  assert.deepEqual(await messages(page), history);
   await page.reload();
-  assert.deepEqual(await messages(page), after, "the same history on load");
-  assert.equal(page.url(), url);
+  assert.deepEqual(await messages(page), history, "the same history on load");
+  assert.equal(page.url(), other);
+  await page.goto(url);
+  assert.deepEqual(await queued(page), ["after | Queued"], "still queued on load");
   assert.deepEqual(page.problems, []);
   await page.close();
 });
@@ -396,7 +485,7 @@ test("a repository session: validation copy, repository and branch, literal expa
   assert.equal(f.dropEventStreams(), 1, "one stream for the tab");
   await until(async () => (await page.locator("p.live").count()) === 1, "the dropped connection");
   command.release();
-  await until(async () => !(await f.request({ path: new URL(url).pathname })).body.includes("Copilot is replying"), "the turn to end");
+  await until(() => serverSettled(f, url), "the turn to end");
   await page.unroute("**/events");
   await until(() => replied(page, 4), "the fresh snapshot");
   const history = ["user: build", readme, `tool tool-ok: Exit code 0\n${hostileOutput}`, "assistant: Built <i>ok</i>."];

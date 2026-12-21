@@ -13,6 +13,7 @@ import { createFakeRunner } from "../support/fake-runner.ts";
 import type { FakeRunner } from "../support/fake-runner.ts";
 import { bareRepo, fileUrl } from "../support/git-fixture.ts";
 import { testDataDir } from "../support/isolation.ts";
+import { runsEnded } from "../support/runs.ts";
 import { createGate } from "../support/scripted-agent.ts";
 import type { ScriptedReply } from "../support/scripted-agent.ts";
 import { startFixture } from "../support/server-fixture.ts";
@@ -48,7 +49,7 @@ async function settledPage(f: Fixture, id: string): Promise<string> {
   const deadline = Date.now() + 20_000;
   for (;;) {
     const body = (await f.request({ path: `/sessions/${id}` })).body;
-    if (!body.includes("Copilot is replying")) return body;
+    if (runsEnded(body)) return body;
     if (Date.now() > deadline) throw new Error(`${id} did not finish`);
     await sleep(20);
   }
@@ -131,7 +132,7 @@ test("streams carry the running call in the snapshot, then tool-finished in plac
     });
     gate.release();
     await stream.next((e) => e.event === "turn-finished", "turn-finished", 1);
-    const turn = stream.events.slice(1).filter((e: StreamEvent) => e.event !== "session-changed");
+    const turn = stream.events.slice(1).filter((e: StreamEvent) => e.event !== "session-changed" && e.event !== "runs-changed");
     assert.deepEqual(turn.map((e) => e.event), ["tool-finished", "reply-delta", "turn-finished"], "each change once, in order");
     assert.deepEqual(turn[0]?.data, { type: "tool-finished", id, toolName: "run_command", summary: "npm test", status: "ok", text: `Exit code 0\n${HOSTILE_OUTPUT}` });
     stream.close();

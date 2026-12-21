@@ -17,6 +17,8 @@ export interface MemoryStore extends SessionStore {
   failNext(code?: string): void;
   /** Pause inside each save. */
   delayMs: number;
+  /** While true, every save rejects with ECONNREFUSED, as a store whose database is down (Flow 5). */
+  down: boolean;
 }
 
 const copy = (session: StoredSession): StoredSession => structuredClone(session);
@@ -44,6 +46,7 @@ export function createMemoryStore(initial: StoredSession[] = []): MemoryStore {
       return maxOverlap;
     },
     delayMs: 0,
+    down: false,
     failNext(code) {
       failures.push(code);
     },
@@ -59,6 +62,7 @@ export function createMemoryStore(initial: StoredSession[] = []): MemoryStore {
       maxOverlap = Math.max(maxOverlap, overlap);
       try {
         if (store.delayMs) await sleep(store.delayMs);
+        if (store.down) throw hostileError({ code: "ECONNREFUSED" });
         if (failures.length) {
           const code = failures.shift();
           throw code === undefined ? new RangeError("disk said Bearer ghp_FAKE_TEST_TOKEN_not_a_secret") : hostileError({ code });

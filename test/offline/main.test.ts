@@ -29,11 +29,12 @@ import {
   sessionsFolder,
   slotsFor,
 } from "../../src/main.ts";
-import { RESTART_NOTICE, RESUME_NOTICE } from "../../src/sessions/sessions.ts";
+import { RESTART_NOTICE } from "../../src/sessions/sessions.ts";
 import { OWNER_ID } from "../support/store-records.ts";
 import { GITHUB_ENV, fakeIo, freePort, occupiedPort, stopCli } from "../support/cli.ts";
 import type { FakeGitHub } from "../support/fake-github.ts";
 import { testDataDir } from "../support/isolation.ts";
+import { runsEnded } from "../support/runs.ts";
 import { createScriptedAgent } from "../support/scripted-agent.ts";
 import { assertPortReleased, onFreePort, request } from "../support/server-fixture.ts";
 import { OWNER, SCOPES_LINE, STRANGER, sessionCookieHeader, signInFlow, startGitHub, startTestServer } from "../support/sign-in.ts";
@@ -485,7 +486,7 @@ async function settledPage(port: number, path: string, cookie: { Cookie: string 
   for (;;) {
     const res = await request(port, { path, headers: cookie });
     assert.equal(res.status, 200, path);
-    if (!res.body.includes("Copilot is replying")) return res.body;
+    if (runsEnded(res.body)) return res.body;
     if (Date.now() > deadline) throw new Error(`${path} did not settle`);
     await new Promise((r) => setTimeout(r, 10));
   }
@@ -555,7 +556,7 @@ test("runCli: saved sessions that cannot be read at all stop startup with one li
   await assertPortReleased(port);
 });
 
-test("abrupt termination mid-reply: the restart shows the last periodic save, one restart notice, and the session accepts messages", async (t) => {
+test("abrupt termination mid-reply: the restart shows the last periodic save and holds the cut-off run for recovery, not as a failed v0.5 turn; a send queues behind it", async (t) => {
   const data = await testDataDir();
   t.after(() => data.remove());
   const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", crashServerFile, data.dir], {
@@ -604,17 +605,15 @@ test("abrupt termination mid-reply: the restart shows the last periodic save, on
     const { port: again, value: server } = await onFreePort((p) => startTestServer({ port: p, agent, dataDir: data.dir, log: (line) => logs.push(line) }));
     try {
       const home = await request(again, { headers: cookie });
-      assert.match(home.body, /state-failed/, `round ${round}: listed as failed`);
+      // Recovering the run is M-22's; until then it keeps its saved partial and holds the session.
+      assert.match(home.body, /state-running">Running</, `round ${round}: listed as running`);
       const page = (await request(again, { path: `/sessions/${id}`, headers: cookie })).body;
       assert.match(page, /<div class="text">first second<\/div>/, "the last saved partial");
-      assert.equal(count(page, RESTART_NOTICE), 1, "one restart notice");
-      assert.ok(!page.includes("Copilot is replying"));
+      assert.equal(count(page, RESTART_NOTICE), 0, "no v0.5 restart notice");
       if (round === 2) {
         assert.equal((await request(again, { path: `/sessions/${id}/messages`, form: { prompt: "again" }, headers: cookie })).status, 303);
-        const after = await settledPage(again, `/sessions/${id}`, cookie);
-        const order = [RESTART_NOTICE, `<div class="text">again</div>`, RESUME_NOTICE, `<div class="text">Reply to: again</div>`].map((text) => after.indexOf(text));
-        assert.ok(order.every((at, i) => at >= 0 && (i === 0 || at > (order[i - 1] ?? 0))), `order: ${order.join(",")}`);
-        assert.equal(count(after, RESTART_NOTICE), 1);
+        const after = (await request(again, { path: `/sessions/${id}`, headers: cookie })).body;
+        assert.match(after, /<h2>Queued \(1\)<\/h2><ol><li data-run="[0-9a-f-]{36}">again</, "queued behind the held run");
       }
       assert.match(`${logs.join("\n")}\n`, CAPACITY_LINE, "nothing logged but the capacity line");
     } finally {
@@ -622,7 +621,7 @@ test("abrupt termination mid-reply: the restart shows the last periodic save, on
     }
     await assertPortReleased(again);
   }
-  assert.deepEqual(agent.resumeIds, ["00000000-0000-4000-8000-000000000001"], "the saved SDK ID was tried first");
+  assert.deepEqual(agent.resumeIds, [], "nothing runs while the cut-off run holds the session");
 });
 
 test("runCli refuses a wildcard or malformed ARCHON_HOST with one line and exit code 1, before anything is created", async (t) => {

@@ -9,6 +9,7 @@ import type { Sessions } from "../../src/sessions/sessions.ts";
 import { CONTENT_SECURITY_POLICY, createWebHandler } from "../../src/web/web.ts";
 import { leaks } from "../support/hostile.ts";
 import { createMemoryStore } from "../support/memory-store.ts";
+import { runsEnded } from "../support/runs.ts";
 import { createGate, createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import type { ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { request, serveHandler, startFixture } from "../support/server-fixture.ts";
@@ -53,7 +54,7 @@ async function create(target: Target, prompt: string): Promise<string> {
 
 async function settled(f: Fixture, id: string): Promise<void> {
   const deadline = Date.now() + 5000;
-  while ((await f.request({ path: `/sessions/${id}` })).body.includes("Copilot is replying")) {
+  while (!runsEnded((await f.request({ path: `/sessions/${id}` })).body)) {
     if (Date.now() > deadline) throw new Error(`${id} did not finish`);
     await sleep(10);
   }
@@ -137,14 +138,17 @@ test("a session stream starts with the current state and delivers only that sess
 
     const mark = stream.events.length;
     assert.equal((await f.request({ path: `/sessions/${id}/messages`, form: { prompt: "next" } })).status, 303);
-    assert.deepEqual((await stream.next(is("turn-started"), "turn-started", mark)).data, { type: "turn-started", id, prompt: "next" });
+    const accepted = (await stream.next(is("runs-changed"), "the accepted run", mark)).data as { runs: Array<{ id: string }> };
+    const run = accepted.runs.at(-1);
+    assert.partialDeepStrictEqual(accepted, { type: "runs-changed", id, state: "running", runs: [{ status: "done" }, { status: "queued", firstLine: "next" }] });
+    assert.deepEqual((await stream.next(is("turn-started"), "turn-started", mark)).data, { type: "turn-started", id, runId: run?.id, prompt: "next" });
     assert.deepEqual((await stream.next(is("reply-delta"), "reply-delta", mark)).data, { type: "reply-delta", id, text: "OTHER-REPLY next" });
     await stream.next(is("turn-finished"), "second turn-finished", mark);
     await stream.next(is("session-changed", id, '"idle"'), "second idle summary", mark);
     assert.deepEqual(
       stream.events.slice(mark).map((e) => e.event),
-      ["turn-started", "session-changed", "reply-delta", "turn-finished", "session-changed"],
-      "each change arrives once, in order",
+      ["runs-changed", "session-changed", "turn-started", "runs-changed", "session-changed", "reply-delta", "turn-finished", "runs-changed", "session-changed"],
+      "each change arrives once, in order: accepted, started, finished",
     );
     for (const e of stream.events) {
       if (e.event !== "snapshot" && e.event !== "session-changed") assert.ok(JSON.stringify(e.data).includes(`"id":"${id}"`), e.event);

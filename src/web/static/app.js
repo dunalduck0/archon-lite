@@ -27,9 +27,20 @@
 
 (() => {
   const ROLE_LABELS = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool" };
+  const RUN_LABELS = {
+    queued: "Queued",
+    "waiting-capacity": "Waiting for capacity",
+    running: "Running",
+    waiting: "Waiting for your answer",
+    stopped: "Stopped",
+    blocked: "Blocked",
+    done: "Done",
+    failed: "Failed",
+  };
   const EVENTS = [
     "snapshot",
     "session-changed",
+    "runs-changed",
     "turn-started",
     "notice",
     "reply-delta",
@@ -51,6 +62,7 @@
   const form = document.querySelector("form.reply");
   const textarea = form ? form.querySelector("textarea") : null;
   const button = form ? form.querySelector("button") : null;
+  const requestField = form ? form.querySelector("input[name='requestId']") : null;
 
   /** The open session as the stream reports it; null until the first snapshot. */
   let view = null;
@@ -71,6 +83,11 @@
     return node;
   }
 
+  /** A run state as its label, with its class, as the server renders it. */
+  function runState(tag, className, status) {
+    return el(tag, className + " state-" + status, RUN_LABELS[status] || "");
+  }
+
   // Sidebar ---------------------------------------------------------------
 
   function row(summary) {
@@ -78,7 +95,7 @@
     link.href = "/sessions/" + encodeURIComponent(summary.id);
     if (summary.id === sessionId) link.setAttribute("aria-current", "page");
     const meta = el("span", "meta");
-    meta.append(el("span", "state state-" + summary.state, summary.state), " ", time(summary.lastActivity));
+    meta.append(runState("span", "state", summary.status), " ", time(summary.lastActivity));
     link.append(el("span", "title", summary.title), meta);
     const item = el("li");
     item.append(link);
@@ -129,7 +146,42 @@
     const item = el("li", "message " + m.role);
     if (m.role === "notice") item.setAttribute("role", "alert");
     item.append(el("div", "role", ROLE_LABELS[m.role] || ""), el("div", "text", m.text));
+    // A run's prompt shows the run's state.
+    const run = m.runId && view ? view.runs.find((r) => r.id === m.runId) : undefined;
+    if (run) item.append(runState("div", "run-state", run.status));
     return item;
+  }
+
+  /** The runs waiting to start, oldest first, before the reply form; none: no list. */
+  function renderQueued() {
+    if (!form || !view) return;
+    let section = document.querySelector("section.queued");
+    const queued = view.runs.filter((run) => run.state === "queued");
+    if (queued.length === 0) {
+      if (section) section.remove();
+      return;
+    }
+    if (!section) {
+      section = el("section", "queued");
+      section.setAttribute("aria-label", "Queued");
+      form.before(section);
+    }
+    const items = queued.map((run) => {
+      const item = el("li", "", run.firstLine);
+      item.dataset.run = run.id;
+      item.append(runState("span", "run-state", run.status));
+      return item;
+    });
+    const listNode = el("ol");
+    listNode.append(...items);
+    section.replaceChildren(el("h2", "", "Queued (" + queued.length + ")"), listNode);
+  }
+
+  function renderStatus() {
+    const line = document.querySelector("p.session-status");
+    if (!line || !view) return;
+    line.className = "session-status state-" + view.status;
+    line.textContent = RUN_LABELS[view.status] || "";
   }
 
   function partial(text) {
@@ -139,11 +191,11 @@
     return item;
   }
 
+  /** The form waits only for its own send: a busy session queues the prompt (C-03). */
   function applyBusy() {
     if (!textarea || !button) return;
-    const disabled = sending || (view !== null && view.state === "running");
-    textarea.disabled = disabled;
-    button.disabled = disabled;
+    textarea.disabled = sending;
+    button.disabled = sending;
   }
 
   function renderSession() {
@@ -157,13 +209,16 @@
       if (details && details.open) opened.add(index);
     });
     const items = view.messages.map(message);
-    if (view.state === "running" && view.runningTool) items.push(toolEntry(view.runningTool.toolName, view.runningTool.summary, "running", ""));
-    if (view.state === "running") items.push(partial(view.partial || ""));
+    const executing = view.partial !== null;
+    if (executing && view.runningTool) items.push(toolEntry(view.runningTool.toolName, view.runningTool.summary, "running", ""));
+    if (executing) items.push(partial(view.partial || ""));
     items.forEach((item, index) => {
       const details = item.querySelector("details");
       if (details && opened.has(index)) details.open = true;
     });
     history.replaceChildren(...items);
+    renderStatus();
+    renderQueued();
     applyBusy();
   }
 
@@ -178,15 +233,16 @@
     }
     if (type === "session-changed") {
       upsert(data.session);
-      if (view && data.session.id === view.id && data.session.state !== view.state) {
-        view.state = data.session.state;
-        renderSession();
-      }
       return;
     }
     if (!view || data.id !== view.id) return;
-    if (type === "turn-started") {
-      view.messages.push({ role: "user", text: data.prompt });
+    if (type === "runs-changed") {
+      view.runs = data.runs;
+      view.state = data.state;
+      view.status = data.status;
+      view.eventSeq = data.seq;
+    } else if (type === "turn-started") {
+      view.messages.push({ role: "user", text: data.prompt, runId: data.runId });
       view.state = "running";
       view.partial = "";
       view.notice = null;
@@ -208,7 +264,6 @@
       }
     } else if (type === "turn-finished") {
       view.messages.push({ role: "assistant", text: data.reply });
-      view.state = "idle";
       view.partial = null;
       view.runningTool = null;
     } else if (type === "turn-failed") {
@@ -218,7 +273,6 @@
       }
       if (data.partial) view.messages.push({ role: "assistant", text: data.partial });
       view.messages.push({ role: "notice", text: data.notice });
-      view.state = "failed";
       view.partial = null;
       view.notice = data.notice;
       view.runningTool = null;
@@ -283,7 +337,17 @@
     note.textContent = text;
   }
 
-  /** The server's own message from a refused send (409 busy, 400, 413, 404). */
+  /** A new request ID: each accepted send gets its own, so a repeat of it is recognized (C-02, A-30). */
+  function newRequestId() {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+  }
+
+  /** The server's own message from a refused send (400, 409, 413, 503, 404). */
   async function refusal(response) {
     try {
       const page = new DOMParser().parseFromString(await response.text(), "text/html");
@@ -307,8 +371,13 @@
       let problem = "";
       try {
         const response = await fetch(form.action, { method: "POST", body, redirect: "manual", credentials: "same-origin" });
-        if (response.type === "opaqueredirect" || response.ok) textarea.value = "";
+        const accepted = response.type === "opaqueredirect" || response.ok;
+        if (accepted) textarea.value = "";
         else problem = await refusal(response);
+        // The ID is spent once a run was accepted for it: now, or earlier for other content (409).
+        // After a refusal, an outage (503) or a lost answer the same one is sent again, so the
+        // server recognizes a repeat.
+        if (requestField && (accepted || response.status === 409)) requestField.value = newRequestId();
       } catch {
         problem = SEND_FAILED;
       }

@@ -9,6 +9,7 @@ import type { Sessions } from "../../src/sessions/sessions.ts";
 import { escapeHtml } from "../../src/web/html.ts";
 import { CONTENT_SECURITY_POLICY, createWebHandler } from "../../src/web/web.ts";
 import { leaks } from "../support/hostile.ts";
+import { runsEnded } from "../support/runs.ts";
 import { createGate } from "../support/scripted-agent.ts";
 import type { Gate, ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { request, serveHandler, startFixture } from "../support/server-fixture.ts";
@@ -59,7 +60,7 @@ async function idle(f: Fixture, path: string): Promise<string> {
   const deadline = Date.now() + 5000;
   for (;;) {
     const body = await page(f, path);
-    if (!body.includes("Copilot is replying")) return body;
+    if (runsEnded(body)) return body;
     if (Date.now() > deadline) throw new Error(`${path} did not finish`);
     await new Promise((r) => setTimeout(r, 10));
   }
@@ -118,7 +119,7 @@ test("Flow 1–2: create, linked history, follow-up, activity order (forms only)
   await idle(f, second);
   let home = await page(f, "/");
   assert.ok(home.indexOf(second) < home.indexOf(first), "newest activity first");
-  assert.match(home, /state-idle">idle<\/span> <time datetime="/);
+  assert.match(home, /class="state state-done">Done<\/span> <time datetime="/);
 
   const res = await f.request({ path: `${first}/messages`, form: { prompt: "Follow-up" } });
   assert.equal(res.status, 303);
@@ -214,7 +215,7 @@ test("an oversized body still gets its 413 answer while the client keeps sending
   await done(f);
 });
 
-test("refresh shows the latest partial reply with sending disabled, then the final reply (A-04)", async () => {
+test("refresh shows the latest partial reply with sending enabled; a second tab's send queues behind it, then the final reply (A-04)", async () => {
   const gate: Gate = createGate();
   const f = await fixture({
     reply: (prompt) => (prompt === "slow" ? { deltas: ["Partial ", "<b>text</b>"], hold: gate.promise, final: "Final reply" } : { deltas: ["fast"] }),
@@ -228,16 +229,19 @@ test("refresh shows the latest partial reply with sending disabled, then the fin
       body = await page(f, slow);
     }
     assert.match(body, /Partial &lt;b&gt;text&lt;\/b&gt;/, "partial reply visible and escaped");
-    assert.match(body, /<textarea id="reply-prompt"[^>]* disabled><\/textarea>/);
-    assert.match(body, /<button type="submit" disabled>Send<\/button>/);
-    assert.match(await page(f, "/"), /state-running">running</);
+    assert.match(body, /<textarea id="reply-prompt"[^>]*required><\/textarea>/, "sending stays enabled while it runs");
+    assert.ok(!/ disabled/.test(body));
+    assert.match(body, /<p class="session-status state-running">Running<\/p>/);
+    assert.match(await page(f, "/"), /state-running">Running</);
 
-    const busy = await f.request({ path: `${slow}/messages`, form: { prompt: "second tab" } });
-    assert.equal(busy.status, 409);
-    assertSafeHeaders(busy);
-    assert.match(busy.body, /<p class="error" role="alert">This session is still replying<\/p>/);
-    assert.ok(!f.agent.sent.some((s) => s.prompt === "second tab"), "busy send changes nothing");
-    assert.equal(await page(f, slow), body, "the busy page state is unchanged");
+    const queued = await f.request({ path: `${slow}/messages`, form: { prompt: "second tab\nmore lines" } });
+    assert.equal(queued.status, 303);
+    assertSafeHeaders(queued);
+    assert.equal(queued.headers.location, slow);
+    assert.ok(!f.agent.sent.some((s) => s.prompt.startsWith("second tab")), "the queued run waits");
+    const waiting = await page(f, slow);
+    assert.match(waiting, /<section class="queued" aria-label="Queued"><h2>Queued \(1\)<\/h2><ol><li data-run="[0-9a-f-]{36}">second tab<span class="run-state state-queued">Queued<\/span><\/li><\/ol><\/section>/, "the first line of each queued run");
+    assert.ok(waiting.includes("Partial &lt;b&gt;text&lt;/b&gt;"), "the running reply is left alone");
 
     const other = await create(f, "other");
     assert.match(await idle(f, other), /<div class="text">fast<\/div>/, "another session progresses meanwhile");
@@ -246,7 +250,10 @@ test("refresh shows the latest partial reply with sending disabled, then the fin
     const final = await idle(f, slow);
     assert.match(final, /<div class="text">Final reply<\/div>/);
     assert.ok(!final.includes("Partial"), "one final reply replaces the partial");
-    assert.match(final, /<textarea id="reply-prompt"[^>]*required><\/textarea>/, "sending enabled again");
+    assert.ok(final.indexOf("Final reply") < final.indexOf("second tab"), "the queued prompt joins the history when it starts");
+    assert.match(final, /<div class="text">fast<\/div>/, "then it ran");
+    assert.ok(!final.includes('class="queued"'));
+    assert.match(final, /<textarea id="reply-prompt"[^>]*required><\/textarea>/);
   } finally {
     gate.release();
   }
@@ -271,7 +278,7 @@ test("404 for unknown and malformed session links and sends; nothing changes", a
   await done(f);
 });
 
-test("Flow 3: after a restart old links and the list keep every session; a cut-off reply keeps its text (A-11)", async () => {
+test("Flow 3: after a restart old links and the list keep every session; a cut-off run keeps its text and holds its session (A-11)", async () => {
   const gate = createGate();
   try {
     const f = await fixture({
@@ -292,13 +299,13 @@ test("Flow 3: after a restart old links and the list keep every session; a cut-o
     const home = await page(f, "/");
     assert.equal(sessionCount(home), 2);
     assert.ok(home.indexOf(`href="${slow}"`) < home.indexOf(`href="${older}"`), "newest activity first");
-    assert.match(home, /state-failed/);
+    // A run cut off by the restart is recovered by M-22; until then it keeps its text and holds the session.
+    assert.match(home, /state-running">Running</);
     const cut = await page(f, slow);
     assert.ok(cut.includes("Partial &lt;b&gt;bold&lt;/b&gt;"), "the partial text, escaped");
     assert.ok(!cut.includes("<b>bold</b>"));
-    assert.equal(cut.split(RESTART_NOTICE).length - 1, 1, "one restart notice");
-    assert.ok(!cut.includes("Copilot is replying"), "not running after the restart");
-    assert.ok(!cut.includes("never shown"), "the cut-off turn's ending is not kept");
+    assert.ok(!cut.includes(RESTART_NOTICE), "not a failed v0.5 turn");
+    assert.ok(!cut.includes("never shown"), "the cut-off run's ending is not kept");
     assert.match(await page(f, older), /<div class="text">ok: remember me<\/div>/);
 
     const resumes = f.sdk.resumes.length;
@@ -309,9 +316,9 @@ test("Flow 3: after a restart old links and the list keep every session; a cut-o
     assert.equal(f.sdk.resumes.length, resumes + 1);
 
     assert.equal((await f.request({ path: `${slow}/messages`, form: { prompt: "retry" } })).status, 303, "a cut-off session accepts messages");
-    const retried = await idle(f, slow);
-    assert.match(retried, /<div class="text">ok: retry<\/div>/);
-    assert.equal(retried.split(RESTART_NOTICE).length - 1, 1);
+    const held = await page(f, slow);
+    assert.match(held, /Queued \(1\)/, "queued behind the held run");
+    assert.ok(!f.agent.sent.some((s) => s.prompt === "retry"));
     assert.deepEqual(f.logs, [SCOPES_LINE], "only the fixture's sign-in");
     await done(f);
   } finally {
@@ -379,9 +386,9 @@ test("each failure category shows only its fixed notice; partial text survives; 
   });
   const opening = await create(f, "first opens and fails");
   let body = await idle(f, opening);
-  assert.ok(body.includes(NOTICES["not-signed-in"]));
+  assert.ok(body.includes(NOTICES["copilot-refused"]));
   assert.ok(!leaks(body));
-  assert.match(await page(f, "/"), /state-failed">failed</);
+  assert.match(await page(f, "/"), /state-failed">Failed</);
   assert.equal((await f.request({ path: `${opening}/messages`, form: { prompt: "retry" } })).status, 303);
   body = await idle(f, opening);
   assert.match(body, /ok: retry/, "sending again after a failed opening succeeds");
@@ -392,10 +399,10 @@ test("each failure category shows only its fixed notice; partial text survives; 
     const res = await f.request({ path: `${opening}/messages`, form: { prompt: `fail ${category}` } });
     assert.equal(res.status, 303);
     body = await idle(f, opening);
-    assert.ok(body.includes(`<div class="text">${escapeHtml(NOTICES[category])}</div>`), category);
+    assert.ok(body.includes(`<div class="text">${escapeHtml(NOTICES[category === "not-signed-in" ? "copilot-refused" : category])}</div>`), category);
     assert.match(body, /kept &lt;i&gt;partial&lt;\/i&gt;/, `${category}: partial survives`);
     assert.ok(!leaks(body), `${category}: no raw error in the page`);
-    assert.match(await page(f, "/"), /state-failed">failed</);
+    assert.match(await page(f, "/"), /state-failed">Failed</);
     assert.equal((await f.request({ path: `${opening}/messages`, form: { prompt: `after ${category}` } })).status, 303);
     assert.match(await idle(f, opening), new RegExp(`ok: after ${category}`), `${category}: retry succeeds`);
   }
@@ -407,7 +414,7 @@ test("each failure category shows only its fixed notice; partial text survives; 
   assert.equal(signedIn, SCOPES_LINE, "the fixture's sign-in");
   assert.equal(turns.length, 5);
   for (const line of turns) {
-    assert.match(line, /^session [0-9a-f-]{36} turn failed: (not-signed-in|network|model|unavailable) \(Error\)$/);
+    assert.match(line, /^session [0-9a-f-]{36} turn failed: (copilot-refused|network|model|unavailable) \(Error\)$/);
     assert.ok(!leaks(line) && !line.includes("partial") && !line.includes("fail "));
   }
   await done(f);

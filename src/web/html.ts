@@ -1,7 +1,9 @@
 // C-02 page rendering. Every piece of text goes through escapeHtml (A-03);
 // pages carry no inline script or style. /static/app.js adds live updates and
 // in-page sending; without it the forms work on their own.
-import type { Capacity, Message, SessionSummary, SessionView } from "../sessions/sessions.ts";
+import { randomUUID } from "node:crypto";
+import { RUN_LABELS } from "../sessions/sessions.ts";
+import type { Capacity, Message, RunStatus, RunView, SessionSummary, SessionView } from "../sessions/sessions.ts";
 
 export const PROMPT_LIMIT = 20_000;
 /** The Repository field's length: owner (39), "/" and name (100). */
@@ -23,6 +25,13 @@ export interface Account {
   login: string;
   avatarUrl: string;
   formToken: string;
+}
+
+/** What a send form shows again: its request ID (default a new one) and, after an outage, the prompt typed. */
+export interface Draft {
+  requestId?: string;
+  prompt?: string;
+  repository?: string;
 }
 
 export function escapeHtml(text: string): string {
@@ -70,6 +79,7 @@ function layout(
   currentId: string | undefined,
   newError: string | undefined,
   main: string,
+  newDraft: Draft = {},
 ): string {
   const rows = sessions
     .map((s) => {
@@ -77,7 +87,7 @@ function layout(
       return (
         `<li><a href="/sessions/${escapeHtml(s.id)}"${current}>` +
         `<span class="title">${escapeHtml(s.title)}</span>` +
-        `<span class="meta"><span class="state state-${escapeHtml(s.state)}">${escapeHtml(s.state)}</span> ${time(s.lastActivity)}</span>` +
+        `<span class="meta">${runState("span", "state", s.status)} ${time(s.lastActivity)}</span>` +
         `</a></li>`
       );
     })
@@ -90,10 +100,12 @@ function layout(
     `<link rel="stylesheet" href="/static/style.css"><script src="/static/app.js" defer></script></head><body><div class="app">` +
     `<nav class="sidebar" aria-label="Sessions"><a class="brand" href="/">Archon-Lite</a>` +
     `<form class="new-session" method="post" action="/sessions">` +
+    requestIdField(newDraft) +
     `<label for="new-prompt">New session</label>` +
-    `<textarea id="new-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required></textarea>` +
+    `<textarea id="new-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required>${escapeHtml(newDraft.prompt ?? "")}</textarea>` +
     `<label for="new-repository">Repository <span class="optional">(optional, owner/name)</span></label>` +
-    `<input id="new-repository" name="repository" type="text" maxlength="${REPOSITORY_FIELD_LIMIT}" autocomplete="off" spellcheck="false">` +
+    `<input id="new-repository" name="repository" type="text" maxlength="${REPOSITORY_FIELD_LIMIT}" autocomplete="off" spellcheck="false"` +
+    `${newDraft.repository ? ` value="${escapeHtml(newDraft.repository)}"` : ""}>` +
     (newError ? `<p class="error" role="alert">${escapeHtml(newError)}</p>` : "") +
     `<button type="submit">Start</button></form>` +
     `<ul class="sessions">${rows}</ul>` +
@@ -103,18 +115,28 @@ function layout(
   );
 }
 
+/** A run state as text with its class, such as `<span class="state state-queued">Queued</span>` (C-02). */
+function runState(tag: string, className: string, status: RunStatus): string {
+  return `<${tag} class="${className} state-${escapeHtml(status)}">${escapeHtml(RUN_LABELS[status])}</${tag}>`;
+}
+
+/** The form's hidden request ID: the draft's own after an outage, else a new random UUID (C-02). */
+function requestIdField(draft: Draft): string {
+  return `<input type="hidden" name="requestId" value="${escapeHtml(draft.requestId ?? randomUUID())}">`;
+}
+
 /** "Runs at a time: 4 (8 cores, 7.9 GiB available at start)" (C-02). */
 function capacityText(capacity: Capacity): string {
   const gib = (capacity.memAvailableKiB / (1024 * 1024)).toFixed(1);
   return `Runs at a time: ${capacity.slots} (${capacity.cores} ${capacity.cores === 1 ? "core" : "cores"}, ${gib} GiB available at start)`;
 }
 
-export function homePage(account: Account, sessions: SessionSummary[], newError?: string, capacity?: Capacity): string {
+export function homePage(account: Account, sessions: SessionSummary[], newError?: string, capacity?: Capacity, draft?: Draft): string {
   const hint = sessions.length
     ? "Choose a session in the sidebar or start a new one."
     : "Type a request in New session to start talking with Copilot.";
   const footer = capacity ? `<footer class="capacity">${escapeHtml(capacityText(capacity))}</footer>` : "";
-  return layout(account, "Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>${footer}`);
+  return layout(account, "Home", sessions, undefined, newError, `<h1>Archon-Lite</h1><p class="hint">${hint}</p>${footer}`, draft);
 }
 
 const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool" };
@@ -133,38 +155,51 @@ function toolEntry(toolName: string, summary: string, status: string, text: stri
   );
 }
 
-function message(m: Message): string {
+function message(m: Message, runs: ReadonlyMap<string, RunView>): string {
   if (m.role === "tool") return toolEntry(m.toolName ?? "", m.summary ?? "", m.status ?? "", m.text);
   const alert = m.role === "notice" ? ' role="alert"' : "";
+  // A run's prompt shows the run's state (C-02).
+  const run = m.runId !== undefined ? runs.get(m.runId) : undefined;
   return (
     `<li class="message ${m.role}"${alert}><div class="role">${ROLE_LABELS[m.role]}</div>` +
-    `<div class="text">${escapeHtml(m.text)}</div></li>`
+    `<div class="text">${escapeHtml(m.text)}</div>${run ? runState("div", "run-state", run.status) : ""}</li>`
   );
 }
 
-export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, replyError?: string): string {
-  const running = session.state === "running";
-  const tool = running && session.runningTool ? toolEntry(session.runningTool.toolName, session.runningTool.summary, "running", "") : "";
-  const partial = running
+/** The runs waiting to start, oldest first, by their prompts' first lines (C-02). */
+function queuedList(session: SessionView): string {
+  const queued = session.runs.filter((run) => run.state === "queued");
+  if (queued.length === 0) return "";
+  const items = queued.map((run) => `<li data-run="${escapeHtml(run.id)}">${escapeHtml(run.firstLine)}${runState("span", "run-state", run.status)}</li>`);
+  return `<section class="queued" aria-label="Queued"><h2>Queued (${queued.length})</h2><ol>${items.join("")}</ol></section>`;
+}
+
+export function sessionPage(account: Account, sessions: SessionSummary[], session: SessionView, replyError?: string, draft: Draft = {}): string {
+  const executing = session.partial !== null;
+  const tool = executing && session.runningTool ? toolEntry(session.runningTool.toolName, session.runningTool.summary, "running", "") : "";
+  const partial = executing
     ? `<li class="message assistant partial" aria-busy="true"><div class="role">Copilot</div>` +
       `<div class="text">${escapeHtml(session.partial ?? "")}</div>` +
       `<div class="status">Copilot is replying… Refresh to see the latest.</div></li>`
     : "";
-  const disabled = running ? " disabled" : "";
   const repository =
     session.repository !== null && session.branch !== null
       ? `<p class="session-repository"><span class="repository">${escapeHtml(session.repository)}</span>` +
         ` · <span class="branch">${escapeHtml(session.branch)}</span></p>`
       : "";
+  const runs = new Map(session.runs.map((run) => [run.id, run]));
   const main =
     `<h1 class="session-title">${escapeHtml(session.title)}</h1>` +
     repository +
-    `<ol class="history">${session.messages.map(message).join("")}${tool}${partial}</ol>` +
+    runState("p", "session-status", session.status) +
+    `<ol class="history">${session.messages.map((m) => message(m, runs)).join("")}${tool}${partial}</ol>` +
+    queuedList(session) +
     `<form class="reply" method="post" action="/sessions/${escapeHtml(session.id)}/messages">` +
+    requestIdField(draft) +
     `<label for="reply-prompt">Message</label>` +
-    `<textarea id="reply-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required${disabled}></textarea>` +
+    `<textarea id="reply-prompt" name="prompt" rows="3" maxlength="${PROMPT_LIMIT}" required>${escapeHtml(draft.prompt ?? "")}</textarea>` +
     (replyError ? `<p class="error" role="alert">${escapeHtml(replyError)}</p>` : "") +
-    `<button type="submit"${disabled}>Send</button></form>`;
+    `<button type="submit">Send</button></form>`;
   return layout(account, session.title, sessions, session.id, undefined, main);
 }
 

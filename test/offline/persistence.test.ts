@@ -1,10 +1,12 @@
 // C-03 Sessions persistence over the C-05 stand-in: saves at each transition, serialized per
 // session, periodic partial checkpoints, failed saves, stop flush, restart recovery with the
-// restart notice, and resume with the resume notice (Flows 1 and 3, A-04/A-05/A-11).
+// restart notice, and resume with the resume notice (Flows 1 and 3, A-04/A-05/A-11). Admission,
+// queueing and outages: runs.test.ts.
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { NOTICES, RESTART_NOTICE, RESUME_NOTICE, createSessions } from "../../src/sessions/sessions.ts";
+import { NOTICES, RESTART_NOTICE, RESUME_NOTICE, contentHashOf, createSessions } from "../../src/sessions/sessions.ts";
 import type { SessionEvent, Sessions, SessionsOptions } from "../../src/sessions/sessions.ts";
 import type { StoredSession } from "../../src/store/store.ts";
 import { leaks } from "../support/hostile.ts";
@@ -12,6 +14,7 @@ import { createMemoryStore } from "../support/memory-store.ts";
 import type { MemoryStore } from "../support/memory-store.ts";
 import { createGate, createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import type { ScriptedAgent, ScriptedAgentOptions } from "../support/scripted-agent.ts";
+import { createRun, sendRun } from "../support/runs.ts";
 import { waitFor } from "../support/wait.ts";
 import { OWNER_ID, storedRun } from "../support/store-records.ts";
 
@@ -57,7 +60,7 @@ function saved(overrides: Partial<StoredSession> = {}): StoredSession {
   };
 }
 
-test("Flow 1: a session is saved as running, then with its SDK ID before the prompt is sent, then idle", async () => {
+test("Flow 1: a session is saved with its queued run, then running, then with its SDK ID before the prompt is sent, then idle", async () => {
   let atSend: StoredSession | undefined;
   const { sessions, store } = setup({
     reply: (prompt) => {
@@ -66,46 +69,70 @@ test("Flow 1: a session is saved as running, then with its SDK ID before the pro
     },
   });
   store.delayMs = 20;
-  const created = sessions.create("hello", OWNER_ID);
+  const requestId = randomUUID();
+  const created = await createRun(sessions, "hello", OWNER_ID, undefined, requestId);
   await settled(sessions, created.id);
   await quiet(store);
-  const states = store.saves.map((s) => `${s.state}:${s.sdkSessionId ?? "none"}`);
-  assert.deepEqual(states, ["running:none", "running:conversation-1", "idle:conversation-1"]);
+  const states = store.saves.map((s) => `${s.state}:${s.runs[0]?.state}:${s.sdkSessionId ?? "none"}`);
+  assert.deepEqual(states, ["idle:queued:none", "running:running:none", "running:running:conversation-1", "idle:finished:conversation-1"]);
+  const queued = store.saves[0]?.runs[0];
   assert.deepEqual(store.saves[0], {
     version: 2,
     id: created.id,
     title: "hello",
-    state: "running",
-    messages: [{ role: "user", text: "hello" }],
-    partial: "",
+    state: "idle",
+    messages: [],
+    partial: null,
     lastActivity: store.saves[0]?.lastActivity,
     sdkSessionId: null,
     authorId: OWNER_ID,
-    runs: [],
-    eventSeq: 0,
-  });
+    runs: [
+      {
+        id: created.runId,
+        seq: 1,
+        authorId: OWNER_ID,
+        requestId,
+        contentHash: contentHashOf(created.id, null, "hello"),
+        prompt: "hello",
+        state: "queued",
+        epoch: 0,
+        recoveries: 0,
+        createdAt: queued?.createdAt,
+      },
+    ],
+    eventSeq: 1,
+  }, "the accepted run is saved before anything acts; its prompt is not in the history yet");
+  const started = store.saves[1];
+  assert.deepEqual(started?.messages, [{ role: "user", text: "hello", runId: created.runId }]);
+  assert.equal(started?.partial, "");
+  assert.equal(started?.runs[0]?.epoch, 1);
+  assert.ok(started?.runs[0]?.startedAt);
   assert.equal(atSend?.sdkSessionId, "conversation-1", "the SDK ID is on disk before the prompt is sent");
   assert.deepEqual(store.saved.get(created.id)?.messages, [
-    { role: "user", text: "hello" },
-    { role: "assistant", text: "Reply to: hello" },
+    { role: "user", text: "hello", runId: created.runId },
+    { role: "assistant", text: "Reply to: hello", runId: created.runId },
   ]);
+  assert.equal(store.saved.get(created.id)?.runs[0]?.outcome, "done");
   assert.equal(store.saved.get(created.id)?.partial, null);
   assert.equal(store.saved.get(created.id)?.lastActivity, sessions.get(created.id)?.lastActivity.toISOString());
 });
 
-test("a busy send changes nothing on disk either (A-04)", async () => {
+test("a send during a run saves one queued run and leaves the running reply alone on disk (A-04)", async () => {
   const gate = createGate();
   const { sessions, store } = setup({ reply: () => ({ deltas: ["part"], hold: gate.promise }) });
   try {
-    const s = sessions.create("slow", OWNER_ID);
+    const s = await createRun(sessions, "slow", OWNER_ID);
     await waitFor(() => sessions.get(s.id)?.partial === "part", "partial");
     await quiet(store);
     const count = store.saves.length;
     const before = structuredClone(store.saved.get(s.id));
-    assert.equal(sessions.send(s.id, "again"), "busy");
+    const queued = await sendRun(sessions, s.id, "again", OWNER_ID);
     await quiet(store);
-    assert.equal(store.saves.length, count);
-    assert.deepEqual(store.saved.get(s.id), before);
+    assert.equal(store.saves.length, count + 1, "one save: the accepted run");
+    const after = store.saved.get(s.id);
+    assert.deepEqual(after?.messages, before?.messages, "the queued prompt is not in the history yet");
+    assert.equal(after?.state, "running");
+    assert.deepEqual(after?.runs.map((r) => [r.id, r.state]), [[s.runId, "running"], [queued.runId, "queued"]]);
   } finally {
     gate.release();
   }
@@ -115,7 +142,7 @@ test("partial replies are checkpointed at most once per interval while they chan
   const gate = createGate();
   const deltas = Array.from({ length: 20 }, (_, i) => `d${i} `);
   const { sessions, store } = setup({ checkpointMs: 60, reply: () => ({ deltas, delayMs: 10, hold: gate.promise, final: "final" }) });
-  const s = sessions.create("go", OWNER_ID);
+  const s = await createRun(sessions, "go", OWNER_ID);
   await waitFor(() => sessions.get(s.id)?.partial === deltas.join(""), "all deltas", 5000);
   await sleep(150);
   const checkpoints = store.saves.filter((r) => r.state === "running" && r.partial);
@@ -139,36 +166,39 @@ test("partial replies are checkpointed at most once per interval while they chan
 test("saves of one session run one at a time and the latest state wins", async () => {
   const { sessions, store } = setup({ checkpointMs: 5, reply: (prompt) => ({ deltas: ["a", "b", "c", "d"], delayMs: 3, final: `done ${prompt}` }) });
   store.delayMs = 15;
-  const s = sessions.create("one", OWNER_ID);
+  const s = await createRun(sessions, "one", OWNER_ID);
   await settled(sessions, s.id);
-  sessions.send(s.id, "two");
+  await sendRun(sessions, s.id, "two", OWNER_ID);
   await settled(sessions, s.id);
   await quiet(store);
   assert.equal(store.maxOverlap, 1, "never two saves of one session at once");
   const latest = sessions.get(s.id);
   const disk = store.saved.get(s.id);
   assert.equal(disk?.state, "idle");
-  assert.deepEqual(disk?.messages, latest?.messages);
+  assert.deepEqual(disk?.messages.map(({ role, text }) => ({ role, text })), latest?.messages.map(({ role, text }) => ({ role, text })));
 });
 
 test("a failed save logs the session ID and error code only; the next change saves again", async () => {
   const gate = createGate();
   const { sessions, store, logs } = setup({ reply: () => ({ deltas: ["x"], hold: gate.promise, final: "done" }) });
-  store.failNext("ENOSPC");
-  const s = sessions.create("secret prompt", OWNER_ID);
-  await waitFor(() => logs.length === 1, "the failure line");
-  assert.deepEqual(logs, [`session ${s.id} save failed: ENOSPC`]);
+  const s = await createRun(sessions, "secret prompt", OWNER_ID);
+  await waitFor(() => sessions.get(s.id)?.partial === "x", "partial");
   await quiet(store);
-  store.failNext();
+  store.failNext("ENOSPC");
   gate.release();
   await settled(sessions, s.id);
-  await quiet(store);
-  assert.equal(store.saved.get(s.id)?.sdkSessionId, "conversation-1", "the next change was saved");
-  sessions.send(s.id, "more");
+  await waitFor(() => logs.length === 1, "the failure line");
+  assert.deepEqual(logs, [`session ${s.id} save failed: ENOSPC`]);
+  assert.equal(store.saved.get(s.id)?.state, "running", "the finished run did not reach the store");
+  // A refused admission logs too and keeps nothing.
+  store.failNext();
+  assert.equal(await sessions.send(s.id, "lost secret", OWNER_ID, randomUUID()), "unavailable");
+  await sendRun(sessions, s.id, "more", OWNER_ID);
   await settled(sessions, s.id);
   await quiet(store);
   assert.equal(store.saved.get(s.id)?.state, "idle");
-  assert.equal(store.saved.get(s.id)?.messages.length, 4, "the latest state reached the store");
+  assert.equal(store.saved.get(s.id)?.messages.length, 4, "the latest state, the earlier run's ending included, reached the store");
+  assert.equal(store.saved.get(s.id)?.runs.length, 2);
   assert.deepEqual(logs, [`session ${s.id} save failed: ENOSPC`, `session ${s.id} save failed: RangeError`]);
   assert.ok(!logs.some((line) => leaks(line) || line.includes("secret")));
 });
@@ -180,11 +210,11 @@ test("stop() saves running sessions with their partial; later deltas and endings
     reply: (prompt) =>
       prompt === "slow" ? { deltas: ["kept ", "so far", " LATE"], delayMs: 200, hold: gate.promise, final: "never saved" } : { deltas: ["ok"] },
   });
-  const done = sessions.create("quick", OWNER_ID);
+  const done = await createRun(sessions, "quick", OWNER_ID);
   await settled(sessions, done.id);
   await quiet(store);
   const doneSaves = store.saves.filter((r) => r.id === done.id).length;
-  const s = sessions.create("slow", OWNER_ID);
+  const s = await createRun(sessions, "slow", OWNER_ID);
   await waitFor(() => sessions.get(s.id)?.partial === "kept so far", "partial");
   await sessions.stop();
   const flushed = store.saves.length;
@@ -252,7 +282,7 @@ test("after a restart a follow-up resumes the saved SDK conversation, so the age
   const agent = createScriptedAgent();
   const store = createMemoryStore();
   const first = setup({}, store, agent);
-  const s = first.sessions.create("remember PLUM", OWNER_ID);
+  const s = await createRun(first.sessions, "remember PLUM", OWNER_ID);
   await settled(first.sessions, s.id);
   await first.sessions.stop();
 
@@ -260,7 +290,7 @@ test("after a restart a follow-up resumes the saved SDK conversation, so the age
   await second.sessions.load();
   const events: SessionEvent[] = [];
   second.sessions.subscribe({ id: s.id }, (e) => events.push(e));
-  assert.equal(second.sessions.send(s.id, "what was it?"), "started");
+  assert.equal((await sendRun(second.sessions, s.id, "what was it?", OWNER_ID)).state, "queued");
   await settled(second.sessions, s.id);
   assert.deepEqual(agent.resumeIds, [undefined, "conversation-1"]);
   assert.equal(agent.sent[0]?.conversation, agent.sent[1]?.conversation, "the same SDK conversation");
@@ -274,18 +304,18 @@ test("a replaced conversation shows the resume notice before the fresh reply, li
   await sessions.load();
   const events: SessionEvent[] = [];
   sessions.subscribe({ id: SAVED_ID }, (e) => events.push(e));
-  sessions.send(SAVED_ID, "again");
+  const again = await sendRun(sessions, SAVED_ID, "again", OWNER_ID);
   await settled(sessions, SAVED_ID);
   await quiet(store);
   assert.deepEqual(agent.resumeIds, ["sdk-gone"]);
   assert.deepEqual(sessions.get(SAVED_ID)?.messages.slice(2), [
-    { role: "user", text: "again" },
+    { role: "user", text: "again", runId: again.runId },
     { role: "notice", text: RESUME_NOTICE },
     { role: "assistant", text: "Reply to: again" },
   ]);
   assert.equal(RESUME_NOTICE, "Earlier context was not available after the restart. This reply starts a new conversation.");
   assert.deepEqual(
-    events.filter((e) => e.type !== "session-changed").map((e) => e.type),
+    events.filter((e) => e.type !== "session-changed" && e.type !== "runs-changed").map((e) => e.type),
     ["turn-started", "notice", "reply-delta", "turn-finished"],
   );
   assert.deepEqual(events.find((e) => e.type === "notice"), { type: "notice", id: SAVED_ID, text: RESUME_NOTICE });
@@ -293,7 +323,7 @@ test("a replaced conversation shows the resume notice before the fresh reply, li
   assert.equal(sessions.get(SAVED_ID)?.notice, null, "a notice in the history, not a failure");
   assert.deepEqual(logs, []);
 
-  sessions.send(SAVED_ID, "and again");
+  await sendRun(sessions, SAVED_ID, "and again", OWNER_ID);
   await settled(sessions, SAVED_ID);
   assert.equal(sessions.get(SAVED_ID)?.messages.filter((m) => m.text === RESUME_NOTICE).length, 1, "shown once");
 });
@@ -305,24 +335,28 @@ test("saved notices carry their kind (resume, restart, failure category); views 
   ]);
   const { sessions } = setup({ reply: (prompt) => (prompt === "fail" ? { deltas: ["so far"], error: "network" } : { deltas: ["ok"] }) }, store);
   await sessions.load();
-  sessions.send(SAVED_ID, "again");
+  const again = await sendRun(sessions, SAVED_ID, "again", OWNER_ID);
   await settled(sessions, SAVED_ID);
-  sessions.send(SAVED_ID, "fail");
+  const fail = await sendRun(sessions, SAVED_ID, "fail", OWNER_ID);
   await settled(sessions, SAVED_ID);
-  sessions.send("22222222-2222-4222-8222-222222222222", "next");
+  const next = await sendRun(sessions, "22222222-2222-4222-8222-222222222222", "next", OWNER_ID);
   await settled(sessions, "22222222-2222-4222-8222-222222222222");
   await quiet(store);
   const notices = (id: string) => store.saved.get(id)?.messages.filter((m) => m.role === "notice");
   assert.deepEqual(notices(SAVED_ID), [
-    { role: "notice", text: RESUME_NOTICE, kind: "resume" },
-    { role: "notice", text: NOTICES.network, kind: "network" },
+    { role: "notice", text: RESUME_NOTICE, kind: "resume", runId: again.runId },
+    { role: "notice", text: NOTICES.network, kind: "network", runId: fail.runId },
   ]);
   assert.deepEqual(notices("22222222-2222-4222-8222-222222222222"), [
     { role: "notice", text: RESTART_NOTICE, kind: "restart" },
-    { role: "notice", text: RESUME_NOTICE, kind: "resume" },
+    { role: "notice", text: RESUME_NOTICE, kind: "resume", runId: next.runId },
   ]);
   for (const id of [SAVED_ID, "22222222-2222-4222-8222-222222222222"]) {
-    for (const message of sessions.get(id)?.messages ?? []) assert.deepEqual(Object.keys(message), ["role", "text"]);
+    for (const message of sessions.get(id)?.messages ?? []) {
+      // Only a user message names its run, so the page can show that run's state.
+      const run = message.role === "user" && message.runId !== undefined;
+      assert.deepEqual(Object.keys(message), run ? ["role", "text", "runId"] : ["role", "text"]);
+    }
   }
 });
 
@@ -345,11 +379,12 @@ test("sessions with runs load as saved, without a restart notice, and save back 
   const { sessions, logs } = setup({}, store);
   await sessions.load();
   const view = sessions.get(record.id);
-  assert.equal(view?.state, "running", "M-19 recovers runs; loading adds nothing");
+  assert.equal(view?.state, "running", "the running run holds the session until it is recovered (M-22); loading adds nothing");
+  assert.equal(view?.partial, "half");
   assert.equal(view?.notice, null);
   assert.deepEqual(view?.messages, [
-    { role: "user", text: "do it" },
-    { role: "user", text: "ask me" },
+    { role: "user", text: "do it", runId: running.id },
+    { role: "user", text: "ask me", runId: waiting.id },
   ], "questions and answers stay out of views until Sessions asks them");
   await sessions.stop();
   assert.deepEqual(store.saves, [record], "the stop flush saves the same record back");
@@ -372,11 +407,15 @@ test("a fenced save writes nothing and logs one line (A-31)", async () => {
 });
 test("a failed database save logs the session ID and its SQLSTATE, digits included", async () => {
   const { sessions, store, logs } = setup();
-  store.failNext("42P01");
-  const s = sessions.create("q", OWNER_ID);
+  const s = await createRun(sessions, "q", OWNER_ID);
   await settled(sessions, s.id);
   await quiet(store);
+  store.failNext("42P01");
+  assert.equal(await sessions.send(s.id, "r", OWNER_ID, randomUUID()), "unavailable");
   assert.deepEqual(logs, [`session ${s.id} save failed: 42P01`]);
+  await sendRun(sessions, s.id, "r", OWNER_ID);
+  await settled(sessions, s.id);
+  await quiet(store);
   assert.equal(store.saved.get(s.id)?.state, "idle", "the next change saved the whole session");
 });
 
@@ -384,15 +423,15 @@ test("sign-in and network failures keep the saved SDK ID, so the next send retri
   const store = createMemoryStore([saved({ sdkSessionId: "sdk-keep" })]);
   const { sessions, agent, logs } = setup({ openError: (attempt) => (attempt === 1 ? "network" : attempt === 2 ? "not-signed-in" : undefined) }, store);
   await sessions.load();
-  for (const category of ["network", "not-signed-in"] as const) {
-    sessions.send(SAVED_ID, `try ${category}`);
+  for (const [category, kind] of [["network", "network"], ["not-signed-in", "copilot-refused"]] as const) {
+    await sendRun(sessions, SAVED_ID, `try ${category}`, OWNER_ID);
     await settled(sessions, SAVED_ID);
     await quiet(store);
-    assert.equal(sessions.get(SAVED_ID)?.notice, NOTICES[category]);
+    assert.equal(sessions.get(SAVED_ID)?.notice, NOTICES[kind]);
     assert.equal(store.saved.get(SAVED_ID)?.sdkSessionId, "sdk-keep", `${category}: the ID is kept`);
     assert.equal(store.saved.get(SAVED_ID)?.state, "failed");
   }
-  sessions.send(SAVED_ID, "works now");
+  await sendRun(sessions, SAVED_ID, "works now", OWNER_ID);
   await settled(sessions, SAVED_ID);
   assert.deepEqual(agent.resumeIds, ["sdk-keep", "sdk-keep", "sdk-keep"]);
   const texts = sessions.get(SAVED_ID)?.messages.slice(-3).map((m) => m.text);
