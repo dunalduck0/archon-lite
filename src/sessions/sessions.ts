@@ -310,8 +310,6 @@ interface Execution {
   settled: Promise<void>;
   /** Its tool calls still in progress: Stop's handoff waits for them too (Flow 7). */
   calls: Set<Promise<string>>;
-  /** Its question is recorded: its end makes the run waiting, unless stopped or refused authorization (C-03). */
-  asked: boolean;
 }
 
 interface SessionRecord {
@@ -674,7 +672,7 @@ export function createSessions(
       emitRuns(record);
       return;
     }
-    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set(), asked: false };
+    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve(), calls: new Set() };
     record.execution = execution;
     emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
     touch(record, startedAt);
@@ -751,10 +749,9 @@ export function createSessions(
    * Records the execution's question (C-03): the run's question and a `question` entry, saved
    * before `ask_author` answers the model. False once the execution is no longer current.
    */
-  async function ask(record: SessionRecord, run: StoredRun, execution: Execution, live: () => Promise<boolean>, question: string): Promise<boolean> {
+  async function ask(record: SessionRecord, run: StoredRun, live: () => Promise<boolean>, question: string): Promise<boolean> {
     if (!(await live())) return false;
-    if (execution.asked) return true;
-    execution.asked = true;
+    if (run.question !== undefined) return true;
     run.question = question;
     record.messages.push({ role: "question", text: question, runId: run.id });
     record.eventSeq++;
@@ -774,7 +771,7 @@ export function createSessions(
     const authorId = record.authorId;
     const runAuthorId = run.authorId;
     const { signal } = execution.abort;
-    const askAuthor = (question: string) => ask(record, run, execution, live, question);
+    const askAuthor = (question: string) => ask(record, run, live, question);
     let context: () => ToolContext | undefined;
     if (repository === null || branch === null) {
       if (!tools) return undefined;
@@ -871,7 +868,7 @@ export function createSessions(
         }),
       );
       if (!(await live())) return;
-      if (execution.asked) {
+      if (run.question !== undefined) {
         if (final) record.messages.push({ role: "assistant", text: final, runId });
         wait(record, run, final || null);
         return;
@@ -887,7 +884,7 @@ export function createSessions(
       const partial = record.partial || null;
       if (partial) record.messages.push({ role: "assistant", text: partial, runId });
       // Once asked, only an authorization failure ends the run; any other end waits for the answer (C-03).
-      if (execution.asked && !AUTHORIZATION_KINDS.has(kind)) {
+      if (run.question !== undefined && !AUTHORIZATION_KINDS.has(kind)) {
         wait(record, run, partial);
         return;
       }

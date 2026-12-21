@@ -7,8 +7,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { SESSION_LIFETIME_MS } from "../identity/identity.ts";
 import type { Identity, User } from "../identity/identity.ts";
 import type { AnswerResult, Capacity, ControlResult, SessionEvent, Sessions } from "../sessions/sessions.ts";
+import { ANSWER_LIMIT } from "../sessions/sessions.ts";
 import {
-  ANSWER_FIELD_LIMIT,
   AVATAR_ORIGIN,
   INVALID_REPOSITORY,
   LOST_SESSION,
@@ -45,7 +45,7 @@ export const RUN_STOPPED = "This run was stopped.";
 /** An answer to a run with no open question: already answered, or not waiting (C-02). */
 export const ALREADY_ANSWERED = "This question was already answered.";
 export const TYPE_AN_ANSWER = "Type an answer first.";
-export const ANSWER_TOO_LONG = `Answers can be at most ${ANSWER_FIELD_LIMIT.toLocaleString("en-US")} characters.`;
+export const ANSWER_TOO_LONG = `Answers can be at most ${ANSWER_LIMIT.toLocaleString("en-US")} characters.`;
 /** A control post without this browser session's form token. */
 export const FORGED_CONTROL = "Forbidden: use this site's own page.";
 export const SIGN_IN_FIRST = "Sign in first.";
@@ -314,7 +314,7 @@ export function createWebHandler(sessions: Sessions, options: WebOptions): (req:
       const answer = (form.get("answer") ?? "").replace(/\r\n?/g, "\n");
       if (!sessions.get(id)) return lost(res, account);
       if (answer.trim() === "") return page(400, TYPE_AN_ANSWER);
-      if ([...answer].length > ANSWER_FIELD_LIMIT) return page(413, ANSWER_TOO_LONG, { answer });
+      if ([...answer].length > ANSWER_LIMIT) return page(413, ANSWER_TOO_LONG, { answer });
       result = await sessions.answer(id, runId, user.githubId, answer);
       // After an outage the answer typed stays in its box, so answering again is one click.
       if (result === "unavailable") draft = { answer };

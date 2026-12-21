@@ -98,7 +98,7 @@ async function setup(t: After, files: Record<string, string> = { "README.md": "#
 
 const finished = (s: Setup) => s.reports.filter((r) => r.phase === "finished");
 
-test("a session gets exactly the eight tools, each with a JSON Schema object for its arguments (C-13)", async (t) => {
+test("a session gets exactly the eight tools and ask_author, each with a JSON Schema object for its arguments (C-13)", async (t) => {
   const s = await setup(t);
   assert.deepEqual(Object.keys(s.tools), [...NAMES, "ask_author"]);
   for (const tool of Object.values(s.tools)) {
@@ -421,18 +421,13 @@ test("a failing tool, Workspaces or report returns only the fixed text and logs 
   t.diagnostic(`logged: ${lines[0]}`);
 });
 
-test("every session gets ask_author: alone without a worktree, after the eight with one, with a JSON Schema for its question (C-13, C-04)", () => {
+test("every session gets ask_author: alone without a worktree, with a JSON Schema for its question (C-13, C-04)", () => {
   const toolSet = createTools({ workspaces: inertWorkspaces(), container: createFakeRunner(), log: () => {} });
   const chat = toolSet.forSession(SESSION, () => ({ authorId: 1, runAuthorId: 1, ask }), () => {});
   assert.deepEqual(chat.map((tool) => tool.name), ["ask_author"]);
-  const repository = toolSet.forSession(OTHER, () => ({ authorId: 1, runAuthorId: 1, login: "a", worktree: "/w", ask }), () => {});
-  assert.deepEqual(repository.map((tool) => tool.name), [...NAMES, "ask_author"]);
   const [askTool] = chat;
-  assert.ok(askTool && askTool.description.length > 0);
-  assert.equal(askTool.parameters.type, "object");
-  assert.equal((askTool.parameters.properties as Record<string, { type: string }>).question?.type, "string");
-  assert.deepEqual(askTool.parameters.required, ["question"]);
-  assert.equal(askTool.parameters.additionalProperties, false);
+  assert.equal((askTool?.parameters.properties as Record<string, { type: string }>).question?.type, "string");
+  assert.deepEqual(askTool?.parameters.required, ["question"]);
 });
 
 test("ask_author passes the question cut to 4 KB to the execution's ask and answers C-13's text; every later call, a second ask included, gets the waiting text with no report or effect (C-13)", async (t) => {

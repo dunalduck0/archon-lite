@@ -2,7 +2,7 @@
 // pages carry no inline script or style. /static/app.js adds live updates and
 // in-page sending; without it the forms work on their own.
 import { randomUUID } from "node:crypto";
-import { RUN_LABELS } from "../sessions/sessions.ts";
+import { ANSWER_LIMIT, RUN_LABELS } from "../sessions/sessions.ts";
 import type { Capacity, Message, RunStatus, RunView, SessionSummary, SessionView } from "../sessions/sessions.ts";
 
 export const PROMPT_LIMIT = 20_000;
@@ -143,21 +143,19 @@ export function homePage(account: Account, sessions: SessionSummary[], newError?
 
 const ROLE_LABELS: Record<Message["role"], string> = { user: "You", assistant: "Copilot", notice: "Notice", tool: "Tool", question: "Question", answer: "Answer" };
 
-/** The most an answer may be, in characters (C-02). */
-export const ANSWER_FIELD_LIMIT = 20_000;
-
 /**
- * Where each question entry stands (C-02): `answered` once an answer of its run follows it,
- * `open` while it is its run's last and the run is asking, else `cancelled` (a Stop or the run's
- * end cancelled it). The same rule as app.js.
+ * Which question entries show as cancelled or as still awaiting an answer, `open` (C-02): a
+ * question followed by another of its run is cancelled; its run's last is `open` while the run
+ * is asking, else cancelled (a Stop or the run's end cancelled it); one followed by its answer is
+ * neither. The same rule as app.js.
  */
-export function questionStates(messages: readonly Message[], runs: ReadonlyMap<string, RunView>): Map<number, "open" | "answered" | "cancelled"> {
-  const states = new Map<number, "open" | "answered" | "cancelled">();
+function questionStates(messages: readonly Message[], runs: ReadonlyMap<string, RunView>): Map<number, "open" | "cancelled"> {
+  const states = new Map<number, "open" | "cancelled">();
   messages.forEach((m, index) => {
     if (m.role !== "question" || m.runId === undefined) return;
     const next = messages.slice(index + 1).find((later) => later.runId === m.runId && (later.role === "question" || later.role === "answer"));
-    if (next) states.set(index, next.role === "answer" ? "answered" : "cancelled");
-    else states.set(index, runs.get(m.runId)?.asking ? "open" : "cancelled");
+    if (next?.role === "answer") return;
+    states.set(index, !next && runs.get(m.runId)?.asking ? "open" : "cancelled");
   });
   return states;
 }
@@ -169,7 +167,7 @@ function answerForm(account: Account, sessionId: string, run: RunView, draft: st
     `<form class="answer" method="post" action="/sessions/${escapeHtml(sessionId)}/runs/${escapeHtml(run.id)}/answer">` +
     `<input type="hidden" name="form_token" value="${escapeHtml(account.formToken)}">` +
     `<label for="${field}">Your answer</label>` +
-    `<textarea id="${field}" name="answer" rows="3" maxlength="${ANSWER_FIELD_LIMIT}" required>${escapeHtml(draft)}</textarea>` +
+    `<textarea id="${field}" name="answer" rows="3" maxlength="${ANSWER_LIMIT}" required>${escapeHtml(draft)}</textarea>` +
     `<button type="submit">Answer</button></form>`
   );
 }

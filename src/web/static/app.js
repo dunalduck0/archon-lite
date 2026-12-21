@@ -184,17 +184,18 @@
   }
 
   /**
-   * Where each question entry stands, by its index: answered once an answer of its run follows it,
-   * open while it is its run's last and the run is asking, else cancelled. The server's rule.
+   * Which question entries are cancelled or open, by index: one followed by another of its run is
+   * cancelled; its run's last is open while the run is asking, else cancelled; one followed by its
+   * answer is neither. The server's rule.
    */
   function questionStates(messages) {
     const states = new Map();
     messages.forEach((m, index) => {
       if (m.role !== "question" || !m.runId) return;
       const next = messages.slice(index + 1).find((later) => later.runId === m.runId && (later.role === "question" || later.role === "answer"));
+      if (next && next.role === "answer") return;
       const run = view ? view.runs.find((r) => r.id === m.runId) : undefined;
-      if (next) states.set(index, next.role === "answer" ? "answered" : "cancelled");
-      else states.set(index, run && run.asking ? "open" : "cancelled");
+      states.set(index, !next && run && run.asking ? "open" : "cancelled");
     });
     return states;
   }
