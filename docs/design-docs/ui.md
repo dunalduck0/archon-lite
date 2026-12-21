@@ -33,7 +33,7 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 
 - The sign-in page has one **Sign in with GitHub** button and no other providers. An unadmitted account sees only a "not admitted" message.
 - The member's GitHub avatar at the bottom of the sidebar opens a menu with their login, Theme and **Sign out**.
-- Sign out ends this browser's session only. Running and queued tasks continue. Another site cannot sign a member out.
+- Sign out ends the member's sign-in on this browser. It closes none of their sessions, and running and queued tasks continue. Another site cannot sign a member out.
 - Theme is System (default), Light or Dark, remembered per browser and shared across its tabs. System follows OS changes without a reload. Pages never flash the wrong theme while loading. The sign-in page offers the same choice.
 - Code, paths, commit SHAs and PR references use a monospace font. Syntax highlighting has light and dark palettes. Text meets WCAG AA contrast in both themes.
 - Colour marks status: green for passing or merged, red for failing, amber for running.
@@ -109,7 +109,7 @@ These rules apply design invariant INV-1 to the browser.
 | Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens in a new tab. The HTML runs no scripts and loads nothing remote on its own. |
 | Someone requests `/sessions/<id>/files/../../secrets`. | The server returns "not found". |
 | A session's runs created three PRs, one with failing CI. | **PRs (3)** shows a red dot. Each entry opens its PR on GitHub in a new tab. |
-| Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her browser session; her running task continues. |
+| Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her sign-in on this browser; none of her sessions close and her running task continues. |
 
 ## 10. Comparison with Archon
 
