@@ -86,25 +86,29 @@ test('M-11 counts distinct CI/review failures, replays without spending and bloc
 test('M-39 explicit model-selected code edits repair the original worktree and tested same branch', async t => {
   const c = await setup(t); const call = tools(c.adapter.calls[0]); const calls = [];
   c.sessions.worktree = {
+    async sync(scope, input) { calls.push(['sync', scope.actor.id, input]); },
+    async read(scope, input) { calls.push(['read', scope.actor.id, input]); return { found: input.path !== 'src/banner.js' }; },
     async edit(scope, input) { calls.push(['edit', scope.actor.id, input]); },
     async commit(scope, input) { calls.push(['commit', scope.actor.id, input]); return { headSha: 'c'.repeat(40) }; },
     async execute(scope, operation) { calls.push(['execute', scope.actor.id, operation]); return { code: 0 }; },
     async push(scope, input) { calls.push(['push', scope.actor.id, input]); },
     async remoteHead() { return null; }
   };
-  c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }] };
-  const edits = [{ path: 'src/fix.js', content: 'safe fix\n' }];
+  c.remote.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }], gateBlockers: ['branch_behind'] };
+  const edits = [{ path: 'src/fix.js', content: 'safe fix\n' }, { path: 'src/banner.js', content: 'module.exports = "banner";\n' }];
   const repaired = await call.pr_repair({ ...input(c, 'code'), edits });
   assert.equal(repaired.state, 'confirmed'); assert.equal(repaired.headSha, 'c'.repeat(40));
+  assert.deepEqual(calls.filter(item => item[0] === 'edit').map(item => item[2].operation), ['update', 'create']);
   const linked = (await c.sessions.pullRequests.list({}, { sessionId: c.id, actor: alice }))[0];
   assert.equal(linked.originalHeadSha, head); assert.equal(linked.headSha, 'c'.repeat(40));
   assert.equal((await tools(c.adapter.calls[0]).pr_status({ intentId: c.opened.id })).lifecycle.state, 'head_changed');
-  assert.deepEqual(calls.map(value => value[0]), ['edit', 'commit', 'execute', 'push']);
+  assert.deepEqual(calls.map(value => value[0]), ['sync', 'read', 'edit', 'read', 'edit', 'commit', 'execute', 'push']);
   assert.equal(calls.every(value => value[1] === 'alice'), true);
-  assert.deepEqual(calls[0][2], { operation: 'update', path: 'src/fix.js', content: 'safe fix\n' });
-  assert.deepEqual(calls[3][2], { headSha: 'c'.repeat(40), branch: 'c5/test' });
+  assert.deepEqual(calls[0][2], { base: 'main' });
+  assert.deepEqual(calls[2][2], { operation: 'update', path: 'src/fix.js', content: 'safe fix\n' });
+  assert.deepEqual(calls[7][2], { headSha: 'c'.repeat(40), branch: 'c5/test' });
   assert.equal((await call.pr_repair({ ...input(c, 'code'), edits })).headSha, 'c'.repeat(40));
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 8);
   await assert.rejects(call.pr_repair({ ...input(c, 'code'), edits: [{ path: 'other.js', content: 'changed' }] }), status(409));
 });
 
@@ -221,6 +225,7 @@ test('M-51 one confirmed thread repair may continue once for feedback on its own
   c.remote.state.status = { ...ready(), gateBlockers: ['blocking_threads'] };
   const prior = await call.pr_repair({ ...input(c, 'three'), threadId: 'PRRT_first', edits: [{ path: 'a', content: 'one' }] });
   assert.equal(prior.attempt, 3);
+  c.remote.state.status.headSha = 'c'.repeat(40);
   const continuation = await call.pr_repair({ ...input(c, 'continuation'), threadId: 'PRRT_second', continuationOf: 'three', edits: [{ path: 'a', content: 'two' }] });
   assert.equal(continuation.state, 'confirmed'); assert.equal(continuation.attempt, 3);
   assert.equal((await call.pr_repair({ ...input(c, 'four'), threadId: 'PRRT_third', edits: [{ path: 'a', content: 'three' }] })).failure, 'attempt_limit');

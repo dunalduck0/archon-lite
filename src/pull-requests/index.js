@@ -133,6 +133,7 @@ const checkState = run => {
 const combined = states => states.includes('failing') ? 'failing' : states.includes('pending') ? 'pending' : states.length && states.every(state => state === 'passing') ? 'passing' : 'unknown';
 const requiredCheck = name => typeof name === 'string' && /(?:^|[ /])test$/i.test(name);
 const reviewState = state => ['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED', 'PENDING'].includes(state);
+const currentReview = (review, head) => review?.state === 'CHANGES_REQUESTED' && (!sha(review.headSha) || !sha(head) || sameSha(review.headSha, head));
 const reviewerLogin = value => typeof value === 'string' && value.length <= 44 && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$/.test(value) && !value.includes('--');
 const reviewArguments = input => {
   if (!object(input)) throw failure(400, 'Invalid pull request arguments.');
@@ -211,11 +212,14 @@ const mergeGates = (value, parent, exact = false, policy) => {
   const blockers = new Set();
   if (value.state !== 'open') blockers.add('pr_not_open');
   if (value.gateBlockers !== undefined && (!Array.isArray(value.gateBlockers) || value.gateBlockers.some(item => typeof item !== 'string'))) blockers.add('branch_unknown');
-  if (Array.isArray(value.gateBlockers)) for (const item of value.gateBlockers) blockers.add(prGate(item) ? item : 'branch_unknown');
+  if (Array.isArray(value.gateBlockers)) for (const item of value.gateBlockers) {
+    if (item === 'changes_requested' && Array.isArray(value.reviews) && value.reviews.some(review => review?.state === 'CHANGES_REQUESTED') && !value.reviews.some(review => currentReview(review, parent.headSha))) continue;
+    blockers.add(prGate(item) ? item : 'branch_unknown');
+  }
   const checks = Array.isArray(value.checks) ? value.checks : [];
   const reviews = Array.isArray(value.reviews) ? value.reviews : [];
   const requests = Array.isArray(value.reviewRequests) ? value.reviewRequests : [];
-  if (reviews.some(review => review?.state === 'CHANGES_REQUESTED')) blockers.add('changes_requested');
+  if (reviews.some(review => currentReview(review, parent.headSha))) blockers.add('changes_requested');
   if (policy.checks(parent.repository)) {
     const required = checks.filter(check => check?.required === true || requiredCheck(check?.name));
     const states = required.map(check => Object.hasOwn(check || {}, 'headSha') && !sameSha(check.headSha, parent.headSha) ? 'unknown' : ciStates.includes(check?.state) ? check.state : checkState(check || {}));
@@ -243,8 +247,8 @@ const publicRepair = entry => Object.fromEntries(['id', 'sessionId', 'runId', 'o
 const repairFailure = value => {
   if (!object(value)) return undefined;
   if (value.state === 'head_changed') return 'head_changed';
-  if (value.reviews?.some(review => review?.state === 'CHANGES_REQUESTED') || value.gateBlockers?.includes('changes_requested')) return 'changes_requested';
   if (value.ci === 'failing' || value.gateBlockers?.includes('checks_failing')) return 'checks_failing';
+  if (value.reviews?.some(review => currentReview(review, value.headSha)) || value.gateBlockers?.includes('changes_requested') && !value.reviews?.some(review => review?.state === 'CHANGES_REQUESTED')) return 'changes_requested';
   if (value.gateBlockers?.includes('blocking_threads')) return 'blocking_threads';
   return undefined;
 };
@@ -280,9 +284,9 @@ const gates = (value, checks, reviews, requests, pr, policy) => {
     const required = checks.filter(check => check.required);
     const ci = combined(required.map(check => check.state));
     if (ci !== 'passing') blockers.push(`checks_${ci}`);
-    if (reviews.some(review => review.state === 'CHANGES_REQUESTED')) blockers.push('changes_requested');
+    if (reviews.some(review => currentReview(review, value.headSha))) blockers.push('changes_requested');
     else if (!reviews.some(review => review.state === 'APPROVED')) blockers.push('review_unknown');
-    if (requests.length && !reviews.some(review => review.state === 'CHANGES_REQUESTED')) blockers.push('review_requested');
+    if (requests.length && !reviews.some(review => currentReview(review, value.headSha))) blockers.push('review_requested');
     if (pr.mergeable === false && ['behind', 'dirty', 'blocked', 'unstable'].includes(pr.mergeable_state)) blockers.push(pr.mergeable_state === 'behind' ? 'branch_behind' : 'branch_blocked');
     else if (pr.mergeable_state === 'behind') blockers.push('branch_behind');
     else if (pr.mergeable_state === 'clean' && pr.mergeable === true) {}
@@ -499,7 +503,7 @@ export class GitHubPR {
         const comment = thread.comments?.nodes?.[0];
         threadsFound.push({ id: thread.id, ...(typeof thread.path === 'string' ? { path: thread.path } : {}), ...(typeof comment?.body === 'string' ? { body: comment.body } : {}), ...(typeof comment?.author?.login === 'string' ? { author: comment.author.login } : {}) });
       }
-      if (!threads.pageInfo.hasNextPage) return { ...status, blockingThreads: unresolved, gateBlockers: [...(status.gateBlockers || []), ...(unresolved ? ['blocking_threads'] : [])], ...(threadsFound.length ? { threads: threadsFound } : {}) };
+      if (!threads.pageInfo.hasNextPage) return { ...status, blockingThreads: unresolved, gateBlockers: [...(status.gateBlockers || []), ...(unresolved ? ['blocking_threads'] : [])], threads: threadsFound };
       if (typeof threads.pageInfo.endCursor !== 'string' || !threads.pageInfo.endCursor || seen.has(threads.pageInfo.endCursor)) throw unavailable();
       after = threads.pageInfo.endCursor; seen.add(after);
     }
@@ -1054,12 +1058,12 @@ export class PullRequests {
         const value = { intentId: parent.id, requestId: target?.requestId || args.requestId, repository: parent.repository, base: parent.base, head: parent.head, headSha: parent.repairedHeadSha || parent.headSha, number: parent.pr.number, url: parent.pr.url, actor: parent.actor, ...(reviewOperation(target || {}) ? { reviewer: target.reviewer } : {}) };
         if (reviewOperation(target || {}) && !reviewerLogin(value.reviewer)) throw unavailable();
         if (entry?.targetId && target?.state === 'confirmed') return this.repairFinish(entry, scope, 'confirmed');
-        const known = target ? (mergeOperation(target) ? target.gateBlockers?.find(item => ['checks_failing', 'changes_requested', 'blocking_threads', 'head_changed'].includes(item)) : undefined) : undefined;
+        const known = target ? (mergeOperation(target) ? target.gateBlockers?.includes('checks_failing') ? 'checks_failing' : target.gateBlockers?.find(item => ['changes_requested', 'blocking_threads', 'head_changed'].includes(item)) : undefined) : undefined;
         const edit = async knownFailure => {
           if (!['checks_failing', 'changes_requested'].includes(knownFailure) && !(knownFailure === 'blocking_threads' && args.threadId)) throw failure(409, 'Pull request feedback does not require a code repair.');
           if (!scope.codeRepair) throw failure(503, 'Worktree code repair is unavailable.');
           if (scope.release) { await scope.release(); waiting = false; }
-          const repaired = await scope.codeRepair({ edits: args.edits, requestId: args.requestId, repository: parent.repository, branch: parent.head, number: parent.pr.number });
+          const repaired = await scope.codeRepair({ edits: args.edits, requestId: args.requestId, repository: parent.repository, branch: parent.head, base: parent.base, number: parent.pr.number, sync: parent.lifecycle?.gateBlockers?.includes('branch_behind') || target?.gateBlockers?.includes('branch_behind') || false });
           if (repaired?.failure === 'test') return this.repairFinish(entry, scope, 'blocked', 'code_test_failed');
           if (!sha(repaired?.headSha)) throw unavailable();
           return this.repairFinish(entry, scope, 'confirmed', undefined, repaired.headSha);
@@ -1068,7 +1072,8 @@ export class PullRequests {
           if (!target) {
             let remote;
             try { remote = await adapter.status(value); } catch (error) { if (error instanceof ServiceError && error.status === 403) throw failure(403, 'GitHub pull request target is outside the author scratch repository or c5 branch.'); throw unavailable(); }
-            const safe = (await protectPR({ lifecycle: lifecycle(remote, parent.headSha) }, this.currentRedactor())).lifecycle;
+            const safe = (await protectPR({ lifecycle: lifecycle(remote, parent.repairedHeadSha || parent.headSha) }, this.currentRedactor())).lifecycle;
+            parent.lifecycle = safe;
             const knownFailure = repairFailure(safe);
             if (!knownFailure) throw failure(409, 'No known pull request lifecycle failure to repair.');
             entry = await this.repairBegin(parent, scope, args, target, knownFailure);

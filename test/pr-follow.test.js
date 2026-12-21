@@ -393,6 +393,29 @@ test('S8 blocking review threads are surfaced, dispatched once and merge resumes
   assert.equal((await c.sessions.pollFollows())[0].state, 'merged');
 });
 
+test('S8 failed CI on repaired head outranks stale review and carries both unresolved threads', async t => {
+  const c = await mergeHarness(t);
+  c.sessions.worktree = {};
+  const repaired = 'b'.repeat(40);
+  await c.sessions.store.prWrite((await c.sessions.store.prEntries()).map(item => item.id === c.parent.id ? { ...item, repairedHeadSha: repaired } : item));
+  c.state.gates = { ...gates(), headSha: repaired, ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true, headSha: repaired }], reviews: [{ id: '2', author: 'reviewer', state: 'CHANGES_REQUESTED', headSha }], gateBlockers: ['changes_requested'], blockingThreads: true, threads: [{ id: 'PRRT_banner', path: 'edge/banner.js', body: 'Add banner.js' }, { id: 'PRRT_slow', body: 'Remove slow test' }] };
+  c.advance();
+  const result = await c.sessions.pollFollows();
+  assert.equal(result[0].blocker, 'checks_failing');
+  assert.equal(result[0].nextAction, 'repair');
+  assert.equal(result[0].observedHeadSha, repaired);
+  assert.match(c.adapter.calls.at(-1).task, /checks_failing.*PRRT_banner.*Add banner.js.*PRRT_slow/s);
+  assert.match(c.adapter.calls.at(-1).task, /Missing files can be added/);
+  assert.equal((await c.follow()).threads.length, 2);
+  c.adapter.calls.at(-1).cb({ type: 'result', text: 'Repaired CI' });
+  await tick();
+  c.state.gates = { ...c.state.gates, ci: 'passing', checks: [{ name: 'test', state: 'passing', required: true, headSha: repaired }] };
+  c.advance();
+  const after = await c.sessions.pollFollows();
+  assert.equal(after[0].blocker, 'blocking_threads');
+  assert.equal(after[0].threadId, 'PRRT_banner');
+});
+
 test('M-19 Alice automatic merge shares explicit request IDs and dispatches once at the tested head', async t => {
   const c = await mergeHarness(t);
   c.advance();

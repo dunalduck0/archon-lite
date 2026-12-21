@@ -110,6 +110,35 @@ test('M-38 fixed Git commit and push use the original scratch author and exact t
   await assert.rejects(denied.push({ ...scope(bob), repository: ar, credential: async () => ({ token: 'private-grant' }) }, input), e => e.status === 403);
 });
 
+test('S8 worktree sync merges only the configured main and preserves clean replay', async t => {
+  const root = await temp(t); const sourcePath = await source(root, 'source', ar);
+  const calls = [];
+  const worktree = createWorktree({ root: join(root, 'worktrees'), sources: { [ar]: sourcePath }, docker: fake(), gitPush: async (name, args, options) => {
+    calls.push([name, args, options]);
+    const remote = args.indexOf(`https://github.com/${ar}.git`);
+    assert.notEqual(remote, -1);
+    const mapped = args.map((arg, index) => index === remote ? sourcePath : arg);
+    const result = spawnSync(name, mapped, { encoding: 'utf8' });
+    return { code: result.status, stdout: result.stdout, stderr: result.stderr };
+  } });
+  const actor = { ...scope(), credential: async () => ({ token: 'private-grant', scopes: ['repo'] }) };
+  const allocation = await worktree.allocate(actor);
+  const initial = git(allocation.path, 'rev-parse', 'HEAD');
+  git(sourcePath, 'branch', '-M', 'main');
+  await writeFile(join(sourcePath, 'base.js'), 'module.exports = "base";\n');
+  git(sourcePath, 'add', 'base.js'); git(sourcePath, 'commit', '-qm', 'base advance');
+  const base = git(sourcePath, 'rev-parse', 'HEAD');
+  await assert.rejects(worktree.sync(actor, { base: 'other' }), error => error.status === 400);
+  const result = await worktree.sync(actor, { base: 'main' });
+  assert.notEqual(result.headSha, initial);
+  assert.equal(git(allocation.path, 'rev-parse', 'HEAD^1'), initial);
+  assert.equal(git(allocation.path, 'rev-parse', 'HEAD^2'), base);
+  assert.equal((await worktree.sync(actor, { base: 'main' })).headSha, result.headSha);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0][1].at(-1), 'refs/heads/main');
+  assert.equal(JSON.stringify(calls).includes('private-grant'), false);
+});
+
 test('M-28 independent retained trees from configured source only; mismatch, escaping links and cross-run binding fail', async t => {
   const root = await temp(t);
   const aliceSource = await source(root, 'alice', ar);

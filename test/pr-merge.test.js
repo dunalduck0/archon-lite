@@ -17,6 +17,16 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 const tools = call => Object.fromEntries(call.tools.map(tool => [tool.name, tool.handler]));
 const controlled = () => ({ calls: [], select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { const call = { task, cb, actor, tools }; this.calls.push(call); return { cancel() { call.cancelled = true; } }; } });
 const ready = () => ({ state: 'open', headSha: head, ci: 'passing', checks: [{ name: 'test', state: 'passing', required: true }], reviews: [{ author: 'reviewer', state: 'APPROVED' }], reviewRequests: [], gateBlockers: [], blockingThreads: false, mergeable: true, mergeableState: 'clean' });
+
+test('S8 a stale changes-requested review does not override current CI failure or current approval', async t => {
+  const github = remote(); const c = await setup(t, github); const call = tools(c.adapter.calls[0]);
+  github.state.status = { ...ready(), ci: 'failing', checks: [{ name: 'test', state: 'failing', required: true }], reviews: [{ id: '2', author: 'reviewer', state: 'CHANGES_REQUESTED', headSha: 'b'.repeat(40) }], gateBlockers: ['changes_requested'] };
+  const failed = await call.pr_merge({ intentId: c.opened.id, requestId: 'stale', headSha: head });
+  assert.deepEqual(failed.gateBlockers, ['checks_failing', 'review_unknown']);
+  github.state.status = { ...ready(), reviews: [{ id: '2', author: 'reviewer', state: 'CHANGES_REQUESTED', headSha: 'b'.repeat(40) }, { id: '3', author: 'reviewer', state: 'APPROVED', headSha: head }], gateBlockers: ['changes_requested'] };
+  const approved = await call.pr_merge({ intentId: c.opened.id, requestId: 'stale', headSha: head });
+  assert.equal(approved.state, 'confirmed');
+});
 const remote = () => {
   const state = { status: ready(), calls: [], found: undefined, loss: false, remote: false, mergedSha: merged };
   return { state, async open(value) { return { number: 3, url: `https://github.com/${value.repository}/pull/3` }; },

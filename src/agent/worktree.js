@@ -573,6 +573,35 @@ export function createWorktree(options = {}) {
       return { headSha: input.headSha, branch: input.branch, repository: value.repository };
     } finally { if (inFlight.get(key) === running) inFlight.delete(key); }
   }
+  async function sync(scope, input) {
+    if (!object(input) || Object.keys(input).some(key => key !== 'base') || input.base !== 'main') throw fail(400, 'Invalid worktree base.');
+    const generation = scope?.generation || 0; const value = binding(scope);
+    await active(scope, generation);
+    const allocation = await allocate(scope); const key = keyFor(scope);
+    if (inFlight.has(key)) throw fail(409, 'A worktree operation is already active.');
+    const running = { generation }; inFlight.set(key, running);
+    try {
+      let grant;
+      try { grant = await scope?.credential?.(); } catch { throw fail(503, 'GitHub base authorization is unavailable; sign in again.'); }
+      if (typeof grant === 'string') grant = { token: grant };
+      if (!grant?.token || grant.scopes && !grant.scopes.includes('repo') && !grant.scopes.includes('public_repo')) throw fail(503, 'GitHub base authorization is unavailable; sign in again.');
+      const env = { ...gitEnv, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader', GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${grant.token}`).toString('base64')}` };
+      const fetched = await gitPush('git', ['-C', allocation.path, '-c', 'core.hooksPath=/dev/null', 'fetch', '--no-tags', '--no-recurse-submodules', `https://github.com/${value.repository}.git`, 'refs/heads/main'], { env, timeout: 30000 });
+      if (fetched.code !== 0) throw fail(503, 'GitHub base fetch is unavailable; do not retry blindly.');
+      await active(scope, generation);
+      if (inFlight.get(key) !== running) throw fail(409, 'Agent worktree scope is stale.');
+      const ancestor = await command('git', ['-C', allocation.path, 'merge-base', '--is-ancestor', 'FETCH_HEAD', 'HEAD']);
+      if (ancestor.code === 0) return { headSha: await gitHead(allocation.path) };
+      if (ancestor.code !== 1) throw fail(503, 'GitHub base ancestry is unavailable.');
+      if (await gitStatus(allocation.path)) throw fail(409, 'Worktree must be clean before syncing its base.');
+      const merged = await command('git', ['-C', allocation.path, '-c', 'core.hooksPath=/dev/null', '-c', `user.name=${value.actor.login}`, '-c', `user.email=${value.actor.id}+${value.actor.login}@users.noreply.github.com`, 'merge', '--no-ff', '--no-edit', 'FETCH_HEAD']);
+      if (merged.code !== 0) {
+        await command('git', ['-C', allocation.path, 'merge', '--abort']);
+        throw fail(409, 'GitHub base merge conflicts with the retained worktree; resolve it explicitly.');
+      }
+      return { headSha: await gitHead(allocation.path) };
+    } finally { if (inFlight.get(key) === running) inFlight.delete(key); }
+  }
   async function remoteHead(scope, input) {
     if (!object(input) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || !branch(input.branch)) throw fail(400, 'Invalid worktree push arguments.');
     const value = binding(scope);
@@ -620,7 +649,7 @@ export function createWorktree(options = {}) {
       }
     }
   }
-  return { bind: binding, allocate, ensure: allocate, read, list, edit, execute, commit, push, pushReady, remoteHead, cancel, recover, register: scope => registerWorktreeTools({ read, list, execute, edit, commit, push }, scope), operations: Object.keys(operations) };
+  return { bind: binding, allocate, ensure: allocate, read, list, edit, execute, commit, push, sync, pushReady, remoteHead, cancel, recover, register: scope => registerWorktreeTools({ read, list, execute, edit, commit, push }, scope), operations: Object.keys(operations) };
 }
 
 export function registerWorktreeTools(worktree, scope) {
