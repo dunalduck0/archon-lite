@@ -68,9 +68,9 @@ The owning session or its authorized automation publishes on behalf of the read-
 
 ## Ready and native review
 
-After the round is posted for the current head, require no review blockers, all applicable completion checks and a green required CI gate on the reviewed SHA. Then mark it Ready without waiting for Agent merge or native review. A keep-draft or do-not-mark-Ready instruction holds only this transition and the native review and merge that need it, never posting rounds, CI or any earlier step. Under that hold, verify the PR is still a draft at the expected head and report draft delivery complete.
+After the round is posted for the current head, require no review blockers, all applicable completion checks and a green required CI gate on the reviewed SHA. Then mark it Ready without waiting for Agent merge or native review.
 
-Without a hold, check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
+Check `gh pr view <number> --json headRefOid,isDraft` against the expected local head. If still draft, run `gh pr ready <number>`. Verify `headRefOid == expected_local_head` and `isDraft == false` before proceeding.
 
 - **Check whether GitHub started Copilot review.** Schedule a check about 30 seconds after marking Ready. Verify the remote head still matches the expected SHA. A queued or running Copilot Actions job or Copilot in `requested_reviewers` means a review is pending. Do not request another one.
 - **Request a missing review.** If no Copilot review covers the expected SHA and none is pending, run `gh api -X POST repos/{owner}/{repo}/pulls/{n}/copilot-code-review -H "X-GitHub-Api-Version: 2026-03-10"`. A `409 Conflict` means a review is pending. Only `422` or `404` from this POST permits skipping native review.
