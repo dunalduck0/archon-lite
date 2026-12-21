@@ -20,7 +20,7 @@ const handlers = tools => Object.fromEntries(tools.map(tool => [tool.name, tool.
 const controlled = () => ({ calls: [], select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { this.calls.push({ tools }); return { cancel() {} }; } });
 const setup = async (t, githubPR, shared = false) => {
   const directory = await temporary(t); const adapter = controlled();
-  const sessions = new Sessions(new Store(directory), adapter, { githubPR, shared, ...(shared ? { identity: { admitted: async () => true } } : {}) });
+  const sessions = new Sessions(new Store(directory), adapter, { githubPR, shared, ...(shared ? { identity: { admitted: async () => true }, policy: [{ id: 'alice', repository: 'owner/repo' }, { id: 'bob', repository: 'owner/repo' }] } : {}) });
   await sessions.init();
   const id = (await sessions.create(shared ? alice : undefined)).id;
   const run = await sessions.submit(id, 'task', undefined, shared ? alice : undefined);
@@ -37,7 +37,7 @@ test('U4 live PR menu observes linked CI without enabling repair or follow', asy
   };
   const c = await setup(t, github, true);
   c.sessions.store.prFollowClaim = async () => [];
-  const opened = await c.tools.pr_open({ ...args(), repository: 'dunalduck0/archon-lite-arena-c5', head: 'c5/test' });
+  const opened = await c.tools.pr_open({ ...args(), head: 'c5/test' });
   assert.equal((await c.sessions.listPullRequests(c.id, {}, alice))[0].ci, 'unknown');
   assert.equal(calls.length, 0);
   await c.sessions.listPullRequests(c.id, { live: true }, bob);
@@ -97,7 +97,7 @@ test('M-08 status binds Bob as reader but resolves only linked Alice grant and p
     async status(fields) { calls.push(['status', fields]); return { state: 'open', headSha: sha, ci: 'passing', checks: [{ name: 'test', state: 'passing', required: true }], reviews: [{ author: 'reviewer', state: 'APPROVED' }], reviewRequests: [{ login: 'requested' }], gateBlockers: [] }; }
   };
   const c = await setup(t, github, true);
-  const opened = await c.tools.pr_open({ ...args(), repository: 'dunalduck0/archon-lite-arena-c5', head: 'c5/test' });
+  const opened = await c.tools.pr_open({ ...args(), head: 'c5/test' });
   assert.equal(c.adapter.calls[0].tools.some(tool => tool.name === 'pr_status'), true);
   await c.sessions.claim(c.id, bob);
   await c.sessions.submit(c.id, 'queued', undefined, bob);

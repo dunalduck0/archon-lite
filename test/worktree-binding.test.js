@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { temporary } from './helpers.js';
+import { ServiceError } from '../src/store/common.js';
 
 test('M-28 shared run repository is immutable and worktree tools use original author scope', async t => {
   const directory = await temporary(t);
@@ -31,4 +32,29 @@ test('M-28 shared run repository is immutable and worktree tools use original au
   await sessions.claim(id, bob);
   const bobRun = await sessions.submit(id, 'bob', 'bob', bob);
   assert.equal(bobRun.repository, 'dunalduck2/archon-lite-arena-bob');
+});
+
+test('R1 task and PR writes refuse another repository and keep a selected session binding', async t => {
+  const directory = await temporary(t);
+  const alice = { id: '51274745', login: 'dunalduck0' };
+  const sessions = new Sessions(new Store(directory), { select: () => ({ mode: 'fixture' }), start() { return { cancel() {} }; } }, { shared: true, identity: { admitted: async () => true } });
+  const id = (await sessions.create(alice)).id;
+  await assert.rejects(sessions.submit(id, 'Work in repository dunalduck0/archon-lite-arena.', undefined, alice, 'dunalduck0/archon-lite-arena-c5'), error => error.status === 403 && /Selected repository.*archon-lite-arena-c5.*names.*archon-lite-arena/.test(error.message));
+  const run = await sessions.submit(id, 'Update src/file.js', undefined, alice, 'dunalduck0/archon-lite-arena-c5');
+  assert.equal(run.repository, 'dunalduck0/archon-lite-arena-c5');
+  assert.equal((await sessions.prScope(id, run.id, 0, alice)).repository, run.repository);
+  await assert.rejects(sessions.pullRequests.open({ requestId: 'r', repository: 'dunalduck0/archon-lite-arena', base: 'main', head: 'c5/test', headSha: 'a'.repeat(40), title: 'Wrong' }, await sessions.prScope(id, run.id, 0, alice)), error => error.status === 403 && /outside this run/.test(error.message));
+});
+
+test('S8 local push preflight failure is visible and does not create an unconfirmed remote push', async t => {
+  const directory = await temporary(t);
+  const alice = { id: '51274745', login: 'dunalduck0' };
+  const calls = [];
+  const worktree = { async pushReady() { throw new ServiceError(409, 'Worktree push requires a passing test on the exact commit. Run worktree_test after committing.'); }, async remoteHead() { throw new Error('must not read remote'); }, async push() { throw new Error('must not push'); } };
+  const sessions = new Sessions(new Store(directory), { select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { calls.push(tools); return { cancel() {} }; } }, { shared: true, identity: { admitted: async () => true }, worktree });
+  const id = (await sessions.create(alice)).id; const run = await sessions.submit(id, 'task', undefined, alice);
+  await assert.rejects(calls[0].find(tool => tool.name === 'worktree_push').handler({ headSha: 'a'.repeat(40), branch: 'c5/test' }), /passing test/);
+  const events = (await sessions.load(id)).runs[0].events;
+  assert(events.some(event => /Tool worktree_push: .*passing test/.test(event.text)));
+  assert(!events.some(event => /Git push .*pending/.test(event.text)));
 });

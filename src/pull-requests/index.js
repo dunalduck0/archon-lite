@@ -431,7 +431,7 @@ export class GitHubPR {
       if (!object(review) || typeof review.user?.login !== 'string' || !reviewState(review.state) || Object.hasOwn(review, 'commit_id') && review.commit_id !== null && !sha(review.commit_id)) throw unavailable();
       if (review.state === 'APPROVED' && (exactReview && !sha(review.commit_id) || sha(review.commit_id) && !sameSha(review.commit_id, value.headSha))) continue;
       if (review.state === 'COMMENTED' && latest.has(review.user.login)) continue;
-      latest.set(review.user.login, { author: review.user.login, state: review.state, ...(exactReview && sha(review.commit_id) ? { headSha: review.commit_id } : {}), ...(review.state === 'CHANGES_REQUESTED' && typeof review.body === 'string' && review.body ? { body: review.body } : {}) });
+      latest.set(review.user.login, { author: review.user.login, state: review.state, ...(Number.isSafeInteger(review.id) && review.id > 0 ? { id: String(review.id) } : {}), ...(sha(review.commit_id) ? { headSha: review.commit_id } : {}), ...(review.state === 'CHANGES_REQUESTED' && typeof review.body === 'string' && review.body ? { body: review.body } : {}) });
     }
     const reviews = [...latest.values()];
     const requests = page(rawRequests);
@@ -1280,6 +1280,7 @@ export class PullRequests {
   async open(input, scope) {
     const original = argumentsFor(input);
     if (!scope?.sessionId || !scope?.runId || !scope?.actor?.id) throw failure(403, 'Pull request runtime scope is required.');
+    if (scope.repository && scope.repository.toLowerCase() !== original.repository.toLowerCase()) throw failure(403, `Selected repository is ${scope.repository}; pull request repository ${original.repository} is outside this run.`);
     if (!this.store?.pullRequestsSupported) throw failure(503, 'Pull requests are unavailable for this Store.');
     if (typeof this.githubPR?.open !== 'function' && typeof this.githubPR?.find !== 'function') throw unavailable();
     const originalHash = hash(original);

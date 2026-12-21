@@ -35,7 +35,13 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       if (name === 'pr_merge' && ['confirmed', 'pending', 'blocked'].includes(result?.state)) await sessions.recordVerification?.(sessionId, runId, generation, actor, 'pr_merge', result.state);
       return result;
     }
-    catch (failure) { if (failure instanceof ServiceError) throw failure; throw error(503, 'Agent tool unavailable.'); }
+    catch (failure) {
+      if (failure instanceof ServiceError) {
+        if (name.startsWith('pr_')) await sessions.recordToolError?.(sessionId, runId, generation, actor, name, failure);
+        throw failure;
+      }
+      throw error(503, 'Agent tool unavailable.');
+    }
   };
   const discovery = (args, search = false) => operation('discovery', async () => {
     argumentsFor(args, search ? filters : [...filters, 'repository']);
@@ -100,7 +106,10 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
     tools.push(
       { name: 'pr_open', description: 'Open or reconcile a pull request for this run and exact head SHA; identical requests replay one intent.', parameters: { type: 'object', properties: { requestId: string, repository: string, base: string, head: string, headSha: string, title: string, body: string }, required: ['requestId', 'repository', 'base', 'head', 'headSha', 'title'], additionalProperties: false }, handler: args => operation('pr_open', async () => {
         const value = await sessions.pullRequests.open(args, await sessions.prScope(sessionId, runId, generation, actor));
-        if (value.pr?.number) await sessions.recordStep(sessionId, runId, generation, actor, `PR #${value.pr.number} opened at ${value.headSha}.`);
+        if (value.pr?.number) {
+          await sessions.confirmPushFromPR?.(sessionId, runId, generation, actor, value);
+          await sessions.recordStep(sessionId, runId, generation, actor, `PR #${value.pr.number} opened at ${value.headSha}.`);
+        }
         return value;
       }) },
       { name: 'pr_observe', description: 'Explicitly observe CI for a linked current-session pull request and its exact head SHA; never opens or polls.', parameters: { type: 'object', properties: { intentId: string }, required: ['intentId'], additionalProperties: false }, handler: args => operation('pr_observe', async () => sessions.pullRequests.observe(args, await sessions.prObservationScope(sessionId, runId, generation, actor))) },
@@ -151,14 +160,17 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
     return { sessionId, runId, generation, actor, ...(run?.repository ? { repository: run.repository } : {}), active: () => scoped().then(() => true, () => false) };
     };
     tools.push(...register(worktree, scope).map(tool => ({ ...tool, handler: async args => {
-      if (tool.name === 'worktree_push' && sessions.worktreePush) return sessions.worktreePush(sessionId, runId, generation, actor, args);
       let result;
-      try { result = await tool.handler(args); }
+      try { result = tool.name === 'worktree_push' && sessions.worktreePush ? await sessions.worktreePush(sessionId, runId, generation, actor, args) : await tool.handler(args); }
       catch (failure) {
         if (tool.name === 'worktree_test' && failure instanceof ServiceError && failure.status === 503) await sessions.recordVerification?.(sessionId, runId, generation, actor, 'worktree_test', 'failed');
+        if (['worktree_push', 'worktree_test'].includes(tool.name)) await sessions.recordToolError?.(sessionId, runId, generation, actor, tool.name, failure);
         throw failure;
       }
-      if (tool.name === 'worktree_test' && Number.isInteger(result?.code)) await sessions.recordVerification?.(sessionId, runId, generation, actor, 'worktree_test', result.code === 0 ? 'passed' : 'failed');
+      if (tool.name === 'worktree_test' && Number.isInteger(result?.code)) {
+        await sessions.recordVerification?.(sessionId, runId, generation, actor, 'worktree_test', result.code === 0 ? 'passed' : 'failed');
+        if (result.code !== 0) await sessions.recordToolError?.(sessionId, runId, generation, actor, tool.name, error(409, `Worktree tests exited with code ${result.code}. Fix the failure and rerun the exact commit.`));
+      }
       if (tool.name === 'worktree_edit' || tool.name === 'worktree_commit') await sessions.recordVerification?.(sessionId, runId, generation, actor, 'worktree_test', 'unknown');
       return result;
     } })));

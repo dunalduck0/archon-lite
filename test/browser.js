@@ -220,7 +220,7 @@ try {
   const github = createPRSimulator();
   const sharedStore = new Store(join(root, 'shared'));
   sharedStore.prFollowClaim = async () => undefined;
-  sharedSessions = new Sessions(sharedStore, { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author, tools) { calls.push({ task, cb, author, tools }); return { cancel() {} }; } }, { shared: true, identity, githubPR: github });
+  sharedSessions = new Sessions(sharedStore, { select: () => ({ mode: 'fixture', reason: 'explicit fixture' }), start(task, cb, author, tools) { calls.push({ task, cb, author, tools }); return { cancel() {} }; } }, { shared: true, identity, githubPR: github, policy: [{ id: 'alice', repository: 'owner/repo' }, { id: 'bob', repository: 'owner/repo' }] });
   sharedSessions.artifacts.baseDirectory = join(root, 'sdk');
   sharedServer = await listen({ sessions: sharedSessions, identity, host: '127.0.0.1', port: 0, ephemeral: true });
   const sharedOrigin = `http://127.0.0.1:${sharedServer.address().port}`;

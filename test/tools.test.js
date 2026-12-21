@@ -268,6 +268,7 @@ test('A-03 A-10 T-09 Fixture and injected SDK register and execute identical sco
   const sdk = { async start() {}, async createSession(value) { config = value; return { async sendAndWait() {
     const tools = handlers(config.tools);
     const note = await tools.session_note({ requestId: 'sdk', text: 'sdk note' });
+    assert.deepEqual(await tools.pr_open({ requestId: 'invalid' }), { error: 'Invalid pull request fields or head SHA.', status: 400 });
     return { data: { content: note.text } };
   } }; } };
   const sessions = new Sessions(store, createAdapter({ mode: 'sdk', sdk }));

@@ -212,7 +212,7 @@ test('M-12 protected PR list bounds, stored lifecycle and revocation without rem
     async status() { remote.push('status'); return { state: 'open', headSha: 'a'.repeat(40), ci: 'passing', checks: [{ name: '<img src=x> ghp_1234567890abcdefghijklmnopqrstuvwxyz', state: 'passing', required: true }], reviews: [{ author: '<script>review</script>', state: 'APPROVED' }], reviewRequests: [{ login: 'requested' }, { name: '<b>team</b>', type: 'team' }], gateBlockers: ['review_requested', 'private blocker'] }; }
   };
   const adapter = { select: () => ({ mode: 'fixture' }), start(task, cb, actor, tools) { calls.push(tools); return { cancel() {} }; } };
-  const sessions = new Sessions(new Store(await temporary(t)), adapter, { shared: true, identity, githubPR: github });
+  const sessions = new Sessions(new Store(await temporary(t)), adapter, { shared: true, identity, githubPR: github, policy: [{ id: 'alice', repository: 'owner/repo' }, { id: 'bob', repository: 'owner/repo' }] });
   const id = (await sessions.create(alice)).id;
   const foreign = (await sessions.create(bob)).id;
   await sessions.submit(id, 'task', undefined, alice);

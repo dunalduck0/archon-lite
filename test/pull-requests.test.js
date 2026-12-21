@@ -23,7 +23,7 @@ const controlled = () => ({ calls: [], select: () => ({ mode: 'fixture' }), star
 const setup = async (t, githubPR, shared = false) => {
   const directory = await temporary(t);
   const adapter = controlled();
-  const sessions = new Sessions(new Store(directory), adapter, { githubPR, shared, ...(shared ? { identity: { admitted: async () => true } } : {}) });
+  const sessions = new Sessions(new Store(directory), adapter, { githubPR, shared, ...(shared ? { identity: { admitted: async () => true }, policy: [{ id: 'alice', repository: 'owner/repo' }, { id: 'bob', repository: 'owner/repo' }] } : {}) });
   await sessions.init();
   const id = (await sessions.create(shared ? alice : undefined)).id;
   const run = await sessions.submit(id, 'task', undefined, shared ? alice : undefined);
@@ -43,7 +43,7 @@ const liveFixture = (handler = () => undefined) => {
     const override = await handler(url, options);
     if (override !== undefined) return override;
     if (url.includes('/git/ref/heads/')) return { ok: true, status: 200, json: async () => liveRef() };
-    if (url.includes('/check-runs')) return { ok: true, status: 200, json: async () => ({ check_runs: [{ head_sha: sha, status: 'completed', conclusion: 'success' }] }) };
+    if (url.includes('/check-runs')) return { ok: true, status: 200, json: async () => ({ check_runs: [{ name: 'test', head_sha: sha, status: 'completed', conclusion: 'success' }] }) };
     if (url.includes('/pulls?')) return { ok: true, status: 200, json: async () => [livePR()] };
     return { ok: true, status: 200, json: async () => livePR() };
   } });
@@ -156,6 +156,20 @@ test('production GitHub find refuses redirects, malformed or unsafe links and am
   const absent = liveFixture(url => url.includes('/pulls?') ? liveResponse([livePR(3, { body: '' })]) : undefined);
   assert.equal((await absent.github.find(liveValue())).matches.length, 1);
   assert.equal((await absent.github.find(liveValue({ body: 'different' }))).matches.length, 0);
+});
+
+test('S8B GitHub status retains distinct review IDs and commits for current and stale feedback', async () => {
+  let id = 2;
+  const fixture = liveFixture(url => {
+    if (url.includes('/reviews?')) return liveResponse([{ id, user: { login: 'reviewer' }, state: 'CHANGES_REQUESTED', commit_id: sha, body: 'same wording' }]);
+    if (url.includes('/requested_reviewers')) return liveResponse({ users: [], teams: [] });
+  });
+  const first = await fixture.github.status(liveValue());
+  assert.equal(first.reviews[0].id, '2'); assert.equal(first.reviews[0].headSha, sha);
+  id = 3;
+  const second = await fixture.github.status(liveValue());
+  assert.equal(second.reviews[0].id, '3'); assert.equal(second.reviews[0].headSha, sha);
+  assert.equal(first.reviews[0].id, '2');
 });
 
 test('production GitHub observation only uses the linked exact SHA and never carries stale green', async () => {

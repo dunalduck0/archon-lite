@@ -1,7 +1,7 @@
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
-import { sdkFileID } from '../store/common.js';
+import { sdkFileID, ServiceError } from '../store/common.js';
 
 const failure = 'Agent execution failed. Please retry with a new task.';
 const timeout = (promise, ms = 15000) => {
@@ -154,13 +154,21 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
           if (stopped) return;
           if (requested !== undefined && !sdkFileID(requested)) throw new Error('invalid SDK session ID');
           if (options?.requireSession && requested === undefined) { send({ type: 'failure', text: 'Copilot SDK unavailable: original durable session was not found.' }); return; }
+          const sdkTools = tools?.map(tool => {
+            if (!/^(?:worktree_|pr_)/.test(tool.name)) return tool;
+            return { ...tool, handler: async args => {
+              try { return await tool.handler(args); }
+              catch (error) { if (error instanceof ServiceError) return { error: error.message, status: error.status }; throw error; }
+            } };
+          });
+          if (sdkTools && tools.generation !== undefined) sdkTools.generation = tools.generation;
           const config = {
-            streaming: true, availableTools: tools ? tools.map(tool => `custom:${tool.name}`) : [], excludedTools: tools ? ['builtin:*', 'mcp:*'] : ['builtin:*', 'mcp:*', 'custom:*'], ...(tools ? { tools } : {}), onPermissionRequest: request => {
+            streaming: true, availableTools: tools ? tools.map(tool => `custom:${tool.name}`) : [], excludedTools: tools ? ['builtin:*', 'mcp:*'] : ['builtin:*', 'mcp:*', 'custom:*'], ...(sdkTools ? { tools: sdkTools } : {}), onPermissionRequest: request => {
               const name = request?.toolName;
               if (request?.kind === 'custom-tool' && tools?.some(tool => name === tool.name || name === `custom:${tool.name}`)) return { kind: 'approve-once' };
               return { kind: 'reject' };
             },
-            systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}.${author?.id ? ` Current actor: ${author.login || author.id} (ID: ${author.id}).` : ''} Use worktree tools for this run's repository and PR tools only for this run's linked PRs. Do not search unrelated sessions unless requested, or report another session's PR as this run's result. Do not perform external actions outside these tools.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
+            systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}.${author?.id ? ` Current actor: ${author.login || author.id} (ID: ${author.id}).` : ''} Use worktree tools for this run's repository and PR tools only for this run's linked PRs. After committing worktree edits, run worktree_test on the exact commit before worktree_push; if a tool returns an error, report its actual reason and fix it before retrying. Do not search unrelated sessions unless requested, or report another session's PR as this run's result. Do not perform external actions outside these tools.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
           };
           if (requested) {
             retirementKey = requested;

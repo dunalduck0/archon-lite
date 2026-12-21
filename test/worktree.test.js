@@ -237,6 +237,7 @@ test('M-29 production Docker arguments are fixed and reject root/unsafe configur
   const calls = [];
   const adapter = createDockerAdapter({ command: async (...args) => { calls.push(args); return { code: 0, stdout: '' }; } });
   await adapter.run(['npm', 'test'], { name: 'c5-worktree-owned', id: 'owned', path: '/owned/tree' });
+  assert.equal(calls[0][2].timeout, 300000);
   assert.equal(calls[0][0], 'docker');
   assert(calls[0][1].includes('--network'));
   assert(calls[0][1].includes('/owned/tree:/workspace:rw'));

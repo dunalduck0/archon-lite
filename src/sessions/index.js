@@ -40,7 +40,7 @@ const finishVerification = events => {
   const test = verification(events, 'worktree_test');
   const merge = verification(events, 'pr_merge');
   if (test === 'failed') return { state: 'failed', reason: 'Worktree tests failed; fix and rerun the test before claiming success.' };
-  if (test === 'unknown') return { state: 'blocked', reason: 'Worktree edits were not verified by a passing test.' };
+  if (test === 'unknown') return { state: 'blocked', reason: 'Worktree edits were not verified by a passing test. Run worktree_test after committing, then retry worktree_push.' };
   if (merge === 'blocked') return { state: 'blocked', reason: 'GitHub merge is blocked; review the stored gate blockers.' };
   if (merge === 'pending') return { state: 'blocked', reason: 'GitHub merge outcome is unconfirmed; reconcile before claiming success.' };
   if (pendingPush(events)) return { state: 'blocked', reason: 'GitHub push outcome is unconfirmed; reconcile or restore GitHub access before claiming success.' };
@@ -52,6 +52,15 @@ const taskRepository = (policy, actor, value) => {
   const expected = policy.target(actor, value);
   if (!expected) throw new ServiceError(403, 'Task repository is outside the author scratch repository.');
   return expected;
+};
+const namedRepository = task => {
+  const explicit = [
+    ...task.matchAll(/https?:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/gi),
+    ...task.matchAll(/(?:repository|repo)\s*[:=]?\s*([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/gi)
+  ].map(match => match[1].replace(/[.]+$/, ''));
+  const bare = [...task.matchAll(/(?:^|[\s("'`])([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?=$|[\s,.;:)"'`])/gi)].map(match => match[1].replace(/[.]+$/, '')).filter(name => !/\.(?:[cm]?js|ts|json|md|ya?ml|css|html|txt)$/i.test(name));
+  const names = [...explicit, ...bare];
+  return names.find(name => name.split('/').every(part => part !== '.' && part !== '..' && !part.startsWith('.') && !part.endsWith('.')));
 };
 
 export class Sessions {
@@ -124,14 +133,36 @@ export class Sessions {
     if (!this.shared || !this.worktree || !follow?.sessionId || !follow.runId || !follow.actor?.id || !['checks_failing', 'changes_requested'].includes(follow.blocker) && !(follow.blocker === 'blocking_threads' && typeof instruction === 'string' && instruction.trim())) return false;
     if (this.capacity.running.size >= this.capacity.limit()) return false;
     await this.actor(follow.actor);
-    const marker = `PR feedback ${follow.id}: ${follow.blocker} ${follow.observedHeadSha || follow.headSha}.${instruction ? ` ${taskHash(instruction)}` : ''}`;
+    const original = runFor(await this.store.raw(follow.sessionId, true), follow.runId);
+    if (original.author?.id !== follow.actor.id) return false;
+    const head = follow.observedHeadSha || follow.headSha;
+    if (follow.blocker === 'changes_requested' && follow.reviewId && follow.reviewHeadSha && head && follow.reviewHeadSha.toLowerCase() !== head.toLowerCase()) return false;
+    const marker = `PR feedback ${follow.id}: ${follow.blocker} ${head}${follow.reviewId ? ` ${follow.reviewId}` : ''}.${instruction ? ` ${taskHash(instruction)}` : ''}`;
     const pending = this.store.prPending ? (await this.store.prPending()).some(entry => entry.operation === 'pr_repair' && entry.sessionId === follow.sessionId && entry.runId === follow.runId && entry.state === 'pending' && entry.failure === follow.blocker) : false;
+    let attempts = 0;
+    if (this.store.prReaderAccess) await this.store.prReaderAccess({ sessionId: follow.sessionId, runId: follow.runId, generation: follow.generation || 0, actor: follow.actor, shared: true }, data => {
+      attempts = data.entries.filter(entry => entry.operation === 'pr_repair' && entry.intentId === follow.intentId && entry.attempted === true && entry.prUrl === follow.pr?.url).length;
+    });
+    if (attempts >= 3 && this.store.prFollowAccess) {
+      const current = runFor(await this.store.raw(follow.sessionId, true), follow.runId);
+      if (current.state === 'waiting' && current.followId === follow.id && !current.events.some(event => event.text === marker)) {
+        const scope = { sessionId: follow.sessionId, runId: follow.runId, generation: follow.generation || 0, actor: follow.actor, shared: true, checkAdmission: this.identity?.store === this.store ? true : () => this.actor(follow.actor) };
+        await this.store.prFollowAccess(scope, async data => {
+          const item = data.follows?.find(value => value.id === follow.id);
+          if (item && item.blocker !== 'attempt_limit') { item.state = 'blocked'; item.blocker = 'attempt_limit'; item.nextAction = 'stop'; item.dueAt = null; await data.save(); }
+        });
+      }
+    }
     let dispatch;
     await this.store.change(follow.sessionId, session => {
       const run = runFor(session, follow.runId);
       if (run.state !== 'waiting' || run.followId !== follow.id || (run.generation || 0) !== (follow.generation || 0) || run.author?.id !== follow.actor.id) return;
-      if (run.events.some(event => event.text === marker) && !pending || run.events.filter(event => event.text?.startsWith(`PR feedback ${follow.id}:`)).length >= 3) return;
+      if (run.events.some(event => event.text === marker) && !pending) return;
       if (session.runs.some(item => item.state === 'active')) return;
+      if (attempts >= 3 || run.events.filter(event => event.text?.startsWith(`PR feedback ${follow.id}:`)).length >= 3) {
+        run.state = 'blocked'; run.blocker = 'attempt_limit'; run.reason = 'Three automatic pull request repair attempts were used. A fourth repair requires an explicit operator decision.';
+        return;
+      }
       if (!run.events.some(event => event.text === marker)) run.events.push({ seq: run.events.length + 1, type: 'progress', text: marker });
       run.state = 'active'; dispatch = run;
     });
@@ -322,7 +353,12 @@ export class Sessions {
     return { sessionId: id, runId, generation, actor, shared: this.shared, active, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}) };
   }
   async prScope(id, runId, generation, actor) {
-    return this.artifactScope(id, runId, generation, actor);
+    const scope = await this.artifactScope(id, runId, generation, actor);
+    if (this.shared) {
+      const run = runFor(await this.store.raw(id, true), runId);
+      if (run.repository) scope.repository = run.repository;
+    }
+    return scope;
   }
   async worktreeScope(id, runId, generation, actor) {
     await this.toolScope(id, runId, generation, actor);
@@ -353,7 +389,6 @@ export class Sessions {
       const run = runFor(session, runId);
       if ((run.generation || 0) !== generation || run.state !== 'active') throw new ServiceError(409, 'Agent tool scope is stale.');
       prior = pushState(run.events, key);
-      if (!prior) run.events.push({ seq: run.events.length + 1, type: 'progress', text: `Git push ${key}: pending.` });
     });
     const confirmed = () => ({ headSha: input.headSha, branch: input.branch, state: 'confirmed' });
     if (prior === 'confirmed') return confirmed();
@@ -362,10 +397,43 @@ export class Sessions {
       if (remote?.toLowerCase() === input.headSha.toLowerCase()) { await record('confirmed'); return confirmed(); }
       if (remote !== null) throw new ServiceError(409, 'GitHub push branch changed; reconcile before retrying.');
     }
+    if (this.worktree.pushReady) await this.worktree.pushReady(scope, input);
+    if (!prior) await record('pending');
     await safetyGate(this.store);
     const result = await this.worktree.push(scope, input);
     await record('confirmed');
     return { ...result, state: 'confirmed' };
+  }
+  async confirmPushFromPR(id, runId, generation, actor, value) {
+    if (!value?.pr?.number || !value.headSha || !value.head) return;
+    const run = runFor(await this.store.raw(id, true), runId);
+    if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || run.repository && run.repository !== value.repository) return;
+    const key = pushKey({ headSha: value.headSha, branch: value.head });
+    if (pushState(run.events, key) !== 'pending') return;
+    await this.store.change(id, session => {
+      const current = runFor(session, runId);
+      if ((current.generation || 0) !== generation || current.state !== 'active') return;
+      current.events.push({ seq: current.events.length + 1, type: 'progress', text: `Git push ${key}: confirmed.` });
+    });
+  }
+  async reconcilePushes(id, runId, generation, actor) {
+    if (!this.store.pullRequestsSupported || !this.store.prReaderAccess) return;
+    const current = runFor(await this.store.raw(id, true), runId);
+    if (!pendingPush(current.events)) return;
+    let entries = [];
+    await this.store.prReaderAccess({ sessionId: id, actor, shared: this.shared }, data => {
+      entries = data.entries.filter(entry => entry.operation === 'pr_open' && entry.sessionId === id && entry.runId === runId && entry.actor?.id === actor?.id && entry.pr?.number);
+    });
+    for (const entry of entries) await this.confirmPushFromPR(id, runId, generation, actor, { ...entry, headSha: entry.repairedHeadSha || entry.headSha });
+  }
+  async recordToolError(id, runId, generation, actor, name, failure) {
+    if (!(failure instanceof ServiceError)) return;
+    const text = `Tool ${name}: ${await sanitized(failure.message, this.redactor)}`;
+    await this.store.change(id, session => {
+      const run = runFor(session, runId);
+      if ((run.generation || 0) !== generation || this.shared && run.author?.id !== actor?.id || !['active', 'waiting'].includes(run.state) || run.events.some(event => event.text === text)) return;
+      run.events.push({ seq: run.events.length + 1, type: 'progress', text });
+    });
   }
   async prFollow(id, runId, generation, actor, input) {
     if (!validId(id) || !validId(runId)) throw new ServiceError(400, 'Invalid session or run ID.');
@@ -517,7 +585,12 @@ export class Sessions {
     if (typeof task !== 'string' || !task.trim() || task.length > 4000) throw new ServiceError(400, 'Task must contain 1–4000 characters.');
     if (requestId !== undefined && (typeof requestId !== 'string' || !validId(requestId))) throw new ServiceError(400, 'Invalid request ID.');
     if (this.shared) actor = await this.actor(actor);
-    const target = this.shared ? taskRepository(this.policy, actor, repository) : repository === undefined ? undefined : (() => { throw new ServiceError(403, 'Standalone task repository is not configured.'); })();
+    const current = await this.store.raw(id, true);
+    const selected = current.runs.find(run => run.repository && (!this.shared || run.author?.id === actor.id))?.repository;
+    if (this.shared && selected && repository !== undefined && (typeof repository !== 'string' || selected.toLowerCase() !== repository.toLowerCase())) throw new ServiceError(403, `Session repository is ${selected}; requested ${repository} is outside the selected repository.`);
+    const target = this.shared ? taskRepository(this.policy, actor, repository === undefined ? selected : repository) : repository === undefined ? undefined : (() => { throw new ServiceError(403, 'Standalone task repository is not configured.'); })();
+    const named = target && namedRepository(task);
+    if (named && named.toLowerCase() !== target.toLowerCase()) throw new ServiceError(403, `Selected repository is ${target}; the task names ${named}. Choose that repository explicitly or change the task.`);
     const hash = taskHash(task);
     const safeTask = await sanitized(task, this.redactor);
     if (requestId) {
@@ -595,6 +668,7 @@ export class Sessions {
             await this.artifacts.registerSDK({ sessionId: id, runId: run.id, generation, actor: this.shared ? run.author : standalone, shared: this.shared, active: () => this.active.get(key)?.generation === generation, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(run.author) } : {}) }, event.id);
             return;
           }
+          if (event.type === 'result' && this.active.get(key) === placeholder) await this.reconcilePushes(id, run.id, generation, actor);
           await this.store.change(id, session => {
             const current = runFor(session, run.id);
             if (this.active.get(key) !== placeholder) return;

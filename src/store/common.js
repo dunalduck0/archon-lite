@@ -205,19 +205,22 @@ export function followOutcome(follow, lifecycle, failures, now) {
   const timestamp = new Date(followTime(now)).toISOString();
   const state = lifecycle?.state;
   const blockers = lifecycle?.gateBlockers || [];
-  const blocker = state === 'merged' ? null : state === 'head_changed' ? 'head_changed' : state === 'draft' || state === 'closed' ? 'pr_not_open' : blockers.includes('reviewer_ineligible') ? 'reviewer_ineligible' : blockers.includes('changes_requested') ? 'changes_requested' : blockers.includes('checks_failing') ? 'checks_failing' : blockers.includes('blocking_threads') ? 'blocking_threads' : blockers.find(item => item === 'checks_pending') || blockers[0] || (state === 'unknown' ? 'unavailable' : null);
+  const review = lifecycle?.reviews?.find(item => item.state === 'CHANGES_REQUESTED');
+  const head = lifecycle?.headSha;
+  const staleReview = review?.id && review.headSha && head && review.headSha.toLowerCase() !== head.toLowerCase();
+  const blocker = state === 'merged' ? null : state === 'head_changed' ? 'head_changed' : state === 'draft' || state === 'closed' ? 'pr_not_open' : blockers.includes('reviewer_ineligible') ? 'reviewer_ineligible' : blockers.includes('changes_requested') ? (staleReview ? 'review_pending' : 'changes_requested') : blockers.includes('checks_failing') ? 'checks_failing' : blockers.includes('blocking_threads') ? 'blocking_threads' : blockers.find(item => item === 'checks_pending') || blockers[0] || (state === 'unknown' ? 'unavailable' : null);
   const unavailable = state === 'unknown' || blocker === 'unavailable';
   const attempts = unavailable ? failures + 1 : 0;
   const dueAt = new Date(followTime(now) + (unavailable ? followBackoff(attempts) : 30000)).toISOString();
   const nextAction = blocker === 'revoked' ? 'signin' : blocker === 'reviewer_ineligible' || blocker === 'review_unknown' || blocker === 'review_requested' || blocker === 'review_pending' ? 'review' : blocker === 'unavailable' ? 'retry' : blocker === 'pr_not_open' ? 'stop' : blocker === 'checks_failing' ? 'repair' : blocker === 'changes_requested' ? 'review_feedback' : blocker === 'out_of_scope' ? 'narrow_scope' : blocker === 'unresolvable' ? 'resolve_blocker' : 'wait';
-  return { follow: { ...follow, observedHeadSha: lifecycle?.observedHeadSha || (state !== 'unknown' && lifecycle?.headSha) || follow.observedHeadSha || follow.headSha, dueAt: state === 'merged' ? null : dueAt, state: state === 'merged' ? 'merged' : blocker && !['checks_pending', 'review_pending', 'review_requested', 'review_unknown', 'branch_unknown'].includes(blocker) ? 'blocked' : 'waiting', blocker, nextAction, observedAt: timestamp }, failures: attempts };
+  return { follow: { ...follow, ...(review?.id ? { reviewId: review.id } : {}), ...(review?.headSha ? { reviewHeadSha: review.headSha } : {}), observedHeadSha: lifecycle?.observedHeadSha || (state !== 'unknown' && lifecycle?.headSha) || follow.observedHeadSha || follow.headSha, dueAt: state === 'merged' ? null : dueAt, state: state === 'merged' ? 'merged' : blocker && !['checks_pending', 'review_pending', 'review_requested', 'review_unknown', 'branch_unknown'].includes(blocker) ? 'blocked' : 'waiting', blocker, nextAction, observedAt: timestamp }, failures: attempts };
 }
 export function protectFollow(value) {
   if (!value) return value;
-  const safe = Object.fromEntries(['id', 'sessionId', 'runId', 'intentId', 'requestId', 'pr', 'actor', 'generation', 'headSha', 'observedHeadSha', 'dueAt', 'state', 'blocker', 'nextAction', 'observedAt', 'createdAt', 'cancelledAt'].filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
+  const safe = Object.fromEntries(['id', 'sessionId', 'runId', 'intentId', 'requestId', 'pr', 'actor', 'generation', 'headSha', 'observedHeadSha', 'reviewId', 'reviewHeadSha', 'dueAt', 'state', 'blocker', 'nextAction', 'observedAt', 'createdAt', 'cancelledAt'].filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
   if (safe.actor) safe.actor = { id: safe.actor.id, ...(safe.actor.login ? { login: safe.actor.login } : {}) };
   if (safe.pr) safe.pr = { number: safe.pr.number, url: safe.pr.url };
-  if (safe.blocker !== undefined && !['head_changed', 'pr_not_open', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'reviewer_ineligible', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads', 'unavailable', 'revoked', 'out_of_scope', 'unresolvable'].includes(safe.blocker)) safe.blocker = null;
+  if (safe.blocker !== undefined && !['head_changed', 'pr_not_open', 'checks_pending', 'checks_failing', 'checks_unknown', 'review_pending', 'review_unknown', 'review_requested', 'reviewer_ineligible', 'changes_requested', 'branch_behind', 'branch_unknown', 'branch_blocked', 'blocking_threads', 'unavailable', 'revoked', 'out_of_scope', 'unresolvable', 'attempt_limit'].includes(safe.blocker)) safe.blocker = null;
   if (safe.nextAction !== undefined && !['wait', 'retry', 'signin', 'review', 'stop', 'repair', 'review_feedback', 'narrow_scope', 'resolve_blocker'].includes(safe.nextAction)) delete safe.nextAction;
   return safe;
 }
@@ -310,6 +313,8 @@ export async function protectPR(value, redactor = redact) {
         const author = await prName(item.author || item.login, redactor);
         if (author && prDecisions.includes(item.state)) {
           const review = { author, state: item.state };
+          if (typeof item.id === 'string' && /^[0-9]{1,20}$/.test(item.id)) review.id = item.id;
+          if (prSHA(item.headSha)) review.headSha = item.headSha;
           if (item.state === 'CHANGES_REQUESTED' && typeof item.body === 'string' && item.body.trim()) review.body = (await sanitized(item.body, redactor)).slice(0, 4000);
           safe.reviews.push(review);
         }

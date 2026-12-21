@@ -227,7 +227,7 @@ export function dockerArguments(args, context, { image = WORKTREE_IMAGE, memory 
   if (typeof image !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,199}$/.test(image) || !/^.+@sha256:[a-f0-9]{64}$/.test(image) || !/^\d{1,5}:\d{1,5}$/.test(uid) || uid.split(':').some(value => Number(value) === 0) || !/^\d{1,4}m$/.test(memory) || !/^\d+(\.\d+)?$/.test(cpus) || Number(cpus) <= 0 || !Number.isSafeInteger(pids) || pids < 1 || pids > 1024) throw fail(503, 'Worktree container configuration is unavailable.');
   return ['run', '--rm', '--name', context.name, '--label', `archon-lite-worktree=${context.id}`, '--user', uid, '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777', '--memory', memory, '--cpus', cpus, '--pids-limit', String(pids), '--workdir', '/workspace', '--env', 'HOME=/tmp', '--env', 'npm_config_cache=/tmp/npm-cache', '--env', 'GIT_CONFIG_COUNT=1', '--env', 'GIT_CONFIG_KEY_0=safe.directory', '--env', 'GIT_CONFIG_VALUE_0=/workspace', '--volume', `${context.path}:/workspace:rw`, image, ...args];
 }
-export function createDockerAdapter({ timeout = 120000, command: invoke = command, ...config } = {}) {
+export function createDockerAdapter({ timeout = 300000, command: invoke = command, ...config } = {}) {
   if (!Number.isSafeInteger(timeout) || timeout < 1 || timeout > 600000) throw fail(503, 'Worktree container configuration is unavailable.');
   return {
     async run(args, context) { return invoke('docker', dockerArguments(args, context, config), { timeout, env: process.env }); },
@@ -455,7 +455,8 @@ export function createWorktree(options = {}) {
       const result = await runner.run(args, { ...value, id: identifier(scope), name, operation, generation, scope, dockerArgs: dockerArguments(args, { ...value, id: identifier(scope), name }, options.container) });
       await active(scope, generation);
       if (inFlight.get(keyFor(scope)) !== running) throw fail(409, 'Agent worktree scope is stale.');
-      if (!result || result.timedOut) throw fail(503, 'Worktree execution timed out or is unavailable.');
+      if (result?.timedOut) throw fail(503, `Worktree ${operation} timed out. The operation was stopped; rerun it after resolving the timeout.`);
+      if (!result) throw fail(503, 'Worktree execution is unavailable.');
       if (result.code === null || typeof result.code !== 'number') throw fail(503, 'Worktree execution is unavailable.');
       if ([125, 126, 127].includes(result.code)) throw fail(503, 'Worktree container startup is unavailable.');
       if (operation === 'test' && result.code === 0) {
@@ -514,6 +515,14 @@ export function createWorktree(options = {}) {
       return { headSha: await gitHead(allocation.path) };
     } finally { if (inFlight.get(key) === running) inFlight.delete(key); }
   }
+  async function pushReady(scope, input) {
+    if (!object(input) || Object.keys(input).some(key => !['headSha', 'branch'].includes(key)) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || !branch(input.branch)) throw fail(400, 'Invalid worktree push arguments.');
+    const value = await allocate(scope);
+    if (await gitHead(value.path) !== input.headSha || await gitStatus(value.path)) throw fail(409, 'Worktree push requires the exact clean tested commit.');
+    const tested = await readFile(join(entry(scope), 'tested.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw fail(503, 'Worktree test evidence is unavailable.'); });
+    let evidence; try { evidence = tested && JSON.parse(tested); } catch { throw fail(503, 'Worktree test evidence is unavailable.'); }
+    if (evidence?.head !== input.headSha) throw fail(409, 'Worktree push requires a passing test on the exact commit. Run worktree_test after committing, then retry worktree_push.');
+  }
   async function push(scope, input) {
     if (!object(input) || Object.keys(input).some(key => !['headSha', 'branch'].includes(key)) || !/^[0-9a-f]{40,64}$/i.test(input.headSha || '') || !branch(input.branch)) throw fail(400, 'Invalid worktree push arguments.');
     const generation = scope?.generation || 0;
@@ -524,10 +533,7 @@ export function createWorktree(options = {}) {
     if (inFlight.has(key)) throw fail(409, 'A worktree operation is already active.');
     const running = { generation }; inFlight.set(key, running);
     try {
-      if (await gitHead(allocation.path) !== input.headSha || await gitStatus(allocation.path)) throw fail(409, 'Worktree push requires the exact clean tested commit.');
-      const tested = await readFile(join(entry(scope), 'tested.json'), 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw fail(503, 'Worktree test evidence is unavailable.'); });
-      let evidence; try { evidence = tested && JSON.parse(tested); } catch { throw fail(503, 'Worktree test evidence is unavailable.'); }
-      if (evidence?.head !== input.headSha) throw fail(409, 'Worktree push requires a passing test on the exact commit.');
+      await pushReady(scope, input);
       await active(scope, generation);
       let grant;
       try { grant = await scope?.credential?.(); } catch { throw fail(503, 'GitHub push authorization is unavailable; sign in again.'); }
@@ -591,12 +597,12 @@ export function createWorktree(options = {}) {
       }
     }
   }
-  return { bind: binding, allocate, ensure: allocate, read, list, edit, execute, commit, push, remoteHead, cancel, recover, register: scope => registerWorktreeTools({ read, list, execute, edit, commit, push }, scope), operations: Object.keys(operations) };
+  return { bind: binding, allocate, ensure: allocate, read, list, edit, execute, commit, push, pushReady, remoteHead, cancel, recover, register: scope => registerWorktreeTools({ read, list, execute, edit, commit, push }, scope), operations: Object.keys(operations) };
 }
 
 export function registerWorktreeTools(worktree, scope) {
   const tools = Object.keys(operations).map(name => ({
-    name: `worktree_${name}`, description: `Run fixed ${name} in the disposable non-root worktree container; no shell, paths or network.`, parameters: { type: 'object', properties: {}, additionalProperties: false },
+    name: `worktree_${name}`, description: `Run fixed ${name} in the disposable non-root worktree container; no shell, paths or network.${name === 'test' ? ' Run after committing the exact clean commit before worktree_push.' : ''}`, parameters: { type: 'object', properties: {}, additionalProperties: false },
     handler: async args => {
       if (!object(args) || Object.keys(args).length) throw fail(403, 'Worktree arguments are not allowed.');
       let value;
@@ -618,7 +624,7 @@ export function registerWorktreeTools(worktree, scope) {
   });
   if (typeof worktree.edit === 'function') tools.push(worktreeEdit(worktree, scope));
   for (const name of ['commit', 'push']) if (typeof worktree[name] === 'function') tools.push({
-    name: `worktree_${name}`, description: name === 'commit' ? 'Commit explicitly selected retained worktree paths under the verified GitHub author; no network.' : 'Push only the exact clean tested commit to a c5 branch in the original author scratch repository; no force.',
+    name: `worktree_${name}`, description: name === 'commit' ? 'Commit explicitly selected retained worktree paths under the verified GitHub author; no network. Run worktree_test after committing before pushing.' : 'Push only the exact clean tested commit to a c5 branch in the original author scratch repository; no force. Run worktree_test after committing before pushing.',
     parameters: name === 'commit' ? { type: 'object', properties: { message: { type: 'string' }, paths: { type: 'array', items: { type: 'string' } } }, required: ['message', 'paths'], additionalProperties: false } : { type: 'object', properties: { headSha: { type: 'string' }, branch: { type: 'string' } }, required: ['headSha', 'branch'], additionalProperties: false },
     handler: async args => {
       let value;

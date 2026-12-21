@@ -27,6 +27,48 @@ const setup = async (t, shared = true) => {
   return { directory, github, adapter, sessions, id, run, parent, scope };
 };
 
+test('S8B distinct review IDs on the same head dispatch separately and stale review commits wait', async t => {
+  const c = await setup(t);
+  c.sessions.worktree = {};
+  await c.sessions.prFollow(c.id, c.run.id, 0, alice, { intentId: c.parent.id, requestId: 'follow' });
+  const raw = await c.sessions.store.raw(c.id, true);
+  const follow = { ...raw.prFollows[0], actor: alice, blocker: 'changes_requested', reviewId: '2', reviewHeadSha: headSha };
+  assert.equal(await c.sessions.dispatchFeedback(follow), true);
+  c.adapter.calls[1].cb({ type: 'result', text: 'repair 2' });
+  await tick();
+  assert.equal(await c.sessions.dispatchFeedback(follow), false);
+  assert.equal(await c.sessions.dispatchFeedback({ ...follow, reviewId: '3' }), true);
+  c.adapter.calls[2].cb({ type: 'result', text: 'repair 3' });
+  await tick();
+  assert.equal(await c.sessions.dispatchFeedback({ ...follow, reviewId: '4', reviewHeadSha: 'b'.repeat(40) }), false);
+  const outcome = followOutcome(follow, { state: 'open', headSha: 'b'.repeat(40), reviews: [{ id: '3', state: 'CHANGES_REQUESTED', headSha }], gateBlockers: ['changes_requested'] }, 0);
+  assert.equal(outcome.follow.blocker, 'review_pending');
+  assert.equal(outcome.follow.reviewId, '3');
+  const entries = await c.sessions.store.prEntries();
+  for (let index = 0; index < 3; index++) entries.push({ id: `repair-${index}`, sessionId: c.id, runId: c.run.id, intentId: c.parent.id, operation: 'pr_repair', requestId: `repair-${index}`, prUrl: c.parent.pr.url, attempted: true, state: 'confirmed', createdAt: new Date().toISOString() });
+  await c.sessions.store.prWrite(entries);
+  assert.equal(await c.sessions.dispatchFeedback({ ...follow, reviewId: '4' }), false);
+  const limited = await c.sessions.store.raw(c.id, true);
+  assert.equal(limited.runs[0].blocker, 'attempt_limit');
+  assert.equal(limited.prFollows[0].blocker, 'attempt_limit');
+});
+
+test('U4 linked exact PR confirms its pending push without claiming another head', async t => {
+  const c = await setup(t);
+  const key = (await import('../src/store/common.js')).taskHash(JSON.stringify([headSha, args.head]));
+  await c.sessions.store.change(c.id, session => { session.runs[0].events = [{ seq: 1, type: 'progress', text: `Git push ${key}: pending.` }]; });
+  await c.sessions.confirmPushFromPR(c.id, c.run.id, 0, alice, { ...c.parent, headSha: 'b'.repeat(40) });
+  assert.equal((await c.sessions.load(c.id)).runs[0].events.length, 1);
+  assert.equal((await c.sessions.load(c.id)).runs[0].events.at(-1).text, `Git push ${key}: pending.`);
+  await c.sessions.confirmPushFromPR(c.id, c.run.id, 0, alice, c.parent);
+  assert.equal((await c.sessions.load(c.id)).runs[0].events.at(-1).text, `Git push ${key}: confirmed.`);
+  await c.sessions.confirmPushFromPR(c.id, c.run.id, 0, alice, c.parent);
+  assert.equal((await c.sessions.load(c.id)).runs[0].events.filter(event => event.text === `Git push ${key}: confirmed.`).length, 1);
+  await c.sessions.store.change(c.id, session => { session.runs[0].events = [{ seq: 1, type: 'progress', text: `Git push ${key}: pending.` }]; });
+  await c.sessions.reconcilePushes(c.id, c.run.id, 0, alice);
+  assert.equal((await c.sessions.load(c.id)).runs[0].events.at(-1).text, `Git push ${key}: confirmed.`);
+});
+
 test('M-16 enrolls linked original runs once, releases the model and FIFO, and fences late callbacks', async t => {
   const c = await setup(t);
   const input = { intentId: c.parent.id, requestId: 'follow' };
