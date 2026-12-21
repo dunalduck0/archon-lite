@@ -11,6 +11,8 @@ export interface FakeDockerStep {
   code?: number;
   /** Stays running this long (a `kill` of its name ends it). */
   sleepMs?: number;
+  /** For `run`: the container is only up (its name known to `kill`) after this long. */
+  startDelayMs?: number;
 }
 
 /** What each Docker subcommand answers; missing ones succeed silently. */
@@ -39,7 +41,9 @@ if (stateDir !== undefined && import.meta.main) {
   }
   if (command === "run") {
     const name = args[args.indexOf("--name") + 1] ?? "";
-    writeFileSync(join(stateDir, `${name}.pid`), String(process.pid));
+    const up = () => writeFileSync(join(stateDir, `${name}.pid`), String(process.pid));
+    if (step.startDelayMs) setTimeout(up, step.startDelayMs);
+    else up();
   }
   if (step.stdout) process.stdout.write(step.stdout);
   if (step.stderr) process.stderr.write(step.stderr);

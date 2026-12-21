@@ -11,6 +11,11 @@ export interface FakeGitScript {
   version?: string;
   /** A clone that leaves a partial worktree and git dir behind and never finishes (until killed). */
   hangOnClone?: boolean;
+  /**
+   * With hangOnClone: the clone also starts a helper process (as git does git-remote-https) that
+   * shares its output pipes and never ends on its own; its PID goes to <stateDir>/helper.pid.
+   */
+  helperOnClone?: boolean;
 }
 
 export interface FakeGitCall {
@@ -30,6 +35,10 @@ if (stateDir !== undefined && import.meta.main) {
       if (dir === undefined) continue;
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, "partial"), "a clone cut short\n");
+    }
+    if (script.helperOnClone) {
+      const helper = spawn(process.execPath, ["-e", "setTimeout(() => {}, 600_000)"], { stdio: "inherit", windowsHide: true });
+      writeFileSync(join(stateDir, "helper.pid"), String(helper.pid));
     }
     setTimeout(() => {}, 600_000);
   } else {

@@ -73,6 +73,8 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const CONTAINER_NAME = /^c1-dc-[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 /** The longest a helper call (info, ps, kill, rm) or a killed run's client may take. */
 const HELPER_TIMEOUT_MS = 30_000;
+/** How soon a kill that found no container (still starting) is tried again. */
+const KILL_RETRY_MS = 200;
 
 /** The runner for hosts without Docker (Windows, or ARCHON_DEVCONTAINER not `docker`): nothing ever runs. */
 export function createUnavailableRunner(): DevContainer {
@@ -233,22 +235,25 @@ export function createDockerRunner(options: DockerRunnerOptions = {}): DevContai
       child.stdout?.on("data", (chunk: Buffer) => output.add(chunk));
       child.stderr?.on("data", (chunk: Buffer) => output.add(chunk));
       let stopped: "timed-out" | "cancelled" | undefined;
+      let ended = false;
       let lastResort: NodeJS.Timeout | undefined;
-      const stop = (why: "timed-out" | "cancelled") => {
+      const stop = async (why: "timed-out" | "cancelled") => {
         if (stopped) return;
         stopped = why;
-        // Kill the container by its exact name; its client then exits and --rm removes it. A client
-        // that outlives the kill (the container was not up yet) is ended after the helper timeout.
-        void helper(["kill", name]);
+        // A client that outlives every kill is ended after the helper timeout.
         lastResort = setTimeout(() => child.kill("SIGKILL"), HELPER_TIMEOUT_MS);
+        // Kill the container by its exact name; its client then exits and --rm removes it. A kill
+        // that finds no container yet (it is still starting) is tried again until the client ends.
+        while (!ended && !(await helper(["kill", name])).ok && !ended) await new Promise((retry) => setTimeout(retry, KILL_RETRY_MS));
       };
-      const timer = setTimeout(() => stop("timed-out"), request.timeoutMs);
-      const onAbort = () => stop("cancelled");
+      const timer = setTimeout(() => void stop("timed-out"), request.timeoutMs);
+      const onAbort = () => void stop("cancelled");
       signal?.addEventListener("abort", onAbort, { once: true });
       const end = await new Promise<{ code: number | null; failed: boolean }>((resolve) => {
         child.once("error", () => resolve({ code: null, failed: true }));
         child.once("close", (code) => resolve({ code, failed: false }));
       });
+      ended = true;
       signal?.removeEventListener("abort", onAbort);
       clearTimeout(timer);
       clearTimeout(lastResort);

@@ -853,3 +853,58 @@ test("after a cancel the session is registered again: a late call of the cancell
     await agent.close();
   }
 });
+
+test("after a failed turn the session is registered again too: the failed turn's handlers never reach the next conversation's tools (C-04, A-31)", async () => {
+  const newGate = createGate();
+  const oldTool = recordingTool("read_file", () => "old run");
+  const newTool = recordingTool("read_file", () => "new run");
+  const { sdk, agent } = await setup({
+    turn: (prompt) =>
+      prompt === "old"
+        ? { error: rawSdkError("model") }
+        : { toolCalls: [{ name: "read_file", args: { text: "new" } }], hold: newGate.promise, reply: { data: { content: "new" } } },
+  });
+  try {
+    const first = await agent.openConversation({ user: ALICE, tools: [oldTool] });
+    await rejection(first.send("old", () => {}));
+    const second = await agent.openConversation({ resumeId: first.id, user: ALICE, tools: [newTool] });
+    assert.deepEqual(sdk.resumes, [first.id], "the failed conversation's live session is not reused");
+    const newReply = second.send("new", () => {});
+    await waitFor(() => newTool.calls.length === 1, "the new tool call");
+    // The failed turn's runtime, slow to stop, calls read_file through the handler it was given.
+    const oldHandler = sdk.sessionSettings[0]?.tools.find((tool) => tool.name === "read_file")?.handler;
+    assert.equal(await oldHandler?.({ text: "late" }), TOOL_FAILED);
+    assert.deepEqual(newTool.calls, [{ text: "new" }], "the late call never reached the new conversation's tool");
+    assert.deepEqual(oldTool.calls, []);
+    newGate.release();
+    assert.equal(await newReply, "new");
+  } finally {
+    newGate.release();
+    await agent.close();
+  }
+});
+
+test("a tool that returns after cancel() arms no idle timer (C-04)", async () => {
+  const toolGate = createGate();
+  const running = recordingTool("run_command", async () => {
+    await toolGate.promise;
+    return "ran";
+  });
+  const timers = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+  const { sdk, agent } = await setup({ turn: () => ({ toolCalls: [{ name: "run_command" }], reply: { data: { content: "done" } } }) }, { idleTimeoutMs: 60_000 });
+  try {
+    const conversation = await agent.openConversation({ user: ALICE, tools: [running] });
+    const before = timers();
+    const reply = conversation.send("work", () => {});
+    await waitFor(() => running.calls.length === 1, "the running tool call");
+    conversation.cancel();
+    await cancellation(reply);
+    toolGate.release();
+    await waitFor(() => sdk.toolResults.length === 1, "the tool's result");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(timers(), before, "no 60-second idle timer is left behind");
+  } finally {
+    toolGate.release();
+    await agent.close();
+  }
+});

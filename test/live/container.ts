@@ -246,7 +246,7 @@ async function main(): Promise<void> {
     const started = Date.now();
     launching.abort();
     assert.equal(await running, "cancelled");
-    assert.ok(Date.now() - started < 45_000, `returned ${Date.now() - started} ms after the abort`);
+    assert.ok(Date.now() - started < 15_000, `returned ${Date.now() - started} ms after the abort`);
     assert.deepEqual(ours(), []);
     const finished = new AbortController();
     assert.equal(ran(await runner.run(request("echo quick"), finished.signal)).output.trim(), "quick");

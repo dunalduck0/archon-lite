@@ -415,6 +415,13 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
       }
       const { live, resumed } = opened;
       const { session, binding } = live;
+      /**
+       * A turn that ended abnormally may still run in the runtime: the next open resumes the session
+       * and registers its tools again, so this conversation's handlers never reach a later turn.
+       */
+      const forget = () => {
+        if (entry.sessions.get(session.sessionId) === live) entry.sessions.delete(session.sessionId);
+      };
       let cancelled = false;
       /** This conversation's turn in progress, and how to end it as cancelled. */
       let active: { turn: Turn; stop: () => void } | undefined;
@@ -434,12 +441,14 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           const interrupted = new Promise<never>((_, reject) => (failTurn = reject));
           /** Tool calls running now; the idle timer is off while any runs. */
           let running = 0;
+          /** Once the turn has settled, a tool returning late arms nothing. */
+          let settled = false;
           // Only new reply text from the main agent counts as progress: in a live stall other SDK
           // events (usage, telemetry, retries) can go on indefinitely. A tool call is
           // progress too: the timer pauses while it runs and restarts when it returns (C-04).
           const touch = () => {
             clearTimeout(idleTimer);
-            if (running > 0) return;
+            if (settled || running > 0) return;
             idleTimer = setTimeout(() => failTurn(new AgentError("unavailable", "IdleTimeout")), idleTimeoutMs);
           };
           const turn: Turn = {
@@ -476,9 +485,11 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           } catch (error) {
             // cancel() has aborted the request already.
             if (cancelled) throw new AgentCancelled();
+            forget();
             session.abort().catch(ignore);
             throw toAgentError(error);
           } finally {
+            settled = true;
             clearTimeout(idleTimer);
             if (binding.turn === turn) binding.turn = undefined;
             if (active?.turn === turn) active = undefined;
@@ -489,9 +500,7 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
         cancel() {
           if (cancelled) return;
           cancelled = true;
-          // The next open resumes the session and registers its tools again, so a late call of this
-          // conversation's handlers can never reach a later conversation's turn.
-          if (entry.sessions.get(session.sessionId) === live) entry.sessions.delete(session.sessionId);
+          forget();
           if (active) {
             if (binding.turn === active.turn) binding.turn = undefined;
             session.abort().catch(ignore);

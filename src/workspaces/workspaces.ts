@@ -195,6 +195,8 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
 
   function git(args: readonly string[], extraEnv: Record<string, string>, timeoutMs = GIT_TIMEOUT_MS, signal?: AbortSignal): Promise<GitResult> {
     return new Promise((done) => {
+      // Aborted before it starts (an abort fires no listener added later): git never runs.
+      if (signal?.aborted) return done({ code: null, stdout: "", tooLarge: false, stderr: "" });
       let child: ReturnType<typeof spawn>;
       try {
         child = spawn(gitFile, [...gitArgs, ...hardening, ...args], {
@@ -203,10 +205,25 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
           stdio: ["ignore", "pipe", "pipe"],
           shell: false,
           windowsHide: true,
+          // On POSIX git leads its own process group, so its helpers (git-remote-https holds the token) die with it.
+          detached: !isWindows,
         });
       } catch {
         return done({ code: null, stdout: "", tooLarge: false, stderr: "" });
       }
+      let killed = false;
+      const kill = () => {
+        killed = true;
+        if (!isWindows && child.pid !== undefined) {
+          try {
+            process.kill(-child.pid, "SIGKILL");
+            return;
+          } catch {
+            // The group is gone already; kill git itself below.
+          }
+        }
+        child.kill("SIGKILL");
+      };
       const chunks: Buffer[] = [];
       let size = 0;
       let tooLarge = false;
@@ -214,7 +231,7 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
         size += chunk.length;
         if (size > OUTPUT_LIMIT) {
           tooLarge = true;
-          child.kill("SIGKILL");
+          kill();
         } else chunks.push(chunk);
       });
       const errors: Buffer[] = [];
@@ -224,20 +241,23 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
         errorSize += chunk.length;
       });
       // The deadline and an abort both kill git.
-      const stop = () => child.kill("SIGKILL");
-      const timer = setTimeout(stop, timeoutMs);
-      signal?.addEventListener("abort", stop, { once: true });
-      const settle = () => {
+      const timer = setTimeout(kill, timeoutMs);
+      signal?.addEventListener("abort", kill, { once: true });
+      let settled = false;
+      const finish = (result: GitResult) => {
+        if (settled) return;
+        settled = true;
         clearTimeout(timer);
-        signal?.removeEventListener("abort", stop);
+        signal?.removeEventListener("abort", kill);
+        done(result);
       };
-      child.once("error", () => {
-        settle();
-        done({ code: null, stdout: "", tooLarge, stderr: "" });
+      child.once("error", () => finish({ code: null, stdout: "", tooLarge, stderr: "" }));
+      // A killed git's output is not needed: it ends at its exit, not when a helper that shares its pipes lets go.
+      child.once("exit", () => {
+        if (killed) finish({ code: null, stdout: "", tooLarge, stderr: "" });
       });
       child.once("close", (code) => {
-        settle();
-        done({ code, stdout: Buffer.concat(chunks).toString("utf8"), tooLarge, stderr: Buffer.concat(errors).toString("utf8") });
+        finish({ code, stdout: Buffer.concat(chunks).toString("utf8"), tooLarge, stderr: Buffer.concat(errors).toString("utf8") });
       });
     });
   }

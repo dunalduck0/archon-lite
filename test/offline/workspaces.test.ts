@@ -45,6 +45,7 @@ async function setup(t: After, overrides: Partial<WorkspacesOptions> = {}, scrip
     root: data.dir,
     dataDir,
     remotes,
+    state,
     lines,
     options,
     open: () => openWorkspaces(options),
@@ -223,6 +224,68 @@ test("a prepare waiting behind a cancelled one of the same session prepares on i
   assert.equal(await first, "cancelled");
   assert.deepEqual(await second, { worktree: join(folders.worktrees, SESSION) }, "the second is not cancelled by the first's signal");
   assert.equal((await fake.calls()).filter(isClone).length, 2);
+});
+
+test("an abort that lands while prepare awaits the file system, before git starts, starts no clone with the token (C-12, Flow 7)", { timeout: 60_000 }, async (t) => {
+  const fake = await setup(t, { cloneTimeoutMs: 20_000 });
+  fixture(fake.remotes);
+  const workspaces = await fake.open();
+  const folders = workspaceFolders(fake.dataDir);
+  await fake.script({ hangOnClone: true });
+  const controller = new AbortController();
+  const began = Date.now();
+  const preparing = workspaces.prepare(request(), controller.signal);
+  // Queued after prepare's own first step: the abort fires once prepare has rechecked the signal
+  // and is waiting on the file system, before any git process or abort listener exists.
+  queueMicrotask(() => controller.abort());
+  assert.equal(await preparing, "cancelled");
+  assert.ok(Date.now() - began < 10_000, `cancelled after ${Date.now() - began} ms, not at the clone's deadline`);
+  assert.equal((await fake.calls()).filter(isClone).length, 0, "no clone carrying the token started");
+  assert.deepEqual(await readdir(folders.worktrees), []);
+  assert.deepEqual(await readdir(folders.gitdirs), []);
+});
+
+test("an aborted clone does not wait for git's helper processes; on POSIX they are killed with git (C-12, Flow 7)", { timeout: 60_000 }, async (t) => {
+  const fake = await setup(t, { cloneTimeoutMs: 20_000 });
+  fixture(fake.remotes);
+  const workspaces = await fake.open();
+  const folders = workspaceFolders(fake.dataDir);
+  const helperFile = join(fake.state, "helper.pid");
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const endHelper = () => {
+    // Windows has no process groups: a helper left by the killed git is ended here.
+    if (!existsSync(helperFile)) return;
+    try {
+      process.kill(Number(readFileSync(helperFile, "utf8")), "SIGKILL");
+    } catch {
+      // Already gone.
+    }
+  };
+  await fake.script({ hangOnClone: true, helperOnClone: true });
+  const controller = new AbortController();
+  const preparing = workspaces.prepare(request(), controller.signal);
+  try {
+    await waitFor(() => existsSync(helperFile) && existsSync(join(folders.worktrees, `.staging-${SESSION}`, "partial")), "the clone and its helper", 10_000);
+    const helper = Number(readFileSync(helperFile, "utf8"));
+    const began = Date.now();
+    controller.abort();
+    const outcome = await Promise.race([preparing, new Promise((resolve) => setTimeout(resolve, 10_000, "still waiting for the helper's output pipes"))]);
+    assert.equal(outcome, "cancelled");
+    assert.ok(Date.now() - began < 10_000, `cancelled after ${Date.now() - began} ms`);
+    assert.deepEqual(await readdir(folders.worktrees), [], "the staging worktree is gone");
+    if (process.platform !== "win32") await waitFor(() => !alive(helper), "the helper process to die with git", 5000);
+  } finally {
+    endHelper();
+    controller.abort();
+    await preparing;
+  }
 });
 
 test("a prepared worktree is reopened as it is, and a lost one is never cloned again (C-12, Flow 2)", async (t) => {

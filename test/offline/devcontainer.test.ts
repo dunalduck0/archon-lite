@@ -191,6 +191,28 @@ test("aborting a run kills its container by the exact name, removes it and retur
   assert.deepEqual((await fake.calls()).slice(before).map((c) => c.args[0]), ["run"], "an abort after the end kills nothing");
 });
 
+test("an abort while the container is still starting keeps killing its exact name until it is up, then removes it (C-14, Flow 7)", { timeout: 60_000 }, async (t) => {
+  const fake = await setup(t, { info: ROOTLESS, run: { stdout: "started\n", sleepMs: 60_000, startDelayMs: 1500 } });
+  const name = `c1-dc-1a2b3c4d-${START}`;
+  const controller = new AbortController();
+  const running = fake.runner.run(fake.request({ timeoutMs: 600_000 }), controller.signal);
+  for (const deadline = Date.now() + 10_000; !(await fake.calls()).some((c) => c.args[0] === "run"); ) {
+    assert.ok(Date.now() < deadline, "docker run never started");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const began = Date.now();
+  controller.abort();
+  const outcome = await Promise.race([running, new Promise((resolve) => setTimeout(resolve, 10_000, "still running after 10 s"))]);
+  assert.equal(outcome, "cancelled");
+  assert.ok(Date.now() - began < 10_000, `cancelled after ${Date.now() - began} ms`);
+  const later = (await fake.calls()).slice(1).map((c) => c.args.slice(0, 2).join(" "));
+  assert.equal(later[0], `run --rm`);
+  assert.ok(later.filter((call) => call === `kill ${name}`).length >= 2, `the kill was tried again: ${later.join(", ")}`);
+  assert.equal(later.at(-1), `rm --force`);
+  assert.ok(later.every((call) => call === "run --rm" || call === `kill ${name}` || call === "rm --force"), later.join(", "));
+  await running;
+});
+
 test("cleanUp force-removes only containers whose names start with c1-dc- (A-13)", async (t) => {
   const listed = ["c1-dc-1a2b3c4d-1766000000000", "c1-pg", "x-c1-dc-foo", "c1-dc-1a2b3c4d-verify", "other-c1-dc-", "c1-dc-", ""].join("\n");
   const fake = await setup(t, { info: ROOTLESS, ps: { stdout: listed } });
