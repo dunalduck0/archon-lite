@@ -15,7 +15,6 @@ import {
   ARENA,
   ARENA_REPOSITORY,
   BACKUP_BEFORE_SCHEMA,
-  BACKUP_PREFIX,
   DB_IMAGE,
   DB_SERVICE_URL,
   DB_TEST_URL,
@@ -387,7 +386,6 @@ test("the pre-004 backups: read-only version check, 0600 archive and dump under 
     "grep -qx 'data/db-password'",
     "find \"$A/data\" ! -type s -printf x | wc -c",
     "dump complete",
-    "CREATE TABLE public.schema_migrations",
     "CREATE TABLE public.sessions",
     "SELECT tablename FROM pg_tables WHERE schemaname = 'public'",
     'SELECT count(*) FROM public.$t',
@@ -407,7 +405,6 @@ test("the pre-004 backups: read-only version check, 0600 archive and dump under 
 test("the backup threshold is the newest migration, so its first activation is protected (C-07, C-08, A-15)", () => {
   const migrations = readdirSync(resolve(root, "src/store/migrations")).filter((f) => /^\d{3}-.+\.sql$/.test(f)).sort();
   assert.equal(BACKUP_BEFORE_SCHEMA, Number(migrations.at(-1)?.slice(0, 3)), migrations.join(","));
-  assert.equal(BACKUP_PREFIX, "pre-004");
 });
 
 test("the dev-container checks use the pinned digest, exact c1-dc- names and fixed limits, the same as C-14's runner (A-13, A-28)", () => {

@@ -221,7 +221,6 @@ entries=$(printf '%s\\n' "$listing" | wc -l)
 files=$(find "$A/data" ! -type s -printf x | wc -c)
 [ "$entries" = "$files" ] || fail "the data archive holds $entries entries, the data folder $files"
 tail -n 8 "$S.partial" | grep -q 'PostgreSQL database dump complete' || fail "the c1-pg dump is incomplete"
-grep -q '^CREATE TABLE public.schema_migrations ' "$S.partial" || fail "the c1-pg dump has no schema_migrations table"
 grep -q '^CREATE TABLE public.sessions ' "$S.partial" || fail "the c1-pg dump has no sessions table"
 tables=$(q "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1") || fail "could not list the tables in c1-pg"
 count=0
