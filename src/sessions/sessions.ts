@@ -747,17 +747,25 @@ export function createSessions(
 
   /**
    * Records the execution's question (C-03): the run's question and a `question` entry, saved
-   * before `ask_author` answers the model. False once the execution is no longer current.
+   * before `ask_author` answers the model, so a wait never rests on an unsaved question (A-33).
+   * False once the execution is no longer current or the save failed: nothing was asked.
    */
   async function ask(record: SessionRecord, run: StoredRun, live: () => Promise<boolean>, question: string): Promise<boolean> {
     if (!(await live())) return false;
     if (run.question !== undefined) return true;
-    run.question = question;
-    record.messages.push({ role: "question", text: question, runId: run.id });
-    record.eventSeq++;
+    let askable: boolean | undefined;
+    const saved = await commit(record, (r) => {
+      const target = r.runs.find((x) => x.id === run.id);
+      // A Stop saved meanwhile leaves nothing to ask for; while this execution's call is pending its run cannot run again.
+      askable ??= target?.state === "running";
+      if (!target || !askable) return;
+      target.question = question;
+      r.messages.push({ role: "question", text: question, runId: run.id });
+      r.eventSeq++;
+    });
+    if (!saved || !askable) return false;
     emit(record.id, { type: "question", id: record.id, runId: run.id, text: question });
     touch(record);
-    await persist(record);
     return true;
   }
 

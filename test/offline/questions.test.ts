@@ -9,7 +9,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
 import { RESUME_MESSAGE, STOPPED_NOTICE, answerMessage, createSessions, noticeFor } from "../../src/sessions/sessions.ts";
 import type { Capacity, SessionEvent, Sessions, SessionsOptions } from "../../src/sessions/sessions.ts";
-import { ASK_SENT, ASK_WAITING, createTools } from "../../src/tools/tools.ts";
+import { ASK_SENT, ASK_WAITING, TOOL_REFUSED, createTools } from "../../src/tools/tools.ts";
 import type { Workspaces } from "../../src/workspaces/workspaces.ts";
 import { createFakeRunner } from "../support/fake-runner.ts";
 import { inertWorkspaces } from "../support/git-fixture.ts";
@@ -237,6 +237,42 @@ test("the model goes on after asking: every later call gets the waiting text wit
   assert.equal(store.saved.get(auth.id)?.messages.at(-1)?.text, noticeFor("copilot-refused", null));
   assert.equal(runOf(sessions, auth.id, auth.runId)?.asking, false);
   assert.equal(await sessions.answer(auth.id, auth.runId, OWNER_ID, ANSWER), "ended");
+});
+
+test("a question that cannot be saved is refused and not counted: the model may ask again, and only a saved question makes the run wait (Flow 5, A-33)", async () => {
+  const store = createMemoryStore();
+  const { sessions, agent, lines } = setup(
+    {
+      reply: (prompt) => {
+        if (prompt !== "outage") return { deltas: [`Reply to: ${prompt}`] };
+        // The question's save is the next one: the start was saved before the prompt was sent.
+        store.failNext("ECONNREFUSED");
+        return {
+          toolCalls: [
+            { name: "ask_author", args: { question: "lost?" } },
+            { name: "ask_author", args: { question: "kept?" } },
+          ],
+          deltas: ["Asked."],
+        };
+      },
+    },
+    {},
+    store,
+  );
+  const run = await createRun(sessions, "outage", OWNER_ID);
+  await waitFor(waitingFor(sessions, run.id, run.runId), "the run to wait on the saved question");
+  assert.deepEqual(agent.toolResults, [
+    { name: "ask_author", result: TOOL_REFUSED },
+    { name: "ask_author", result: ASK_SENT },
+  ]);
+  assert.ok(lines.some((line) => line.startsWith(`session ${run.id} save failed`)), "the failed save is logged");
+  assert.equal(savedRun(store, run.id, run.runId)?.question, "kept?");
+  assert.deepEqual(
+    store.saved.get(run.id)?.messages.filter((m) => m.role === "question").map((m) => m.text),
+    ["kept?"],
+    "the unsaved question left no entry",
+  );
+  assert.deepEqual(sessions.get(run.id)?.messages.filter((m) => m.role === "question").map((m) => m.text), ["kept?"]);
 });
 
 test("Stop while the asking execution still runs stops the run instead of waiting; its later calls are refused (A-31, Flow 7)", async () => {

@@ -453,9 +453,10 @@ export function createTools(options: ToolsOptions): Tools {
               if (error instanceof BadArguments) return `Invalid arguments: ${error.message}`;
               throw error;
             }
-            // Not a tool entry: the question becomes its own entry through `ask`.
+            // Not a tool entry: the question becomes its own entry through `ask`; only a recorded one counts.
+            if (!(await current.ask(cutBytes(question, QUESTION_BYTES)))) return TOOL_REFUSED;
             asked = true;
-            return (await current.ask(cutBytes(question, QUESTION_BYTES))) ? ASK_SENT : TOOL_REFUSED;
+            return ASK_SENT;
           }),
       };
       return context()?.worktree === undefined ? [askAuthor] : [...repository, askAuthor];

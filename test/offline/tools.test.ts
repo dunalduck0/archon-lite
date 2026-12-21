@@ -468,12 +468,13 @@ test("ask_author outside a turn, from another author's run or once the execution
     assert.match(await tool.run(bad), /^Invalid arguments: question must /, JSON.stringify(bad));
   }
   answer = false;
-  assert.equal(await tool.run({ question: "stopped?" }), TOOL_REFUSED, "a stopped execution's ask refuses");
-  assert.equal(await tool.run({ question: "again?" }), ASK_WAITING, "and nothing more is asked in that execution");
-  assert.deepEqual(asked, ["stopped?"]);
+  assert.equal(await tool.run({ question: "stopped?" }), TOOL_REFUSED, "an ask the execution could not record refuses");
+  answer = true;
+  assert.equal(await tool.run({ question: "again?" }), ASK_SENT, "and nothing counts as asked: the model may ask again");
+  assert.deepEqual(asked, ["stopped?", "again?"]);
   const controller = new AbortController();
   controller.abort();
   context = { authorId: 1, runAuthorId: 1, ask, signal: controller.signal };
   assert.equal(await askTool().run({ question: "aborted?" }), TOOL_REFUSED);
-  assert.deepEqual(asked, ["stopped?"]);
+  assert.deepEqual(asked, ["stopped?", "again?"]);
 });
