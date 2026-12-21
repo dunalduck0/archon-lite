@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { fixtureStart } from './fixture.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -379,7 +380,7 @@ test('T-16 Fixture and SDK register pr_open, ordinary runs do not invoke it', as
   assert.equal(config.availableTools.includes('custom:pr_open'), true); assert.equal(calls, 1);
   assert.deepEqual(config.onPermissionRequest({ kind: 'custom-tool', toolName: 'pr_open' }), { kind: 'approve-once' });
   assert.deepEqual(config.onPermissionRequest({ kind: 'custom-tool', toolName: 'shell' }), { kind: 'reject' });
-  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }), { githubPR });
+  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 60 }), { githubPR });
   const fid = (await fixture.create()).id;
   await fixture.submit(fid, `fixture:tools [{"name":"pr_open","args":${JSON.stringify(args())}}]`);
   await waitFor(async () => ['completed', 'failed'].includes((await fixture.load(fid)).runs[0].state), 15000);

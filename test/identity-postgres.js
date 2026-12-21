@@ -3,12 +3,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
-import { GitHubOAuth, Identity, syntheticRoster } from '../src/identity/index.js';
+import { GitHubOAuth, Identity } from '../src/identity/index.js';
+import { StandInOAuth, syntheticRoster } from './standins.js';
 import { listen } from '../src/web/index.js';
 import { Memory } from '../src/memory/index.js';
 import { Artifacts } from '../src/artifacts/index.js';
 import { PullRequests } from '../src/pull-requests/index.js';
 import { createPRSimulator } from './pr-simulator.js';
+import { createAdapter } from '../src/agent/index.js';
 
 export async function questionIntegration(url) {
   const first = createStore({ backend: 'postgres', url }); const second = createStore({ backend: 'postgres', url });
@@ -67,6 +69,70 @@ export async function questionIntegration(url) {
     await sql.query('DELETE FROM c5_session_replay WHERE session_id IN (SELECT id FROM c5_sessions WHERE creator_id=$1)', [alice.id]);
     await sql.query('DELETE FROM c5_sessions WHERE creator_id=$1', [alice.id]);
     await first.revoke(alice.id); await first.revoke(bob.id); await sql.end(); await first.close(); await second.close();
+  }
+  await sdkResumeIntegration(url);
+}
+
+async function sdkResumeIntegration(url) {
+  const first = createStore({ backend: 'postgres', url }); const second = createStore({ backend: 'postgres', url });
+  const sql = new pg.Client({ connectionString: url });
+  const alice = { id: `resume-alice-${randomUUID()}`, login: 'Resume Alice' };
+  const bob = { id: `resume-bob-${randomUUID()}`, login: 'Resume Bob' };
+  const credentials = { [alice.id]: 'synthetic-alice', [bob.id]: 'synthetic-bob' };
+  const identityA = new Identity(first, { credentials }); const identityB = new Identity(second, { credentials });
+  const calls = [];
+  const sdk = (config, actor) => ({
+    async start() {}, async getAuthStatus() { return { isAuthenticated: true }; }, async stop() {},
+    async createSession(config) { return session({ type: 'create', actor, config, prompts: [] }, `sdk-${calls.length + 1}`); },
+    async resumeSession(id, config) { return session({ type: 'resume', actor, config, prompts: [], id }, id); }
+  });
+  const session = (call, id) => {
+    calls.push(call);
+    return { sessionId: id, on() {}, async sendAndWait(value) { call.prompts.push(value.prompt); return new Promise(() => {}); }, async abort() {}, async disconnect() {} };
+  };
+  const a = new Sessions(first, createAdapter({ mode: 'sdk', shared: true, identity: identityA, sdk }), { shared: true, identity: identityA });
+  const b = new Sessions(second, createAdapter({ mode: 'sdk', shared: true, identity: identityB, sdk }), { shared: true, identity: identityB });
+  const wait = async check => { for (let index = 0; index < 100; index++) { const value = await check(); if (value) return value; await new Promise(resolve => setTimeout(resolve, 25)); } throw new Error('SDK resume SQL dispatch timed out.'); };
+  const prompt = index => wait(() => calls[index]?.prompts.length ? calls[index] : undefined);
+  const scope = (id, run, actor = alice) => ({ sessionId: id, runId: run, actor, shared: true, active: () => true, checkAdmission: true });
+  const ids = [];
+  let closedA = false;
+  try {
+    await first.init(); await second.init(); await sql.connect(); await first.admit(alice); await first.admit(bob);
+    const id = (await a.create(alice)).id; ids.push(id);
+    const run = await a.submit(id, 'SQL resume', 'resume', alice); await prompt(0);
+    await first.sdkFileRegister(scope(id, run.id), 'older');
+    await first.sdkFileRegister(scope(id, run.id), 'latest');
+    const question = calls[0].config.tools.find(item => item.name === 'session_question').handler;
+    await question({ requestId: 'question', text: 'Ready?' });
+    await a.close(); closedA = true; await b.init();
+    assert.equal((await sql.query('SELECT state,blocker FROM c5_runs WHERE id=$1', [run.id])).rows[0].state, 'waiting');
+    await b.claim(id, bob);
+    const unrelated = await b.submit(id, 'Bob turn', 'bob', bob); await prompt(1);
+    assert.equal(calls[1].actor, bob.id);
+    const [one, two] = await Promise.all([b.answer(id, run.id, 'answer', 'yes', alice), b.answer(id, run.id, 'answer', 'yes', alice)]);
+    assert.equal(one.question.answer.requestId, two.question.answer.requestId);
+    assert.equal((await b.load(id)).runs[0].state, 'queued');
+    await b.stop(id, unrelated.id, bob); await prompt(2);
+    assert.equal(calls[2].type, 'resume'); assert.equal(calls[2].id, 'latest'); assert.equal(calls[2].actor, alice.id);
+    assert.deepEqual(calls[2].prompts, ['Author answer to "Ready?": yes']);
+    assert.equal(calls[2].config.tools.generation, 0);
+    assert.equal(calls.length, 3);
+    assert.deepEqual((await sql.query('SELECT sdk_session_id,run_id,actor_id FROM c5_sdk_files WHERE session_id=$1 ORDER BY ordinal', [id])).rows.map(row => [row.sdk_session_id, row.run_id, row.actor_id]), [['sdk-1', run.id, alice.id], ['older', run.id, alice.id], ['latest', run.id, alice.id], ['sdk-2', unrelated.id, bob.id]]);
+    assert.equal((await sql.query('SELECT questions FROM c5_runs WHERE id=$1', [run.id])).rows[0].questions[0].delivered, true);
+    await b.answer(id, run.id, 'answer', 'yes', alice);
+    assert.equal(calls.length, 3);
+    await b.stop(id, run.id, alice);
+    await b.resume(id, run.id, alice); await prompt(3);
+    assert.equal(calls[3].type, 'resume'); assert.equal(calls[3].id, 'latest');
+    assert.deepEqual(calls[3].prompts, ['SQL resume']);
+    assert.equal(calls[3].config.tools.generation, 1);
+  } finally {
+    if (!closedA) await a.close();
+    await b.close();
+    if (ids.length) await sql.query('DELETE FROM c5_sessions WHERE id=ANY($1)', [ids]);
+    await sql.query('DELETE FROM c5_identity_roster WHERE id=ANY($1)', [[alice.id, bob.id]]);
+    await sql.end();
   }
 }
 
@@ -742,7 +808,7 @@ export async function identityIntegration(url, helper) {
   let sqlClosed = false;
   try {
     await first.init(); await second.init(); await sql.connect();
-    const oauth = new GitHubOAuth({ standIn: true });
+    const oauth = new StandInOAuth();
     const identity = new Identity(first, { oauth, seed: syntheticRoster });
     await identity.init(); await identity.init();
     assert.deepEqual((await first.roster()).map(item => item.id), ['alice', 'bob']);

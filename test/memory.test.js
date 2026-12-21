@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { fixtureStart } from './fixture.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { Sessions } from '../src/sessions/index.js';
@@ -59,7 +60,7 @@ test('A-03 A-07 A-10 T-10 Memory is shared PostgreSQL-only and SDK/Fixture regis
   assert.deepEqual(config.tools.map(tool => tool.name), ['session_search', 'session_query', 'session_read', 'session_question', 'session_note', 'artifact_create', 'artifact_list', 'artifact_read', 'pr_open', 'pr_observe', 'pr_status', 'pr_review_request', 'pr_repair', 'pr_merge', 'memory_search', 'memory_query', 'memory_read', 'memory_create', 'memory_update']);
   assert.equal(config.availableTools.includes('custom:memory_create'), true);
   assert.deepEqual(config.excludedTools, ['builtin:*', 'mcp:*']);
-  const fixture = new Sessions(fakeStore(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }), { shared: true, identity: { admitted: async () => true } });
+  const fixture = new Sessions(fakeStore(await temporary(t)), createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 60 }), { shared: true, identity: { admitted: async () => true } });
   const fid = (await fixture.create(alice)).id;
   await fixture.submit(fid, 'fixture:tools [{"name":"memory_create","args":{"id":"fixture","requestId":"f","text":"fixture memory"}},{"name":"memory_read","args":{"id":"fixture"}}]', 'f', alice);
   for (let i = 0; i < 100 && (await fixture.load(fid)).runs[0].state !== 'completed'; i++) await new Promise(resolve => setTimeout(resolve, 10));

@@ -26,6 +26,14 @@ jobs:
           if [[ -f package.json ]]; then
             npm ci
             npm test --if-present
+            npm run typecheck
+            npm run test:sdk-lifecycle
           else
             echo "No package.json; nothing to test."
           fi
+
+      - name: Install Microsoft Edge
+        run: npx playwright install --with-deps msedge
+
+      - name: Disposable Edge browser tests
+        run: npm run test:browser

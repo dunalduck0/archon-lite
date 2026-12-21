@@ -69,7 +69,7 @@ async function identity(pid) {
   } catch (e) { if (e.code === 'ENOENT' || e.code === 'ESRCH') return null; throw e; }
 }
 function owns(value, current) {
-  return !!current && current.pid === value.pid && current.ticks === value.ticks && current.cwd === source && current.uid === process.getuid() && current.cmd.length === 2 && current.cmd[0] === process.execPath && current.cmd[1] === 'src/web/server.js';
+  return !!current && current.pid === value.pid && current.ticks === value.ticks && current.cwd === source && current.uid === process.getuid() && current.cmd.length === 2 && current.cmd[0] === process.execPath && current.cmd[1] === (value.mode === 'fixture' || value.oauth === 'standin' ? 'test/server.js' : 'src/web/server.js');
 }
 async function owned(value) {
   if (!value || value.id !== id || value.source !== source || value.data !== data || !Number.isSafeInteger(value.pid) || value.pid <= 1 || !/^\d+$/.test(value.ticks || '')) fail('Deployment ownership metadata mismatch.');
@@ -115,7 +115,7 @@ async function verify() {
     const hash = createHash('sha256').update(await readFile(join(source, entry.path))).digest('hex');
     if (hash !== entry.hash) fail('Incomplete transfer checksum.');
   }
-  for (const name of ['package.json', 'package-lock.json', 'src/web/server.js', 'src/identity/index.js', 'web/app.js', 'web/signin.html', 'web/denied.html', 'web/oauth-error.html', 'scripts/ubuntu-remote.js']) if (!manifest.files.some(entry => entry.path === name)) fail('Incomplete transfer file list.');
+  for (const name of ['package.json', 'package-lock.json', 'src/web/server.js', 'src/identity/index.js', 'web/app.js', 'web/signin.html', 'web/denied.html', 'web/oauth-error.html', 'scripts/ubuntu-remote.js', 'test/server.js', 'test/fixture.js', 'test/standins.js']) if (!manifest.files.some(entry => entry.path === name)) fail('Incomplete transfer file list.');
   return manifest.files.length;
 }
 async function preflight() {
@@ -378,7 +378,7 @@ async function start() {
   const output = openSync(log, 'a', 0o600);
   let child;
   try {
-    child = spawn(process.execPath, ['src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, IDENTITY_MODE: identityMode, GITHUB_OAUTH_MODE: oauth, IDENTITY_SEED: seed, GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: roster, GITHUB_BOB_LOGIN: bobLogin, GITHUB_BOB_REPOSITORY: bobRepository, GITHUB_PR_REVIEWER: reviewer, ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
+    child = spawn(process.execPath, [mode === 'fixture' || oauth === 'standin' ? 'test/server.js' : 'src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, IDENTITY_MODE: identityMode, GITHUB_OAUTH_MODE: oauth, IDENTITY_SEED: seed, GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: roster, GITHUB_BOB_LOGIN: bobLogin, GITHUB_BOB_REPOSITORY: bobRepository, GITHUB_PR_REVIEWER: reviewer, ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
     if (!child.pid) fail('Ubuntu service did not start.');
     child.unref();
   } finally { closeSync(output); }

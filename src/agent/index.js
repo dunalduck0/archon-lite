@@ -1,7 +1,7 @@
-import { fixtureStart } from './fixture/index.js';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { sdkFileID } from '../store/common.js';
 
 const failure = 'Agent execution failed. Please retry with a new task.';
 const timeout = (promise, ms = 15000) => {
@@ -17,14 +17,16 @@ const reason = (error) => {
 };
 const authorDirectory = (base, id) => join(resolve(base), `author-${createHash('sha256').update(id).digest('hex')}`);
 
-export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(process.env.DATA_DIR || 'c5-data', 'sdk'), fixtureDelay = 900, fixtureFail = '', shared = false, identity } = {}) {
+export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(process.env.DATA_DIR || 'c5-data', 'sdk'), fixture, fixtureDelay = 900, fixtureFail = '', shared = false, identity } = {}) {
   if (!['auto', 'sdk', 'fixture'].includes(mode)) throw new Error('AGENT_MODE must be auto, sdk or fixture.');
-  if (shared && mode === 'auto') throw new Error('Shared identity rejects auto; select sdk or explicit fixture.');
+  if (shared && mode === 'auto') throw new Error('Shared identity rejects auto; select sdk.');
+  if (mode === 'fixture' && typeof fixture !== 'function') throw new Error('Fixture execution requires an explicit test injection.');
   let selected = mode === 'fixture' ? { mode: 'fixture', reason: 'Fixture explicitly selected for tests; not a real SDK result.' } : { mode: 'sdk', reason: 'Real Copilot SDK selected; response-only execution.' };
   let client;
   let opening;
   let closed = false;
   const clients = new Map();
+  const retirements = new Map();
   const adapter = { select: () => ({ ...selected }), ready, start, async close() {
     closed = true;
     if (client?.stop) await client.stop().catch(() => {});
@@ -80,8 +82,7 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
         else {
           const { CopilotClient } = await import('@github/copilot-sdk');
           await mkdir(baseDirectory, { recursive: true });
-          const token = process.env.COPILOT_GITHUB_TOKEN || process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
-          client = new CopilotClient({ mode: 'empty', baseDirectory, useLoggedInUser: false, ...(token ? { gitHubToken: token } : {}), logLevel: 'error' });
+          client = new CopilotClient({ mode: 'empty', baseDirectory, useLoggedInUser: false, logLevel: 'error' });
         }
         await timeout(client.start());
         if (typeof client.getAuthStatus === 'function') {
@@ -91,8 +92,7 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
         return true;
       } catch (error) {
         const safe = reason(error);
-        if (mode === 'auto') selected = { mode: 'fixture', reason: safe };
-        else selected = { mode: 'sdk', reason: safe };
+        selected = { mode: 'sdk', reason: safe };
         if (client?.stop) await client.stop().catch(() => {});
         return false;
       }
@@ -103,21 +103,39 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
     if (shared) return selected;
     if (mode === 'fixture') return selected;
     const usable = await open();
-    if (!usable && mode === 'sdk') return { ...selected, unavailable: true };
+    if (!usable) return { ...selected, unavailable: true };
     return { ...selected };
   }
-  function start(task, emit, author, tools) {
+  function start(task, emit, author, tools, options) {
     let handle;
     let stopped = false;
     const send = event => { if (!stopped) return emit(event); };
-    if (selected.mode === 'fixture') handle = fixtureStart(task, send, fixtureDelay, fixtureFail, tools);
+    if (selected.mode === 'fixture') handle = fixture(task, send, fixtureDelay, fixtureFail, tools);
     else {
       let session;
+      let cleanup;
+      let retirementKey;
       let deltas = '';
       const flush = () => {
         if (!deltas.trim()) { deltas = ''; return; }
         const text = deltas; deltas = '';
         send({ type: 'progress', text });
+      };
+      const release = (abort = false) => {
+        if (!session) return;
+        if (!cleanup) {
+          const current = session;
+          cleanup = (async () => {
+            if (abort && current.abort) await timeout(Promise.resolve().then(() => current.abort())).catch(() => {});
+            if (current.disconnect) await timeout(Promise.resolve().then(() => current.disconnect())).catch(() => {});
+          })();
+          if (retirementKey) {
+            const key = retirementKey;
+            retirements.set(key, cleanup);
+            cleanup.finally(() => { if (retirements.get(key) === cleanup) retirements.delete(key); }).catch(() => {});
+          }
+        }
+        return cleanup;
       };
       (async () => {
         let execution;
@@ -132,31 +150,46 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
         }
         if (stopped) return;
         try {
-          session = await execution.createSession({
+          const requested = typeof options === 'string' ? options : await options?.sdkSessionId;
+          if (stopped) return;
+          if (requested !== undefined && !sdkFileID(requested)) throw new Error('invalid SDK session ID');
+          const config = {
             streaming: true, availableTools: tools ? tools.map(tool => `custom:${tool.name}`) : [], excludedTools: tools ? ['builtin:*', 'mcp:*'] : ['builtin:*', 'mcp:*', 'custom:*'], ...(tools ? { tools } : {}), onPermissionRequest: request => {
               const name = request?.toolName;
               if (request?.kind === 'custom-tool' && tools?.some(tool => name === tool.name || name === `custom:${tool.name}`)) return { kind: 'approve-once' };
               return { kind: 'reject' };
             },
             systemMessage: { mode: 'append', content: tools ? `Use only the scoped tools: ${tools.map(tool => tool.name).join(', ')}. Do not access repositories or perform external actions.` : 'Respond only to the text prompt. Do not use tools, access repositories, or perform external actions.' }
-          });
-          if (stopped) { await session.abort?.(); return; }
-          if (session.sessionId) await send({ type: 'sdk-session', id: session.sessionId });
+          };
+          if (requested) {
+            retirementKey = requested;
+            if (retirements.has(requested)) await retirements.get(requested);
+            if (stopped) return;
+            session = await execution.resumeSession(requested, config);
+          } else session = await execution.createSession({ ...config, name: 'Archon-Lite run' });
+          if (stopped) { await release(true); return; }
+          if (requested && session?.sessionId !== requested) throw new Error('SDK session ID mismatch');
+          if (session.sessionId) {
+            retirementKey = session.sessionId;
+            await send({ type: 'sdk-session', id: session.sessionId });
+          }
+          if (stopped) { await release(true); return; }
           session.on?.(event => {
             if (event.type === 'assistant.message_delta' && typeof event.data?.deltaContent === 'string') deltas += event.data.deltaContent;
             if (event.type === 'assistant.message') flush();
             if (event.type === 'session.error') send({ type: 'failure', text: failure });
           });
           send({ type: 'progress', text: 'Copilot SDK is processing the task.' });
+          if (stopped) { await release(true); return; }
           const result = await session.sendAndWait({ prompt: task }, 60000);
           if (stopped) return;
           flush();
           if (!result || typeof result.data?.content !== 'string' || !result.data.content.trim()) send({ type: 'failure', text: failure });
           else send({ type: 'result', text: result.data.content });
         } catch { if (!stopped) send({ type: 'failure', text: failure }); }
-        finally { if (session?.disconnect) await session.disconnect().catch(() => {}); }
+        finally { await release(); }
       })().catch(() => { if (!stopped) send({ type: 'failure', text: failure }); });
-      handle = { cancel() { session?.abort?.().catch(() => {}); } };
+      handle = { cancel() { if (session) release(true); } };
     }
     return { cancel() { stopped = true; handle?.cancel(); } };
   }

@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { fixtureStart } from './fixture.js';
 import assert from 'node:assert/strict';
 import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
@@ -210,7 +211,7 @@ test('A-03 A-10 T-09 Fixture and injected SDK register and execute identical sco
   assert.deepEqual(config.availableTools, ['custom:session_search', 'custom:session_query', 'custom:session_read', 'custom:session_question', 'custom:session_note', 'custom:artifact_create', 'custom:artifact_list', 'custom:artifact_read', 'custom:pr_open', 'custom:pr_observe', 'custom:pr_status', 'custom:pr_review_request', 'custom:pr_repair', 'custom:pr_merge']);
   assert.deepEqual(config.excludedTools, ['builtin:*', 'mcp:*']);
   assert.equal(config.systemMessage.content.includes('session_note'), true);
-  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }));
+  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 60 }));
   const fid = (await fixture.create()).id;
   await fixture.submit(fid, 'fixture:tools [{"name":"session_note","args":{"requestId":"fixture","text":"fixture note"}},{"name":"session_read","args":{}}]');
   for (let attempt = 0; attempt < 1000 && (await fixture.load(fid)).runs[0].state !== 'completed'; attempt++) await new Promise(resolve => setTimeout(resolve, 10));

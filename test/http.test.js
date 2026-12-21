@@ -9,6 +9,7 @@ import { createAdapter } from '../src/agent/index.js';
 import { listen, validateListener } from '../src/web/index.js';
 import { ServiceError } from '../src/store/common.js';
 import { createPRSimulator } from './pr-simulator.js';
+import { fixtureStart } from './fixture.js';
 
 const failure = 'private-value-123 https://private.example/path';
 function controlled() {
@@ -109,18 +110,20 @@ test('A-01 failed disk acceptance never dispatches and no partial state is visib
 });
 
 test('A-03 C-05 C-06 C-07 mode selection, fallback, sanitized failures and exclusive imports', async () => {
-  const fixture = createAdapter({ mode: 'fixture', fixtureDelay: 10 });
+  const fixture = createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 10 });
   assert.equal(fixture.select().mode, 'fixture');
   assert.match(fixture.select().reason, /explicit/);
   const fail = createAdapter({ mode: 'sdk', sdk: { async start() { throw new Error(failure); } } });
   assert.equal(fail.select().mode, 'sdk');
   const sdk = createAdapter({ mode: 'auto', sdk: { async start() { throw new Error(failure); } }, fixtureDelay: 10 });
   await sdk.ready();
-  assert.equal(sdk.select().mode, 'fixture');
+  assert.equal(sdk.select().mode, 'sdk');
+  assert.equal(sdk.select().unavailable, undefined);
   assert.equal(sdk.select().reason, 'Copilot SDK unavailable: runtime startup failed.');
   const events = [];
-  await new Promise(resolve => { sdk.start('hello', e => { events.push(e); if (e.type === 'result') resolve(); }); });
-  assert.equal(events.at(-1).text, 'Fixture response: hello');
+  await new Promise(resolve => { sdk.start('hello', e => { events.push(e); if (e.type === 'failure') resolve(); }); });
+  assert.equal(events.at(-1).text, 'Copilot SDK unavailable: runtime startup failed.');
+  assert.throws(() => createAdapter({ mode: 'fixture' }), /test injection/);
   const bad = createAdapter({ mode: 'sdk', sdk: { async start() { return { async createSession() { throw new Error(failure); }, async stop() {} }; } } });
   const result = await new Promise(resolve => bad.start('hello', resolve));
   assert.deepEqual(result, { type: 'failure', text: 'Agent execution failed. Please retry with a new task.' });

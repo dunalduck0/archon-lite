@@ -1,6 +1,6 @@
 # Archon-Lite v0.9 and independent v1 work
 
-**Goal:** Prove [Flow 4 and the approved Flow 5 slices](../../design-docs/design.md#end-to-end-flows): unattended Alice merge, read-only Bob follow, shared SDK files, browser preferences/navigation and isolated run execution. Preserve Flows 1–3. Not full v1 acceptance.
+**Goal:** Prove [Flow 3.1 SDK resume, Flow 4 and the approved Flow 5 slices](../../design-docs/design.md#end-to-end-flows): original-run continuity, unattended Alice merge, read-only Bob follow, shared SDK files, browser preferences/navigation and isolated run execution. Preserve earlier behavior. Not full v1 acceptance.
 
 ## Execution policy
 
@@ -12,7 +12,7 @@ Commands start at the isolated Windows worktree root, Node 24 after `npm ci`. **
 
 ## Test approach
 
-Offline Node for adapter responses, tool scope, import boundaries, real temporary files and disk replay; real PostgreSQL for contention, admission, rollback and restart; HTTP and Edge for navigation, theme and inert rendering; Ubuntu rootless Docker for isolation and recovery. New local slices add offline+SQL+Edge checks for author-question wait/reconnect honesty and HTTPS route behavior, plus offline+SQL checks for bounded worktree edits under existing container limits. Stand-ins: GitHub API, OAuth, clock, local Docker CLI and CopilotSDK client including file output; labeled Fixture only in deterministic tests. [CI](../../../.github/workflows/ci.yml) runs `npm ci` and `npm test --if-present`, not live proof.
+Offline Node for adapter responses, tool scope, import boundaries, real temporary files and disk replay; real PostgreSQL for contention, admission, rollback and restart; HTTP and Edge for navigation, theme and inert rendering; Ubuntu rootless Docker for isolation and recovery. New local slices add offline+SQL+Edge checks for author-question wait/reconnect honesty and HTTPS route behavior, plus offline+SQL checks for bounded worktree edits under existing container limits. Stand-ins: GitHub API, OAuth, clock, local Docker CLI and CopilotSDK client including file output; labeled Fixture only in deterministic tests. [CI](../../../.github/workflows/ci.yml) runs `npm ci`, offline tests, syntax, the grant-free installed SDK lifecycle and disposable Edge; not live GitHub proof.
 
 Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair each requirement with live evidence on its actual surface, including independent SSH SQL, HTTP, Edge and GitHub observations. Missing conditions stay pending; doubles, historical results and local HTTP cannot prove live behavior or HTTPS.
 
@@ -22,9 +22,11 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-34:** Extend that fixture for offline disk, protected HTTP and scoped tool reads, independent PostgreSQL comparison and Edge URL navigation. Reuse OAuth, CopilotSDK and GitHub stand-ins; no live service or grant needed.
 
+**M-35:** Offline disk and shared PostgreSQL integration with real Sessions, Identity, AgentAdapter and tools; substitute only OAuth and the SDK client for controlled dispatch and failure timing. Separately exercise the installed SDK and bundled runtime without a model, credentials or GitHub. This proves local persistence, not authenticated model continuity.
+
 ## Roadmap
 
-M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-32 are done. M-33 is implementing state discovery. After M-33 DONE, M-34 delivers one repository predicate through both readers together so they cannot diverge on scope or pagination.
+M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.
 
 ```mermaid
 flowchart TD
@@ -72,6 +74,7 @@ flowchart TD
     M32["M-32 · Bounded worktree edit policy"]
     M33["M-33 · Discover waiting and blocked runs"]
     M34["M-34 · Find sessions by stored run repository"]
+    M35["M-35 · Resume the original SDK session"]
   end
   M07 --> M08
   M08 --> M09
@@ -106,6 +109,8 @@ flowchart TD
   M27 --> M33
   M30 --> M33
   M33 --> M34
+  M23 --> M35
+  M30 --> M35
 ```
 
 ## Milestones
@@ -390,7 +395,7 @@ References: [contracts](../../design-docs/design.md#components-and-contracts), [
 
 ### M-34 · Find sessions by stored run repository
 
-**Depends on:** M-33. Do not start implementation until M-33 DONE is logged; its mixed-state fixtures and discovery/browser files are shared.
+**Depends on:** M-33.
 
 **Owns:** `src/store/discovery.js`, `src/agent/tools/index.js`, `web/app.js`, `test/{discovery.test,tools.test,browser,identity-postgres}.js` and their inline fixtures. Retain the existing theme/row check unchanged.
 
@@ -403,6 +408,25 @@ For [Flow 5.8](../../design-docs/design.md#end-to-end-flows) (C-01–C-04/C-09/C
 - `npm test` and `npm run typecheck` pass. Protected HTTP and scoped tool agree: mixed case and repeated hits return one unchanged row; partial names, legacy-only and empty sessions miss. Valid non-scratch names are queryable even with no hits; malformed nonblank or non-string input fails with safe 400. Compare blank with omission. Retain admission, stale-scope and scratch submission denials; no extra fields, private content or GitHub calls.
 - `npm run test:ubuntu -- --store-only` passes on owned `homeserver-dev` PostgreSQL 17. Compare independent `discoveryIntegration` reads against ordered `c5_runs.repository` including NULL and disk expectations. Combine repository with search, participant and waiting/blocked on different runs; a preceding nonmatch must not consume offset or limit. Preserve sort, `matches`, `states` and summary.
 - `npm run test:browser` passes in disposable Windows Edge. Submit a repository alongside status, reload, follow an ordinary result link and go Back with both filters and matching rows intact. Clear only repository to restore other rows; malformed input shows an error rather than unrestricted results.
+
+### M-35 · Resume the original SDK session
+
+**Depends on:** M-23 (registry checkpoint), M-30 (durable answer dispatch).
+
+**Owns:** `src/{sessions,agent}/index.js`, planned `test/sdk-resume.test.js` and `test/sdk-lifecycle.js`, `test/identity-postgres.js` and inline fixtures. Reuse existing Store APIs and SQL runner; no schema, UI or live driver changes.
+
+**Work:** First prove the **unverified** grant-free lifecycle with the planned Windows command below. **Verified by inspection:** installed `@github/copilot-sdk` 1.0.34 exposes `resumeSession(sessionId, config)` and empty-mode persistence; `smoke:sdk` is not a no-prompt check. Run the installed client in an isolated credential-free environment with unique empty `c5-` base and working directory, `mode: 'empty'`, `useLoggedInUser: false` and deny permissions. Bound startup and calls, await `start()`, create, disconnect, stop, then restart a fresh client against the same base and resume the exact ID. Never send a prompt or bypass product authentication. Disconnect, stop and verify owned cleanup even on timeout. If unsupported, report the sanitized failing stage as an evidence gap, never a skip/pass or request for grants.
+
+Reproduce today's second `createSession` on continuation. Verified: `Sessions.dispatch` already distinguishes the two prompts and fences events by handle; `Artifacts.listSDK` passes `runId` to `sdkFileList` (disk insertion order, PostgreSQL `ORDER BY ordinal`), but shared readers can see other authors. For [SDK resume](../../design-docs/design.md#decisions) (C-03–C-06/C-09/C-10/C-12/C-15/C-16), resolve the latest durable registration for the exact session, run and immutable actor ID (`operator` standalone) at SDK dispatch, including FIFO drain. Pass that ID privately to AgentAdapter. Fresh runs and confirmed absence use creation with existing registration before send. Preserve every prior registration and reader access.
+
+Use the original author's current client/home and `client.resumeSession` with the same scoped tools, permission restrictions and streaming as creation. Require the requested ID before sending. Keep cancellation effective through lookup, SDK open, registration and disconnect, including immediate reuse while the previous handle retires. Preserve safe failure and queue release; never substitute a different ID, client, Fixture or fresh session on failure. Retain C-07 Fixture behavior and C-17 model-free follow re-enrollment.
+
+**Done when:** Flows 3.1 and 5.4, preserving 4.2 and 5.1 (A-01–A-04/A-07–A-10/A-13/A-15). From the isolated Windows root:
+
+- Planned `node --test test/sdk-resume.test.js` passes: Stop/Resume sends the original task on the incremented generation; a durable answer after restart or queue wait sends only the answer continuation once, including request replay. Pending unanswered questions stay waiting. Exercise a current scoped tool; stale tools and late callbacks cannot mutate. Stop during asynchronous resume prevents send. Ordinary active crash recovers `interrupted` with zero SDK dispatch.
+- Prove fresh/empty creation versus lookup failure, conflicting author, revoked credential, missing/rejected known ID and absent/mismatched returned ID. Fail safely without prompt, replacement, older-ID retry or raw error disclosure; subsequent eligible queued work proceeds. `npm test` and `npm run typecheck` pass, retaining registration, file reads, credential rotation and follow checks.
+- `npm run test:ubuntu -- --store-only` passes on owned `homeserver-dev` PostgreSQL 17. Extend `questionIntegration` coverage using the real adapter and synthetic admitted users. Compare dispatch from a second instance with independent `c5_runs` and `c5_sdk_files` reads after recovery: multiple IDs for Alice's run, a later unrelated run and Bob's turn must yield only Alice's latest ID, unchanged order/count and no duplicate delivery.
+- Planned `node --test test/sdk-lifecycle.js` separately proves exact-ID reopen across clients and rejection of an unknown ID without creation. Record SDK version, lifecycle stages, equality and cleanup results, focused and regression counts and SQL outcome in the log. Keep real runtime evidence separate from doubles and the still-unproven authenticated path.
 
 ## Progress log
 
@@ -498,3 +522,6 @@ Immutable [v0.6 history including links to v0.1–v0.5](../../versions/plan-v0.6
 - 2026-12-21 M-34 DONE — parent independently fixed the legacy real-SQL fixture's missing required mode/createdAt and reran owned Ubuntu PostgreSQL `--store-only`; offline 151 passed/1 local Docker skip, typecheck, whitespace and disposable Edge passed. Independent quality/security reviews found no issues. Parent owns publication.
 - 2026-12-21 M-33 STARTED — arena/c5-mai; pre-change HEAD `a192c71d7e79301371882427c65bbc0ba1055d3f`; parent explicitly approves M-33, owns real SQL and publication, no PR. Baseline offline 145 passed/1 Docker skip, typecheck and whitespace passed.
 - 2026-12-21 PLAN UPDATED IN PLACE — parent proxy approved Flow 5.8 repository discovery. M-34 planned only, held until M-33 DONE. Parent owns commit, push and CI; no PR.
+- 2026-12-21 PLAN UPDATED IN PLACE — parent proxy approved Flow 3.1 SDK resume. M-35 planned only against the registry checkpoint and durable answers. Installed API inspected; grant-free runtime proof pending. No new live gates or publication.
+- 2026-12-21 M-35 STARTED — arena/c5-mai; pre-change HEAD `97f304594ba6ba6cf0b8bd82d7824fdd1da1ab3c`; parent explicitly assigns SDK resume only and owns docs/publication. Existing working-tree changes preserved; no commit, push or PR.
+- BLOCKER: M-35 simplification review blocked — explicitly requested `claude-sonnet-5`; reviewer found no worthwhile cuts, but runtime did not expose actual model ID/family. Parent owns independent review and publication; no DONE.

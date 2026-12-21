@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { fixtureStart } from './fixture.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -159,7 +160,7 @@ test('T-12 Fixture and SDK register the same artifact tools and fail safely', as
   for (let i = 0; i < 100 && (await sessions.load(id)).runs[0].state !== 'completed'; i++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal((await sessions.load(id)).runs[0].state, 'completed', sdkFailure?.stack);
   assert.deepEqual(config.availableTools.filter(name => name.startsWith('custom:artifact_')), ['custom:artifact_create', 'custom:artifact_list', 'custom:artifact_read']);
-  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixtureDelay: 60 }));
+  const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 60 }));
   const fid = (await fixture.create()).id;
   await fixture.submit(fid, 'fixture:tools [{"name":"artifact_create","args":{"requestId":"f","title":"Fixture","type":"markdown","content":"safe"}},{"name":"artifact_list","args":{}},{"name":"artifact_read","args":{"id":"missing"}}]');
   for (let i = 0; i < 100 && (await fixture.load(fid)).runs[0].state !== 'failed'; i++) await new Promise(resolve => setTimeout(resolve, 10));

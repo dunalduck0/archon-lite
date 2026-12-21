@@ -1,0 +1,7 @@
+
+> archon-lite@0.1.0 test:browser
+> node test/browser.js
+
+PASS: disposable Edge / real HTTP / navigation / polling / stop / restart / failure / inert artifacts and operator replay
+PASS: disposable Edge / Bob cross-session Markdown link / Alice protected SDK file
+PASS: disposable shared Edge / actor and roster / turn claim / queue / author Stop and Resume

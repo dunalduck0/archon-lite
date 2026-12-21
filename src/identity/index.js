@@ -7,7 +7,6 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
 const accountId = value => (typeof value === 'string' || typeof value === 'number') && String(value).trim() && String(value).length <= 100 ? String(value) : null;
 const safe = (status, message) => new ServiceError(status, message);
-export const syntheticRoster = [{ id: 'alice', login: 'Alice' }, { id: 'bob', login: 'Bob' }];
 
 export async function grantCipher(directory) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -37,15 +36,15 @@ export async function grantCipher(directory) {
   };
 }
 
-export function identitySelection(env = process.env) {
+export function identitySelection(env = process.env, { fixture = false } = {}) {
   const mode = env.IDENTITY_MODE ?? 'shared';
   if (!['shared', 'standalone'].includes(mode)) throw new Error('IDENTITY_MODE must be shared or standalone.');
   const backend = env.STORE_BACKEND ?? (mode === 'shared' ? 'postgres' : 'disk');
   if (!['disk', 'postgres'].includes(backend)) throw new Error('STORE_BACKEND must be disk or postgres.');
   if (mode === 'shared' && backend !== 'postgres') throw new Error('Shared identity requires PostgreSQL; set STORE_BACKEND=postgres or explicitly select IDENTITY_MODE=standalone.');
   const agent = env.AGENT_MODE ?? (mode === 'shared' ? 'sdk' : 'auto');
-  if (!['auto', 'sdk', 'fixture'].includes(agent)) throw new Error('AGENT_MODE must be auto, sdk or fixture.');
-  if (mode === 'shared' && agent === 'auto') throw new Error('Shared identity rejects AGENT_MODE=auto; select sdk or explicit fixture.');
+  if (!['auto', 'sdk', 'fixture'].includes(agent) || (agent === 'fixture' && !fixture)) throw new Error('AGENT_MODE must be auto or sdk; fixture requires test injection.');
+  if (mode === 'shared' && agent === 'auto') throw new Error('Shared identity rejects AGENT_MODE=auto; select sdk.');
   if (mode === 'shared' && ['COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN'].some(key => env[key])) throw new Error('Shared identity rejects global credentials; Identity resolves per-account credentials.');
   return { mode, backend, agent };
 }
@@ -65,20 +64,9 @@ export function operatorRoster(value) {
   });
 }
 
-export function operatorCredentials(value) {
-  if (value === undefined || value === '') return undefined;
-  let parsed;
-  try { parsed = JSON.parse(value); } catch { throw new Error('IDENTITY_CREDENTIALS must be a per-account JSON object.'); }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('IDENTITY_CREDENTIALS must be a per-account JSON object.');
-  for (const [id, item] of Object.entries(parsed)) {
-    if (!accountId(id) || !(typeof item === 'string' && item || item && typeof item.token === 'string' && item.token)) throw new Error('IDENTITY_CREDENTIALS requires explicit account IDs and tokens.');
-  }
-  return parsed;
-}
-
 export class GitHubOAuth {
-  constructor({ standIn = false, device = false, clientId, clientSecret, callback, fetcher = fetch, now = () => Date.now() } = {}) {
-    this.standIn = standIn; this.device = device; this.clientId = clientId; this.clientSecret = clientSecret; this.callback = callback; this.fetcher = fetcher; this.now = now;
+  constructor({ device = false, clientId, clientSecret, callback, fetcher = fetch, now = () => Date.now() } = {}) {
+    this.device = device; this.clientId = clientId; this.clientSecret = clientSecret; this.callback = callback; this.fetcher = fetcher; this.now = now;
   }
   configure(origin) {
     const fixed = this.callback || `${origin}/auth/callback`;
@@ -86,7 +74,6 @@ export class GitHubOAuth {
       const url = new URL(fixed);
       if (!['http:', 'https:'].includes(url.protocol) || url.origin !== new URL(origin).origin || url.pathname !== '/auth/callback' || url.search || url.hash) throw new Error();
     } catch { throw safe(503, 'GitHub OAuth callback is not configured for this origin.'); }
-    if (this.standIn) return fixed;
     if (!this.clientId || (!this.device && !this.clientSecret)) throw safe(503, 'GitHub OAuth is not configured by the operator.');
     return fixed;
   }
@@ -119,18 +106,8 @@ export class GitHubOAuth {
       return { id: accountId(user.id), login: user.login };
     } catch { throw safe(403, 'GitHub sign-in failed.'); }
   }
-  authorize(origin, state, verifier, account) {
+  authorize(origin, state, verifier) {
     const redirect = this.configure(origin);
-    if (this.standIn) {
-      const url = new URL(`${origin}/auth/standin`);
-      url.searchParams.set('state', state);
-      const challenge = createHash('sha256').update(verifier).digest('base64url');
-      url.searchParams.set('code_challenge', challenge);
-      url.searchParams.set('code_challenge_method', 'S256');
-      if (account) url.searchParams.set('account', account);
-      url.searchParams.set('code', `${account || 'alice'}.${challenge}`);
-      return url.href;
-    }
     const url = new URL('https://github.com/login/oauth/authorize');
     url.searchParams.set('client_id', this.clientId);
     url.searchParams.set('redirect_uri', redirect);
@@ -141,11 +118,6 @@ export class GitHubOAuth {
   }
   async exchange({ code, verifier, origin }) {
     const redirect = this.configure(origin);
-    if (this.standIn) {
-      const [account, challenge, extra] = typeof code === 'string' ? code.split('.') : [];
-      if (!verifier || extra !== undefined || !['alice', 'bob', 'outsider'].includes(account) || challenge !== createHash('sha256').update(verifier).digest('base64url')) throw safe(403, 'GitHub sign-in failed: invalid PKCE.');
-      return account === 'outsider' ? { id: 'outsider', login: 'Outsider' } : syntheticRoster.find(item => item.id === account);
-    }
     try {
       const tokenResponse = await this.fetcher('https://github.com/login/oauth/access_token', { method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: this.clientId, client_secret: this.clientSecret, code, code_verifier: verifier, redirect_uri: redirect }), signal: AbortSignal.timeout(8000) });
       if (!tokenResponse.ok) throw new Error();

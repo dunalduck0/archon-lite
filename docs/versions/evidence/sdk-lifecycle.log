@@ -1,0 +1,11 @@
+{"version":"1.0.34","stages":["first start","create","disconnect","stop","second start","resume","exact ID","unknown rejected"],"equal":true}
+{"cleanup":true}
+✔ test\sdk-lifecycle.js (860.882ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 866.0123

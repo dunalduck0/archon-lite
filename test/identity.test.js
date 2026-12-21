@@ -6,6 +6,7 @@ import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
 import { listen } from '../src/web/index.js';
 import { temporary, request } from './helpers.js';
+import { StandInOAuth } from './standins.js';
 
 const alice = { id: 'alice', login: 'Alice' };
 const bob = { id: 'bob', login: 'Bob' };
@@ -31,7 +32,7 @@ function memory() {
 }
 function setup(t, options = {}) {
   const store = memory();
-  const oauth = new GitHubOAuth({ standIn: true, now: options.now });
+  const oauth = new StandInOAuth({ now: options.now });
   const identity = new Identity(store, { oauth, seed: [alice, bob], ...options });
   return { store, oauth, identity };
 }

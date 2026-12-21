@@ -2,6 +2,13 @@
 
 The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destination is `docs/target/design-v1.0.md` and `docs/target/ui-v1.0.md`.
 
+## Independent v1 checkpoint: test-only stand-ins and SDK resume
+
+- Independent 97f3045 review: corrected 15 over-claims; Ubuntu 26.04.1 LTS was independently verified by strict SSH and committed verbatim. The current conformance is 95 real / 34 stand-in / 22 missing; live GitHub and human-gated rows remain separate.
+- M-35: explicit Stop/Resume and durable author-answer continuation reuse the latest registered SDK ID under the original author; registry failure or a known ID rejection never falls back to a new session. Ordinary active crash remains interrupted. The installed SDK 1.0.34 reopened the exact ID across clients without a model call or GitHub sign-in.
+- Fixture agent, synthetic OAuth/roster and test server now live under `test/`; production rejects fixture and stand-in configuration and removes global host-token fallback. CI now runs disposable Edge and the grant-free SDK lifecycle in addition to offline tests.
+- Evidence: [offline](evidence/offline.log), [Edge cross-session link](evidence/edge.log), [SDK lifecycle](evidence/sdk-lifecycle.log), [Ubuntu host](evidence/ubuntu-26-host.log). Offline: 161 passed/1 optional local Docker skip. Real disposable Edge passed; real owned Ubuntu PostgreSQL `--store-only` passed; `npm run typecheck` and whitespace passed. No fresh GitHub sign-in or live write was invoked.
+
 ## Version 0.1
 
 - Start: 2026-12-20 00:35 Pacific (session start).

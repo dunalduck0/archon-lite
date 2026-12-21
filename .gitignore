@@ -3,6 +3,7 @@ dist/
 coverage/
 *.tsbuildinfo
 *.log
+!docs/versions/evidence/*.log
 .env
 .env.*
 !.env.example

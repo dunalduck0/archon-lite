@@ -5,7 +5,7 @@ import { Sessions } from '../src/sessions/index.js';
 import { Store } from '../src/store/index.js';
 import { listen } from '../src/web/index.js';
 import { temporary, request } from './helpers.js';
-import { fixtureStart } from '../src/agent/fixture/index.js';
+import { fixtureStart } from './fixture.js';
 import { ServiceError } from '../src/store/common.js';
 
 const alice = { id: 'alice', login: 'Alice' };

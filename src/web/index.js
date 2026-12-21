@@ -67,16 +67,7 @@ export function createApp(sessions, identity) {
       res.set('Set-Cookie', [cookie('c5_session', result.token, { secure: secure(req), maxAge: 604800 }), cookie('c5_oauth', '', { secure: secure(req), maxAge: 0 })]);
       res.json({ account: result.account });
     }));
-    app.get('/auth/standin', (req, res) => {
-      if (!identity.oauth.standIn) return res.status(404).json({ error: 'Not found.' });
-      if (typeof req.query.state !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(req.query.state) || req.query.state !== browserCookie(req.get('cookie'), 'c5_oauth')) return res.status(403).json({ error: 'Invalid GitHub sign-in state.' });
-      const account = req.query.account || 'alice';
-      if (!['alice', 'bob', 'outsider'].includes(account)) return res.status(403).json({ error: 'Invalid stand-in account.' });
-      const url = new URL(`${origin(req)}/auth/callback`);
-      if (typeof req.query.code !== 'string' || req.query.code !== `${account}.${req.query.code_challenge}`) return res.status(403).json({ error: 'Invalid stand-in PKCE.' });
-      url.searchParams.set('state', req.query.state); url.searchParams.set('code', req.query.code);
-      res.redirect(url.pathname + url.search);
-    });
+    identity.oauth?.routes?.(app, { origin, cookie: req => browserCookie(req.get('cookie'), 'c5_oauth') });
     app.get('/auth/callback', asyncRoute(async (req, res) => {
       let result;
       try { result = await identity.callback(req.query.state, req.query.code, origin(req), browserCookie(req.get('cookie'), 'c5_oauth') || ''); }

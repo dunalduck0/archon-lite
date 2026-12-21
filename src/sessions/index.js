@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createStore, ServiceError, validId } from '../store/index.js';
-import { redact, sanitized, taskHash, publicRun, publicSession, replayRead } from '../store/common.js';
+import { redact, sanitized, taskHash, publicRun, publicSession, replayRead, sdkFileID } from '../store/common.js';
 import { createAdapter } from '../agent/index.js';
 import { createAgentTools } from '../agent/tools/index.js';
 import { Artifacts } from '../artifacts/index.js';
@@ -369,6 +369,19 @@ export class Sessions {
     const tools = createAgentTools({ sessions: this, sessionId: id, runId: run.id, generation, actor: this.shared ? run.author : standalone });
     tools.generation = generation;
     const prompt = continuation ? `Author answer to "${continuation.text}": ${continuation.answer.text}` : run.task;
+    const resume = !!continuation || generation > 0;
+    const actor = this.shared ? run.author : standalone;
+    const sdkSessionId = this.adapter.select?.().mode === 'fixture' ? Promise.resolve(undefined) : Promise.resolve().then(() => this.artifacts.listSDK({ sessionId: id, runId: run.id, actor, shared: this.shared, ...(this.shared ? { checkAdmission: this.identity?.store === this.store ? true : () => this.actor(actor) } : {}) })).then(entries => {
+      if (!Array.isArray(entries)) throw new ServiceError(503, 'SDK file registry unavailable.');
+      const matching = [];
+      for (const entry of entries) {
+        if (entry?.sessionId !== id || entry.runId !== run.id) continue;
+        if (entry.actor?.id !== actor?.id || !sdkFileID(entry.sdkSessionId)) throw new ServiceError(503, 'SDK file registry unavailable.');
+        matching.push(entry);
+      }
+      return resume ? matching.at(-1)?.sdkSessionId : undefined;
+    });
+    sdkSessionId.catch(() => {});
     let handle;
     try { handle = this.adapter.start(prompt, event => {
       const update = async () => {
@@ -415,7 +428,7 @@ export class Sessions {
       pending.catch(() => {});
       placeholder.pending = pending;
       return pending;
-    }, this.shared ? run.author : undefined, tools); }
+    }, this.shared ? run.author : undefined, tools, { sdkSessionId, resume }); }
     catch {
       this.active.delete(key);
       this.store.change(id, session => {
@@ -425,7 +438,7 @@ export class Sessions {
       }).then(() => this.drain(id).catch(() => {})).catch(() => {});
       return;
     }
-    placeholder.cancel = handle?.cancel;
+    placeholder.cancel = handle?.cancel?.bind(handle);
     if (placeholder.cancelled) cancel(placeholder);
   }
   async drain(id) {
