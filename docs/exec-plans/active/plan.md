@@ -38,6 +38,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-42:** Shared production defaults to HTTPS and refuses HTTP. Retain standalone/test HTTP; do not alter an already running deployment.
 
+**M-43:** Back up PostgreSQL plus protected identity key, worktrees and SDK homes to an integrity-checked operator-only directory; restore refuses overwrite and preserves original-path Git worktrees. Prove real owned PostgreSQL dump/restore and retained Git edit.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

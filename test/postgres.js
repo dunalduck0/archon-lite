@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { backupState, dockerDatabase, restoreState } from '../scripts/backup.js';
 import pg from 'pg';
 import { createStore } from '../src/store/index.js';
 import { Sessions } from '../src/sessions/index.js';
@@ -91,6 +95,46 @@ async function activeRecovery() {
   assert.equal((await restored.load(id)).runs[0].state, 'active');
   await restored.close();
   await observer.end();
+}
+async function backupRecovery() {
+  const root = await mkdtemp(join(tmpdir(), 'c5-backup-')); const data = join(root, 'data'); const destination = join(root, 'backup'); const source = join(root, 'source');
+  const container = `c5-postgres-${deployment}`; const target = 'c5-postgres-backup';
+  const command = async (operation, name) => {
+    const child = spawn('docker', ['exec', container, operation, '-U', 'c5-postgres', name], { stdio: 'ignore' });
+    const [code] = await once(child, 'close'); assert.equal(code, 0);
+  };
+  let created = false;
+  const git = async (...args) => {
+    const child = spawn('git', args, { stdio: ['ignore', 'pipe', 'pipe'] }); let output = '';
+    child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { output += chunk; });
+    const [code] = await once(child, 'close'); assert.equal(code, 0, output); return output;
+  };
+  await mkdir(source); await mkdir(join(data, 'worktrees'), { recursive: true });
+  await git('init', '-b', 'main', source);
+  await writeFile(join(source, 'tracked.txt'), 'initial');
+  await git('-C', source, 'add', 'tracked.txt');
+  await git('-C', source, '-c', 'user.name=C5', '-c', 'user.email=c5@example.test', 'commit', '-m', 'initial');
+  const tree = join(data, 'worktrees', 'run');
+  await git('-C', source, 'worktree', 'add', '-b', 'c5/backup', tree);
+  await writeFile(join(tree, 'tracked.txt'), 'retained worktree edit');
+  await writeFile(join(data, 'identity-grant.key'), 'protected-test-key', { mode: 0o600 });
+  try {
+    await command('createdb', target);
+    created = true;
+    await backupState({ data, destination, database: dockerDatabase(container) });
+    await rename(data, join(root, 'old-data'));
+    await restoreState({ data, destination, database: dockerDatabase(container, target) });
+    assert.equal(await readFile(join(data, 'identity-grant.key'), 'utf8'), 'protected-test-key');
+    assert.equal(await readFile(join(tree, 'tracked.txt'), 'utf8'), 'retained worktree edit');
+    assert.match(await git('-C', tree, 'status', '--short'), / M tracked.txt/);
+    const restoredUrl = new URL(url); restoredUrl.pathname = `/${target}`;
+    const observer = new pg.Client({ connectionString: restoredUrl.toString() }); await observer.connect();
+    const result = await observer.query('SELECT id FROM c5_sessions WHERE id=$1', [session]);
+    assert.equal(result.rows[0].id, session); await observer.end();
+  } finally {
+    if (created) await command('dropdb', target);
+    await rm(root, { recursive: true, force: true });
+  }
 }
 const failure = 'private-value-123 https://private.example/path';
 const a = controlled(); const b = controlled();
@@ -206,7 +250,8 @@ await artifactsIntegration(url);
 await pullRequestsIntegration(url);
 await identityIntegration(url, helper);
 await activeRecovery();
-console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart');
+await backupRecovery();
+console.log('STORE_PASS: independent clients / duplicate and conflict / SQL uniqueness / ordered events / rollback and no dispatch / live 503 / restore / Stop late callback / restart no replay / redacted SQL and legacy retries / discovery creator, participants and filters / identity opaque hash, stable rename, browser logout, OAuth failures, origin, racing cap and revoked polling / shared turns, FIFO, immutable authors, Resume and queued recovery / registered active SDK exact ID restart / real PostgreSQL backup restore and retained protected key and worktree data');
 
 for (const server of servers) { server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }
 for (const sessions of services) await sessions.close();

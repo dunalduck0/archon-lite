@@ -16,6 +16,7 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - M-40: disk and PostgreSQL recovery preserve ordinary active runs only when their original author’s SDK ID is durable; Sessions resumes that exact ID with a reconciliation prompt. Unregistered runs remain interrupted. The focused SDK test is injected; owned Ubuntu PostgreSQL independently verifies registration and exact-ID restart without an authenticated model continuation.
 - M-41: global scheduler measures available CPU parallelism and free memory (256 MiB per run), keeps excess work queued, and releases queued sessions after Stop/terminal/question/follow capacity release. Focused injected scheduler proves cross-session behavior; no live model load claim.
 - M-42: shared production defaults to HTTPS and rejects HTTP; standalone and injected OAuth keep HTTP. Existing live process is untouched.
+- M-43: operator backup/restore copies protected grant key, retained worktrees and SDK homes; PostgreSQL custom dump/restore is real on owned Ubuntu. Integrity is verified before restore and existing targets are refused.
 
 ## Version 0.1
 
