@@ -417,3 +417,150 @@ test("GitHub OAuth Device Flow: startDeviceFlow, pollDeviceFlow states, token pe
     await store.dispose();
   }
 });
+
+test("v2.0 OAuth refresh_token: encrypted at rest, proactive single-flight refresh before expiry, and fail-closed re-auth without fallback", async () => {
+  let currentNowMs = Date.parse("2026-12-21T00:00:00.000Z");
+  const backend = createMemoryIdentityBackend(() => currentNowMs);
+  let refreshCalls = 0;
+  let nextRefreshResponse: { status: number; body: Record<string, unknown> } = {
+    status: 200,
+    body: {
+      access_token: "ghu_refreshed_alice_2",
+      expires_in: 28800,
+      refresh_token: "ghr_rotated_alice_2",
+      refresh_token_expires_in: 15897600,
+    },
+  };
+
+  const mockFetch: typeof globalThis.fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url.endsWith("/login/device/code")) {
+      return new Response(
+        JSON.stringify({
+          device_code: "dev_refresh_test",
+          user_code: "REFR-1234",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5,
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/login/oauth/access_token")) {
+      const bodyStr = typeof init?.body === "string" ? init.body : "";
+      const params = new URLSearchParams(bodyStr);
+      if (params.get("grant_type") === "refresh_token") {
+        refreshCalls += 1;
+        return new Response(JSON.stringify(nextRefreshResponse.body), {
+          status: nextRefreshResponse.status,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: "ghu_initial_alice_1",
+          expires_in: 28800, // 8 hours
+          refresh_token: "ghr_initial_alice_1",
+          refresh_token_expires_in: 15897600,
+          scope: "repo read:user",
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/user")) {
+      return new Response(
+        JSON.stringify({
+          id: 1001,
+          login: "alice",
+          avatar_url: "https://avatars.githubusercontent.com/u/1001?v=4",
+        }),
+        { status: 200, headers: { "content-type": "application/json", "x-oauth-scopes": "repo read:user" } },
+      );
+    }
+    throw new Error(`Unexpected fetch URL: ${url}`);
+  };
+
+  const store = createIdentityStore({
+    authMode: "device",
+    backend,
+    cookieSecret: "test-refresh-secret-0123456789abcdef",
+    githubClientId: "Ov23lir7EqEd0valI9UY",
+    admittedGithubIds: ["1001", "1002"],
+    ownerGithubId: "1001",
+    fetch: mockFetch,
+    verifyCopilotEntitlement: async () => true,
+    now: () => currentNowMs,
+  });
+
+  const events: Array<{ githubId: string; kind: string; action: string }> = [];
+  const unsub = store.onCredentialChange((ev) => events.push(ev));
+
+  try {
+    await store.migrate();
+
+    // Seed Bob with a legacy plaintext non-expiring gho_ token to verify backwards compatibility & isolation
+    await backend.setCredential("1002", "githubToken", "gho_bob_legacy_plaintext", null, null, null);
+    assert.equal(await store.getCredential("1002", "githubToken"), "gho_bob_legacy_plaintext");
+
+    // Alice completes device flow receiving expiring ghu_ + ghr_ refresh token
+    const flow = await store.startDeviceFlow("b-refresh", "all");
+    const poll = await store.pollDeviceFlow(flow.flowId, "b-refresh");
+    assert.equal(poll.status, "authorized");
+
+    // Stored values in backend must be encrypted (enc:v1:...), never plaintext!
+    const rawGithubRecord = await backend.getCredentialRecord("1001", "githubToken");
+    assert.ok(rawGithubRecord);
+    assert.ok(rawGithubRecord.token.startsWith("enc:v1:"));
+    assert.ok(!rawGithubRecord.token.includes("ghu_initial_alice_1"));
+    assert.ok(rawGithubRecord.refreshToken?.startsWith("enc:v1:"));
+    assert.ok(!rawGithubRecord.refreshToken?.includes("ghr_initial_alice_1"));
+
+    // Before refresh window: returns initial token without calling refresh endpoint
+    assert.equal(await store.requireCredential("1001", "githubToken"), "ghu_initial_alice_1");
+    assert.equal(refreshCalls, 0);
+
+    // Advance 7h56m (within 5-minute refresh window before 8h expiry): concurrent calls deduplicate into 1 refresh
+    currentNowMs += (8 * 60 - 4) * 60 * 1000;
+    const [t1, t2] = await Promise.all([
+      store.requireCredential("1001", "githubToken"),
+      store.getCredential("1001", "githubToken"),
+    ]);
+    assert.equal(t1, "ghu_refreshed_alice_2");
+    assert.equal(t2, "ghu_refreshed_alice_2");
+    assert.equal(refreshCalls, 1);
+
+    // Rotated access & refresh tokens are stored encrypted
+    const rotatedRecord = await backend.getCredentialRecord("1001", "githubToken");
+    assert.ok(rotatedRecord?.token.startsWith("enc:v1:"));
+    assert.ok(rotatedRecord?.refreshToken?.startsWith("enc:v1:"));
+    assert.ok(!rotatedRecord?.refreshToken?.includes("ghr_rotated_alice_2"));
+
+    // Advance >8h again and simulate GitHub rejecting the refresh token (bad_refresh_token)
+    currentNowMs += 8 * 60 * 60 * 1000 + 60_000;
+    nextRefreshResponse = {
+      status: 200,
+      body: { error: "bad_refresh_token", error_description: "The refresh token passed is incorrect or expired." },
+    };
+
+    await assert.rejects(
+      () => store.requireCredential("1001", "githubToken"),
+      (err: unknown) =>
+        err instanceof MissingCredentialError &&
+        err.githubId === "1001" &&
+        err.kind === "githubToken" &&
+        err.needsReauth === true &&
+        err.message.includes("new GitHub sign-in is required"),
+    );
+
+    // Alice is marked as needing re-auth and her expired token + refresh token are cleared; Bob is untouched (zero fallback)
+    const aliceStatus = await store.getCredentialStatus("1001");
+    assert.equal(aliceStatus.hasGithubToken, false);
+    assert.equal(aliceStatus.githubNeedsReauth, true);
+    assert.equal(await backend.getCredentialRecord("1001", "githubToken"), null);
+    assert.equal(await store.requireCredential("1002", "githubToken"), "gho_bob_legacy_plaintext");
+    assert.ok(events.some((e) => e.githubId === "1001" && e.kind === "githubToken" && e.action === "revoked"));
+  } finally {
+    unsub();
+    await store.dispose();
+  }
+});

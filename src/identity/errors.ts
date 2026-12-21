@@ -39,12 +39,18 @@ export class CsrfError extends Error {
 export class MissingCredentialError extends Error {
   readonly githubId: string;
   readonly kind: "copilotToken" | "githubToken";
+  readonly needsReauth: boolean;
 
-  constructor(githubId: string, kind: "copilotToken" | "githubToken") {
-    super(`Missing ${kind} credential for user ${githubId}.`);
+  constructor(githubId: string, kind: "copilotToken" | "githubToken", needsReauth = false) {
+    super(
+      needsReauth
+        ? `Credential ${kind} for user ${githubId} expired and could not be refreshed; a new GitHub sign-in is required.`
+        : `Missing ${kind} credential for user ${githubId}.`,
+    );
     this.name = "MissingCredentialError";
     this.githubId = githubId;
     this.kind = kind;
+    this.needsReauth = needsReauth;
   }
 }
 

@@ -1,0 +1,31 @@
+=== V2.0 LIVE OAUTH TOKEN EXPIRY & REFRESH EVIDENCE ===
+Captured: 2026-12-21T14:19:12Z on homeserver-dev (c3-postgres + live https://api.github.com/user)
+Shared OAuth App Client ID: Ov23lir7EqEd0valI9UY
+
+1. Stored token metadata in c3-postgres (zero raw tokens printed):
+   SELECT github_id, left(github_token, 4) AS gh_prefix, github_token_expires_at,
+          left(copilot_token, 4) AS cop_prefix, copilot_token_expires_at, updated_at, NOW()
+   FROM identity_credentials ORDER BY github_id;
+
+   github_id | gh_prefix | github_token_expires_at | cop_prefix | copilot_token_expires_at |          updated_at           |              now
+   ----------+-----------+-------------------------+------------+--------------------------+-------------------------------+-------------------------------
+   371530974 | gho_      | NULL                    | gho_       | NULL                     | 2026-12-20 19:24:10.981582+00 | 2026-12-21 14:19:12.680491+00
+   51274745  | gho_      | NULL                    | gho_       | NULL                     | 2026-12-21 10:28:15.69414+00  | 2026-12-21 14:19:12.680491+00
+
+2. Live GitHub API validity check (no new sign-ins initiated):
+   - Alice (51274745, token age ~3h 51m): GET https://api.github.com/user -> HTTP 200
+   - Bob   (371530974, token age ~18h 55m): GET https://api.github.com/user -> HTTP 200
+
+3. Empirical conclusion for shared app Ov23lir7EqEd0valI9UY:
+   - Ov23lir7EqEd0valI9UY is a classic GitHub OAuth App issuing `gho_` access tokens (NOT expiring `ghu_` GitHub App user-to-server tokens).
+   - GitHub's `/login/oauth/access_token` did NOT return `expires_in` or `refresh_token` for this OAuth App (hence `github_token_expires_at` and `copilot_token_expires_at` are NULL in `c3-postgres`).
+   - Bob's `gho_` token remained valid at ~19 hours (HTTP 200 on `/user`), proving grants on this OAuth App do not expire after 8 hours unless evicted by GitHub's 10-token-per-user/app/scope LRU cap or revoked.
+
+4. Product-level v1.0 fix implemented in v2.0 (for expiring OAuth / GitHub App deployments):
+   - Affected v1.0 requirements: design-v1.0.md §3 (Waiting / Crash recovery), §4 INV-3 (Authorship), §5 Capacity ("do not expire a recoverable run merely because it waited for review"), and §5 Credentials ("Use the author's grant... no fallback account").
+   - src/identity/index.ts + src/identity/postgres-backend.ts now:
+     (a) Encrypt both access tokens and refresh tokens at rest using AES-256-GCM (`enc:v1:...`), while remaining backwards-compatible with legacy plaintext `gho_` rows so existing live grants stay valid without a new sign-in.
+     (b) Store `refresh_token` and `refresh_token_expires_at` when returned by GitHub's token endpoint.
+     (c) Proactively refresh expiring tokens within a 5-minute window (single-flight deduplicated per `(githubId, kind)`) via `grant_type=refresh_token`.
+     (d) On failed refresh (`bad_refresh_token` / `400` / `401` / `403` / expired), clear that user's expired credential and refresh token, mark `githubNeedsReauth`/`copilotNeedsReauth` = true, throw `MissingCredentialError(..., needsReauth = true)`, emit `revoked`, and never fall back to another user's identity.
+   - Verified by unit test: `test/core/identity.test.ts` ("v2.0 OAuth refresh_token: encrypted at rest, proactive single-flight refresh before expiry, and fail-closed re-auth without fallback") — 116/116 pass.

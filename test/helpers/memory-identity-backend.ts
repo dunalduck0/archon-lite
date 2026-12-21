@@ -9,6 +9,7 @@ import {
   MAX_ADMISSION_CAP,
   type BrowserSessionRecord,
   type CredentialKind,
+  type CredentialRecord,
   type GitHubProfile,
   type IdentitySeedPlan,
   type IdentityStorageBackend,
@@ -27,8 +28,12 @@ interface MutableMember {
 interface MutableCredentials {
   copilotToken: string | null;
   copilotTokenExpiresAt: string | null;
+  copilotRefreshToken: string | null;
+  copilotRefreshTokenExpiresAt: string | null;
   githubToken: string | null;
   githubTokenExpiresAt: string | null;
+  githubRefreshToken: string | null;
+  githubRefreshTokenExpiresAt: string | null;
 }
 
 function toMemberRecord(m: MutableMember): MemberRecord {
@@ -238,18 +243,28 @@ export function createMemoryIdentityBackend(now: () => number = () => Date.now()
       kind: CredentialKind,
       token: string,
       expiresAt?: string | null,
+      refreshToken?: string | null,
+      refreshTokenExpiresAt?: string | null,
     ): Promise<void> {
       const entry = credentials.get(githubId) ?? {
         copilotToken: null,
         copilotTokenExpiresAt: null,
+        copilotRefreshToken: null,
+        copilotRefreshTokenExpiresAt: null,
         githubToken: null,
         githubTokenExpiresAt: null,
+        githubRefreshToken: null,
+        githubRefreshTokenExpiresAt: null,
       };
       entry[kind] = token;
       if (kind === "copilotToken") {
         entry.copilotTokenExpiresAt = expiresAt ?? null;
+        entry.copilotRefreshToken = refreshToken ?? null;
+        entry.copilotRefreshTokenExpiresAt = refreshTokenExpiresAt ?? null;
       } else {
         entry.githubTokenExpiresAt = expiresAt ?? null;
+        entry.githubRefreshToken = refreshToken ?? null;
+        entry.githubRefreshTokenExpiresAt = refreshTokenExpiresAt ?? null;
       }
       credentials.set(githubId, entry);
     },
@@ -262,9 +277,38 @@ export function createMemoryIdentityBackend(now: () => number = () => Date.now()
       entry[kind] = null;
       if (kind === "copilotToken") {
         entry.copilotTokenExpiresAt = null;
+        entry.copilotRefreshToken = null;
+        entry.copilotRefreshTokenExpiresAt = null;
       } else {
         entry.githubTokenExpiresAt = null;
+        entry.githubRefreshToken = null;
+        entry.githubRefreshTokenExpiresAt = null;
       }
+    },
+
+    async getCredentialRecord(
+      githubId: string,
+      kind: CredentialKind,
+    ): Promise<CredentialRecord | null> {
+      const entry = credentials.get(githubId);
+      if (entry === undefined) {
+        return null;
+      }
+      const token = entry[kind];
+      if (token === null) {
+        return null;
+      }
+      return {
+        token,
+        expiresAt:
+          kind === "copilotToken" ? entry.copilotTokenExpiresAt : entry.githubTokenExpiresAt,
+        refreshToken:
+          kind === "copilotToken" ? entry.copilotRefreshToken : entry.githubRefreshToken,
+        refreshTokenExpiresAt:
+          kind === "copilotToken"
+            ? entry.copilotRefreshTokenExpiresAt
+            : entry.githubRefreshTokenExpiresAt,
+      };
     },
 
     async getCredential(githubId: string, kind: CredentialKind): Promise<string | null> {

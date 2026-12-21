@@ -10,6 +10,7 @@ import {
   MAX_ADMISSION_CAP,
   type BrowserSessionRecord,
   type CredentialKind,
+  type CredentialRecord,
   type GitHubProfile,
   type IdentitySeedPlan,
   type IdentityStorageBackend,
@@ -118,8 +119,12 @@ export function createPostgresIdentityBackend(
             github_id TEXT PRIMARY KEY REFERENCES identity_members(github_id) ON DELETE CASCADE,
             copilot_token TEXT NULL,
             copilot_token_expires_at TIMESTAMPTZ NULL,
+            copilot_refresh_token TEXT NULL,
+            copilot_refresh_token_expires_at TIMESTAMPTZ NULL,
             github_token TEXT NULL,
             github_token_expires_at TIMESTAMPTZ NULL,
+            github_refresh_token TEXT NULL,
+            github_refresh_token_expires_at TIMESTAMPTZ NULL,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           );
         `);
@@ -132,6 +137,26 @@ export function createPostgresIdentityBackend(
         await client.query(`
           ALTER TABLE identity_credentials
             ADD COLUMN IF NOT EXISTS github_token_expires_at TIMESTAMPTZ NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE identity_credentials
+            ADD COLUMN IF NOT EXISTS copilot_refresh_token TEXT NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE identity_credentials
+            ADD COLUMN IF NOT EXISTS copilot_refresh_token_expires_at TIMESTAMPTZ NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE identity_credentials
+            ADD COLUMN IF NOT EXISTS github_refresh_token TEXT NULL;
+        `);
+
+        await client.query(`
+          ALTER TABLE identity_credentials
+            ADD COLUMN IF NOT EXISTS github_refresh_token_expires_at TIMESTAMPTZ NULL;
         `);
 
         // Seed workspace row only on initial bootstrap so owner and expanded cap persist across restarts.
@@ -383,27 +408,59 @@ export function createPostgresIdentityBackend(
       kind: CredentialKind,
       token: string,
       expiresAt?: string | null,
+      refreshToken?: string | null,
+      refreshTokenExpiresAt?: string | null,
     ): Promise<void> {
       const normalizedExpiresAt = expiresAt ?? null;
+      const normalizedRefreshToken = refreshToken ?? null;
+      const normalizedRefreshExpiresAt = refreshTokenExpiresAt ?? null;
       if (kind === "copilotToken") {
         await pool.query(
           `
-          INSERT INTO identity_credentials (github_id, copilot_token, copilot_token_expires_at, updated_at)
-          VALUES ($1, $2, $3, NOW())
+          INSERT INTO identity_credentials (
+            github_id, copilot_token, copilot_token_expires_at,
+            copilot_refresh_token, copilot_refresh_token_expires_at, updated_at
+          )
+          VALUES ($1, $2, $3, $4, $5, NOW())
           ON CONFLICT (github_id)
-          DO UPDATE SET copilot_token = EXCLUDED.copilot_token, copilot_token_expires_at = EXCLUDED.copilot_token_expires_at, updated_at = NOW()
+          DO UPDATE SET
+            copilot_token = EXCLUDED.copilot_token,
+            copilot_token_expires_at = EXCLUDED.copilot_token_expires_at,
+            copilot_refresh_token = EXCLUDED.copilot_refresh_token,
+            copilot_refresh_token_expires_at = EXCLUDED.copilot_refresh_token_expires_at,
+            updated_at = NOW()
           `,
-          [githubId, token, normalizedExpiresAt],
+          [
+            githubId,
+            token,
+            normalizedExpiresAt,
+            normalizedRefreshToken,
+            normalizedRefreshExpiresAt,
+          ],
         );
       } else {
         await pool.query(
           `
-          INSERT INTO identity_credentials (github_id, github_token, github_token_expires_at, updated_at)
-          VALUES ($1, $2, $3, NOW())
+          INSERT INTO identity_credentials (
+            github_id, github_token, github_token_expires_at,
+            github_refresh_token, github_refresh_token_expires_at, updated_at
+          )
+          VALUES ($1, $2, $3, $4, $5, NOW())
           ON CONFLICT (github_id)
-          DO UPDATE SET github_token = EXCLUDED.github_token, github_token_expires_at = EXCLUDED.github_token_expires_at, updated_at = NOW()
+          DO UPDATE SET
+            github_token = EXCLUDED.github_token,
+            github_token_expires_at = EXCLUDED.github_token_expires_at,
+            github_refresh_token = EXCLUDED.github_refresh_token,
+            github_refresh_token_expires_at = EXCLUDED.github_refresh_token_expires_at,
+            updated_at = NOW()
           `,
-          [githubId, token, normalizedExpiresAt],
+          [
+            githubId,
+            token,
+            normalizedExpiresAt,
+            normalizedRefreshToken,
+            normalizedRefreshExpiresAt,
+          ],
         );
       }
     },
@@ -411,15 +468,65 @@ export function createPostgresIdentityBackend(
     async revokeCredential(githubId: string, kind: CredentialKind): Promise<void> {
       if (kind === "copilotToken") {
         await pool.query(
-          "UPDATE identity_credentials SET copilot_token = NULL, copilot_token_expires_at = NULL, updated_at = NOW() WHERE github_id = $1",
+          `UPDATE identity_credentials
+           SET copilot_token = NULL,
+               copilot_token_expires_at = NULL,
+               copilot_refresh_token = NULL,
+               copilot_refresh_token_expires_at = NULL,
+               updated_at = NOW()
+           WHERE github_id = $1`,
           [githubId],
         );
       } else {
         await pool.query(
-          "UPDATE identity_credentials SET github_token = NULL, github_token_expires_at = NULL, updated_at = NOW() WHERE github_id = $1",
+          `UPDATE identity_credentials
+           SET github_token = NULL,
+               github_token_expires_at = NULL,
+               github_refresh_token = NULL,
+               github_refresh_token_expires_at = NULL,
+               updated_at = NOW()
+           WHERE github_id = $1`,
           [githubId],
         );
       }
+    },
+
+    async getCredentialRecord(
+      githubId: string,
+      kind: CredentialKind,
+    ): Promise<CredentialRecord | null> {
+      const tokenCol = kind === "copilotToken" ? "copilot_token" : "github_token";
+      const expCol =
+        kind === "copilotToken" ? "copilot_token_expires_at" : "github_token_expires_at";
+      const refreshCol =
+        kind === "copilotToken" ? "copilot_refresh_token" : "github_refresh_token";
+      const refreshExpCol =
+        kind === "copilotToken"
+          ? "copilot_refresh_token_expires_at"
+          : "github_refresh_token_expires_at";
+      const res = await pool.query<Record<string, string | Date | null>>(
+        `SELECT ${tokenCol}, ${expCol}, ${refreshCol}, ${refreshExpCol} FROM identity_credentials WHERE github_id = $1`,
+        [githubId],
+      );
+      const row = res.rows[0];
+      if (!row) {
+        return null;
+      }
+      const token = row[tokenCol];
+      if (typeof token !== "string" || token.length === 0) {
+        return null;
+      }
+      const exp = row[expCol];
+      const refreshToken = row[refreshCol];
+      const refreshExp = row[refreshExpCol];
+      return {
+        token,
+        expiresAt: exp !== null && exp !== undefined ? toIso(exp) : null,
+        refreshToken:
+          typeof refreshToken === "string" && refreshToken.length > 0 ? refreshToken : null,
+        refreshTokenExpiresAt:
+          refreshExp !== null && refreshExp !== undefined ? toIso(refreshExp) : null,
+      };
     },
 
     async getCredential(githubId: string, kind: CredentialKind): Promise<string | null> {

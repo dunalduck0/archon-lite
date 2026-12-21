@@ -256,3 +256,18 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
   - Rows 13, 45, 56: run `test/e2e/morning-01-unadmitted-account.ts` and enter the fresh device code on a 3rd unadmitted GitHub account.
   - Row 48: run `test/e2e/morning-02-s4-live-revoke.ts` and click Revoke for Alice (`@dunalduck0`) on `https://github.com/settings/connections/applications/Ov23lir7EqEd0valI9UY`.
 - **Blockers:** Awaiting those 2 human actions in the morning.
+
+## v2.0 — Encrypted OAuth `refresh_token` Storage, Proactive Refresh & Shared-App Expiry Evidence
+
+- **What it adds:** Addresses the 8-hour OAuth grant expiration gap affecting v1.0 waiting (`§3`), authorship (`INV-3`), and capacity (`§5`: *"do not expire a recoverable run merely because it waited for review"*):
+  - **Live empirical check (`docs/versions/evidence/12-v20-oauth-token-expiry.txt`):** Inspected `c3-postgres` on `homeserver-dev` (zero raw tokens printed, no new sign-in) and queried `https://api.github.com/user`. Both Alice (`51274745`) and Bob (`371530974`) hold classic OAuth App `gho_` tokens with `NULL` `expires_at` (GitHub did not return `expires_in` or `refresh_token` for `Ov23lir7EqEd0valI9UY`), and Bob's ~19-hour-old token still returned `HTTP 200`.
+  - **Encrypted refresh-token support (`src/identity/index.ts`, `src/identity/postgres-backend.ts`, `src/identity/types.ts`, `src/identity/errors.ts`, `test/helpers/memory-identity-backend.ts`):** For deployments using expiring OAuth / GitHub App tokens (`ghu_` + `refresh_token`), stores both access tokens and refresh tokens encrypted at rest (`enc:v1:...` AES-256-GCM, transparently reading legacy plaintext `gho_` rows so existing live grants stay valid), proactively refreshes within a 5-minute window with single-flight per-`(githubId, kind)` deduplication, and on refresh failure revokes the expired credential/refresh token, marks `githubNeedsReauth`/`copilotNeedsReauth`, throws `MissingCredentialError(..., needsReauth = true)`, emits `revoked`, and never falls back to another user.
+  - **Unit test (`test/core/identity.test.ts`):** Added `"v2.0 OAuth refresh_token: encrypted at rest, proactive single-flight refresh before expiry, and fail-closed re-auth without fallback"`.
+- **Verification evidence:**
+  - `git diff --check` — pass (exit 0)
+  - `npm run typecheck` — pass (`tsc --noEmit`, exit 0)
+  - `npm test` — pass (116/116 offline tests)
+  - Live `c3-postgres` + GitHub API token metadata check recorded in `docs/versions/evidence/12-v20-oauth-token-expiry.txt`; `c3-postgres` stopped cleanly after inspection.
+- **Deferred / queued for morning (1 human action each):**
+  - Rows 13, 45, 56 (`test/e2e/morning-01-unadmitted-account.ts`) and Row 48 (`test/e2e/morning-02-s4-live-revoke.ts`).
+- **Blockers:** Awaiting those 2 human actions in the morning.

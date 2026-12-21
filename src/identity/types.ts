@@ -7,6 +7,15 @@ export type DeviceGrantKind = "signin" | "github" | "copilot" | "all";
 export interface CredentialStatus {
   readonly hasGithubToken: boolean;
   readonly hasCopilotToken: boolean;
+  readonly githubNeedsReauth: boolean;
+  readonly copilotNeedsReauth: boolean;
+}
+
+export interface CredentialRecord {
+  readonly token: string;
+  readonly expiresAt: string | null;
+  readonly refreshToken: string | null;
+  readonly refreshTokenExpiresAt: string | null;
 }
 
 export const DEFAULT_ADMISSION_CAP = 2;
@@ -14,6 +23,7 @@ export const MAX_ADMISSION_CAP = 10;
 export const SESSION_COOKIE_NAME = "archon_session";
 export const DEVICE_FLOW_COOKIE_NAME = "archon_device_flow";
 export const DEFAULT_DEVICE_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
+export const DEFAULT_CREDENTIAL_REFRESH_WINDOW_MS = 5 * 60 * 1000;
 
 export interface DeviceFlowStartResult {
   readonly flowId: string;
@@ -90,6 +100,7 @@ export interface IdentityConfig {
   readonly initialProfiles?: readonly GitHubProfile[];
   readonly sessionTtlMs?: number;
   readonly credentialTtlMs?: number;
+  readonly credentialRefreshWindowMs?: number;
   readonly fetch?: typeof globalThis.fetch;
   readonly verifyCopilotEntitlement?: (
     accessToken: string,
@@ -127,9 +138,12 @@ export interface IdentityStorageBackend {
     kind: CredentialKind,
     token: string,
     expiresAt?: string | null,
+    refreshToken?: string | null,
+    refreshTokenExpiresAt?: string | null,
   ): Promise<void>;
   revokeCredential(githubId: string, kind: CredentialKind): Promise<void>;
   getCredential(githubId: string, kind: CredentialKind): Promise<string | null>;
+  getCredentialRecord(githubId: string, kind: CredentialKind): Promise<CredentialRecord | null>;
 }
 
 export interface IdentityStore {
@@ -160,6 +174,8 @@ export interface IdentityStore {
     kind: CredentialKind,
     token: string,
     expiresAt?: string | null,
+    refreshToken?: string | null,
+    refreshTokenExpiresAt?: string | null,
   ): Promise<void>;
   revokeCredential(githubId: string, kind: CredentialKind): Promise<void>;
   getCredential(githubId: string, kind: CredentialKind): Promise<string | null>;

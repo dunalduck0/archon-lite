@@ -1,4 +1,11 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+  timingSafeEqual,
+} from "node:crypto";
 import {
   AdmissionLimitError,
   CsrfError,
@@ -12,6 +19,7 @@ import {
 import { createPostgresIdentityBackend } from "./postgres-backend.ts";
 import {
   DEFAULT_ADMISSION_CAP,
+  DEFAULT_CREDENTIAL_REFRESH_WINDOW_MS,
   DEFAULT_DEVICE_TOKEN_TTL_MS,
   DEVICE_FLOW_COOKIE_NAME,
   MAX_ADMISSION_CAP,
@@ -22,6 +30,7 @@ import {
   type CredentialChangeEvent,
   type CredentialChangeListener,
   type CredentialKind,
+  type CredentialRecord,
   type CredentialStatus,
   type DeviceFlowPollResult,
   type DeviceFlowStartResult,
@@ -37,6 +46,7 @@ export {
   AdmissionLimitError,
   CsrfError,
   DEFAULT_ADMISSION_CAP,
+  DEFAULT_CREDENTIAL_REFRESH_WINDOW_MS,
   DEFAULT_DEVICE_TOKEN_TTL_MS,
   DEVICE_FLOW_COOKIE_NAME,
   IdentityConfigError,
@@ -53,6 +63,7 @@ export {
   type CredentialChangeEvent,
   type CredentialChangeListener,
   type CredentialKind,
+  type CredentialRecord,
   type CredentialStatus,
   type DeviceFlowPollResult,
   type DeviceFlowStartResult,
@@ -284,11 +295,53 @@ export function parseCookieHeader(cookieHeader: string | undefined): Map<string,
   return result;
 }
 
+const ENCRYPTED_PREFIX = "enc:v1:";
+
+function deriveCredentialEncryptionKey(secret: string): Buffer {
+  return createHash("sha256")
+    .update(`archon-lite-credential-enc:v1:${secret}`, "utf8")
+    .digest();
+}
+
+function encryptCredentialValue(plaintext: string, key: Buffer): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key, iv);
+  const encrypted = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${ENCRYPTED_PREFIX}${iv.toString("base64url")}.${tag.toString("base64url")}.${encrypted.toString("base64url")}`;
+}
+
+function decryptCredentialValue(stored: string, key: Buffer): string | null {
+  if (!stored.startsWith(ENCRYPTED_PREFIX)) {
+    // Legacy plaintext rows (e.g. pre-v2.0 stored grants) remain readable without forcing a new sign-in.
+    return stored;
+  }
+  const body = stored.slice(ENCRYPTED_PREFIX.length);
+  const parts = body.split(".");
+  if (parts.length !== 3) {
+    return null;
+  }
+  try {
+    const iv = Buffer.from(parts[0]!, "base64url");
+    const tag = Buffer.from(parts[1]!, "base64url");
+    const ciphertext = Buffer.from(parts[2]!, "base64url");
+    const decipher = createDecipheriv("aes-256-gcm", key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
 export function createIdentityStore(config: IdentityConfig): IdentityStore {
   const initialProfiles = config.initialProfiles ?? [];
   const seedPlan = buildSeedPlan(config, initialProfiles);
   const sessionTtlMs = config.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
   const credentialTtlMs = config.credentialTtlMs ?? DEFAULT_DEVICE_TOKEN_TTL_MS;
+  const credentialRefreshWindowMs =
+    config.credentialRefreshWindowMs ?? DEFAULT_CREDENTIAL_REFRESH_WINDOW_MS;
+  const credentialKey = deriveCredentialEncryptionKey(config.cookieSecret);
   const fetchFn: typeof globalThis.fetch = config.fetch ?? globalThis.fetch;
   const verifyCopilotEntitlement =
     config.verifyCopilotEntitlement ?? defaultVerifyCopilotEntitlement;
@@ -314,6 +367,237 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
 
   const credentialListeners = new Set<CredentialChangeListener>();
   const pendingDeviceFlows = new Map<string, PendingDeviceFlow>();
+  const inFlightRefreshes = new Map<string, Promise<string | null>>();
+  const reauthRequired = new Map<string, Set<CredentialKind>>();
+
+  function markReauthRequired(githubId: string, kind: CredentialKind): void {
+    let set = reauthRequired.get(githubId);
+    if (!set) {
+      set = new Set<CredentialKind>();
+      reauthRequired.set(githubId, set);
+    }
+    set.add(kind);
+  }
+
+  function clearReauthRequired(githubId: string, kind: CredentialKind): void {
+    const set = reauthRequired.get(githubId);
+    if (set) {
+      set.delete(kind);
+      if (set.size === 0) {
+        reauthRequired.delete(githubId);
+      }
+    }
+  }
+
+  function isReauthRequired(githubId: string, kind: CredentialKind): boolean {
+    return reauthRequired.get(githubId)?.has(kind) === true;
+  }
+
+  async function storeEncryptedCredential(
+    githubId: string,
+    kind: CredentialKind,
+    accessToken: string,
+    expiresAt?: string | null,
+    refreshToken?: string | null,
+    refreshTokenExpiresAt?: string | null,
+  ): Promise<void> {
+    const encAccess = encryptCredentialValue(accessToken, credentialKey);
+    const encRefresh =
+      typeof refreshToken === "string" && refreshToken.length > 0
+        ? encryptCredentialValue(refreshToken, credentialKey)
+        : null;
+    await backend.setCredential(
+      githubId,
+      kind,
+      encAccess,
+      expiresAt ?? null,
+      encRefresh,
+      refreshTokenExpiresAt ?? null,
+    );
+    clearReauthRequired(githubId, kind);
+  }
+
+  async function invalidateExpiredCredential(githubId: string, kind: CredentialKind): Promise<void> {
+    await backend.revokeCredential(githubId, kind);
+    markReauthRequired(githubId, kind);
+    emitCredentialChange({ githubId, kind, action: "revoked" });
+  }
+
+  async function refreshCredentialSingleFlight(
+    githubId: string,
+    kind: CredentialKind,
+    record: CredentialRecord,
+    fallbackToken: string | null,
+    isAlreadyExpired: boolean,
+  ): Promise<string | null> {
+    const key = `${githubId}:${kind}`;
+    const existing = inFlightRefreshes.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+
+    const work = (async (): Promise<string | null> => {
+      const decryptedRefresh =
+        record.refreshToken !== null
+          ? decryptCredentialValue(record.refreshToken, credentialKey)
+          : null;
+      if (
+        decryptedRefresh === null ||
+        decryptedRefresh.trim().length === 0 ||
+        !config.githubClientId
+      ) {
+        if (isAlreadyExpired) {
+          await invalidateExpiredCredential(githubId, kind);
+          return null;
+        }
+        return fallbackToken;
+      }
+
+      if (record.refreshTokenExpiresAt !== null) {
+        const refreshExpMs = Date.parse(record.refreshTokenExpiresAt);
+        if (Number.isFinite(refreshExpMs) && refreshExpMs <= nowFn()) {
+          if (isAlreadyExpired) {
+            await invalidateExpiredCredential(githubId, kind);
+            return null;
+          }
+          return fallbackToken;
+        }
+      }
+
+      try {
+        const res = await fetchFn("https://github.com/login/oauth/access_token", {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "archon-lite",
+          },
+          body: new URLSearchParams({
+            client_id: config.githubClientId,
+            grant_type: "refresh_token",
+            refresh_token: decryptedRefresh,
+          }).toString(),
+        });
+
+        if (!res.ok) {
+          if (res.status === 400 || res.status === 401 || res.status === 403 || isAlreadyExpired) {
+            await invalidateExpiredCredential(githubId, kind);
+            return null;
+          }
+          return fallbackToken;
+        }
+
+        const body = (await res.json()) as {
+          access_token?: unknown;
+          expires_in?: unknown;
+          refresh_token?: unknown;
+          refresh_token_expires_in?: unknown;
+          error?: unknown;
+        };
+
+        if (
+          typeof body.error === "string" ||
+          typeof body.access_token !== "string" ||
+          body.access_token.trim().length === 0
+        ) {
+          await invalidateExpiredCredential(githubId, kind);
+          return null;
+        }
+
+        const newAccessToken = body.access_token;
+        const newExpiresAtIso =
+          typeof body.expires_in === "number" &&
+          Number.isFinite(body.expires_in) &&
+          body.expires_in > 0
+            ? new Date(nowFn() + Math.floor(body.expires_in) * 1000).toISOString()
+            : config.credentialTtlMs !== undefined
+              ? new Date(nowFn() + credentialTtlMs).toISOString()
+              : null;
+
+        const nextRefreshToken =
+          typeof body.refresh_token === "string" && body.refresh_token.trim().length > 0
+            ? body.refresh_token
+            : decryptedRefresh;
+        const nextRefreshExpiresAtIso =
+          typeof body.refresh_token_expires_in === "number" &&
+          Number.isFinite(body.refresh_token_expires_in) &&
+          body.refresh_token_expires_in > 0
+            ? new Date(nowFn() + Math.floor(body.refresh_token_expires_in) * 1000).toISOString()
+            : record.refreshTokenExpiresAt;
+
+        await storeEncryptedCredential(
+          githubId,
+          kind,
+          newAccessToken,
+          newExpiresAtIso,
+          nextRefreshToken,
+          nextRefreshExpiresAtIso,
+        );
+        emitCredentialChange({ githubId, kind, action: "set" });
+        return newAccessToken;
+      } catch {
+        if (isAlreadyExpired) {
+          await invalidateExpiredCredential(githubId, kind);
+          return null;
+        }
+        return fallbackToken;
+      }
+    })();
+
+    inFlightRefreshes.set(key, work);
+    try {
+      return await work;
+    } finally {
+      inFlightRefreshes.delete(key);
+    }
+  }
+
+  async function resolveValidCredential(
+    githubId: string,
+    kind: CredentialKind,
+  ): Promise<string | null> {
+    const record = await backend.getCredentialRecord(githubId, kind);
+    if (record === null) {
+      return null;
+    }
+    const decryptedAccess = decryptCredentialValue(record.token, credentialKey);
+    if (decryptedAccess === null || decryptedAccess.trim().length === 0) {
+      await invalidateExpiredCredential(githubId, kind);
+      return null;
+    }
+
+    if (record.expiresAt === null) {
+      return decryptedAccess;
+    }
+
+    const expMs = Date.parse(record.expiresAt);
+    if (!Number.isFinite(expMs)) {
+      return decryptedAccess;
+    }
+
+    const currentMs = nowFn();
+    if (expMs > currentMs + credentialRefreshWindowMs) {
+      return decryptedAccess;
+    }
+
+    const isAlreadyExpired = expMs <= currentMs;
+    if (record.refreshToken !== null) {
+      return refreshCredentialSingleFlight(
+        githubId,
+        kind,
+        record,
+        isAlreadyExpired ? null : decryptedAccess,
+        isAlreadyExpired,
+      );
+    }
+
+    if (isAlreadyExpired) {
+      await invalidateExpiredCredential(githubId, kind);
+      return null;
+    }
+
+    return decryptedAccess;
+  }
 
   function pruneExpiredDeviceFlows(currentMs: number): void {
     for (const [id, flow] of pendingDeviceFlows.entries()) {
@@ -582,6 +866,8 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
         const tokenBody = (await tokenRes.json()) as {
           access_token?: unknown;
           expires_in?: unknown;
+          refresh_token?: unknown;
+          refresh_token_expires_in?: unknown;
           scope?: unknown;
           error?: unknown;
           interval?: unknown;
@@ -684,6 +970,21 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
               ? new Date(nowFn() + credentialTtlMs).toISOString()
               : null;
 
+        const refreshToken =
+          typeof tokenBody.refresh_token === "string" && tokenBody.refresh_token.trim().length > 0
+            ? tokenBody.refresh_token
+            : null;
+
+        const refreshTokenExpiresAtIso =
+          refreshToken !== null &&
+          typeof tokenBody.refresh_token_expires_in === "number" &&
+          Number.isFinite(tokenBody.refresh_token_expires_in) &&
+          tokenBody.refresh_token_expires_in > 0
+            ? new Date(
+                nowFn() + Math.floor(tokenBody.refresh_token_expires_in) * 1000,
+              ).toISOString()
+            : null;
+
         const wantsGithub = flow.grant === "github" || flow.grant === "all";
         const wantsCopilot = flow.grant === "copilot" || flow.grant === "all";
 
@@ -696,19 +997,23 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
           : false;
 
         if (githubGranted) {
-          await backend.setCredential(
+          await storeEncryptedCredential(
             admittedMember.githubId,
             "githubToken",
             accessToken,
             expiresAtIso,
+            refreshToken,
+            refreshTokenExpiresAtIso,
           );
         }
         if (copilotGranted) {
-          await backend.setCredential(
+          await storeEncryptedCredential(
             admittedMember.githubId,
             "copilotToken",
             accessToken,
             expiresAtIso,
+            refreshToken,
+            refreshTokenExpiresAtIso,
           );
         }
 
@@ -823,35 +1128,47 @@ export function createIdentityStore(config: IdentityConfig): IdentityStore {
       kind: CredentialKind,
       token: string,
       expiresAt?: string | null,
+      refreshToken?: string | null,
+      refreshTokenExpiresAt?: string | null,
     ): Promise<void> {
-      await backend.setCredential(githubId, kind, token, expiresAt);
+      await storeEncryptedCredential(
+        githubId,
+        kind,
+        token,
+        expiresAt,
+        refreshToken,
+        refreshTokenExpiresAt,
+      );
       emitCredentialChange({ githubId, kind, action: "set" });
     },
 
     async revokeCredential(githubId: string, kind: CredentialKind): Promise<void> {
       await backend.revokeCredential(githubId, kind);
+      clearReauthRequired(githubId, kind);
       emitCredentialChange({ githubId, kind, action: "revoked" });
     },
 
     getCredential(githubId: string, kind: CredentialKind): Promise<string | null> {
-      return backend.getCredential(githubId, kind);
+      return resolveValidCredential(githubId, kind);
     },
 
     async getCredentialStatus(githubId: string): Promise<CredentialStatus> {
       const [githubToken, copilotToken] = await Promise.all([
-        backend.getCredential(githubId, "githubToken"),
-        backend.getCredential(githubId, "copilotToken"),
+        resolveValidCredential(githubId, "githubToken"),
+        resolveValidCredential(githubId, "copilotToken"),
       ]);
       return {
         hasGithubToken: githubToken !== null && githubToken.trim().length > 0,
         hasCopilotToken: copilotToken !== null && copilotToken.trim().length > 0,
+        githubNeedsReauth: isReauthRequired(githubId, "githubToken"),
+        copilotNeedsReauth: isReauthRequired(githubId, "copilotToken"),
       };
     },
 
     async requireCredential(githubId: string, kind: CredentialKind): Promise<string> {
-      const token = await backend.getCredential(githubId, kind);
+      const token = await resolveValidCredential(githubId, kind);
       if (token === null || token.trim().length === 0) {
-        throw new MissingCredentialError(githubId, kind);
+        throw new MissingCredentialError(githubId, kind, isReauthRequired(githubId, kind));
       }
       return token;
     },
