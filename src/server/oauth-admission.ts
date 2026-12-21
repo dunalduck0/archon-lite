@@ -4,6 +4,7 @@ import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import { oauthAccountActor } from '../conversation/workspace-store.ts';
 import type { AccessAttempt, AccessResult } from '../model/copilot-access.ts';
 import { verificationUrl, type OAuthProvider } from './oauth-provider.ts';
+import { checkRepositoryMetadata, type RepositoryBinding } from './oauth-repository-metadata.ts';
 import type { createOAuthValidationSlot } from './oauth-validation-slot.ts';
 
 type Grants = Omit<Awaited<ReturnType<typeof openOAuthGrantStore>>, 'close'>;
@@ -19,6 +20,7 @@ type AccessOptions = {
 };
 type AccessOutcome = { status: 'completed'; current: () => boolean } |
   { status: 'denied' | 'busy' | 'unavailable' };
+type MetadataOptions = { binding: (accountId: number) => RepositoryBinding | undefined; request: typeof fetch };
 type Result = { status: 'pending'; code: string; url: typeof verificationUrl } |
   { status: 'signed_in'; session: string; recovery: string; expiresAt: number } |
   { status: 'idle' | 'denied' | 'expired' | 'unavailable' | 'limited' };
@@ -54,7 +56,8 @@ export const oauthSessionCookies = (result: Extract<Result, { status: 'signed_in
 export const clearOAuthCookies = () => [bindingName, sessionName, recoveryName].map(name => cookie(name, '', 0));
 
 export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: readonly number[],
-  isMember: (actor: string) => Promise<boolean>, timing = { now: Date.now, pause }, access: AccessOptions = {}) {
+  isMember: (actor: string) => Promise<boolean>, timing = { now: Date.now, pause }, access: AccessOptions = {},
+  metadata?: MetadataOptions) {
   const ids = new Set(roster);
   if (!ids.size || ids.size > 10 || ids.size !== roster.length ||
       roster.some(id => !Number.isSafeInteger(id) || id < 1)) throw new Error('Invalid OAuth roster');
@@ -257,6 +260,34 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       } catch {
         return { status: 'unavailable' } as const;
       }
+    },
+    async repositoryMetadata(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
+      request: AbortSignal) {
+      const session = sessions.get(token);
+      if (!session || session.browser !== browser || !metadata) return { status: 'denied' } as const;
+      const { accountId, generation, recovery } = session;
+      const binding = metadata.binding(accountId);
+      const signal = AbortSignal.any([request, shutdown.signal]);
+      const current = () => !signal.aborted && ids.has(accountId) && sessions.get(token) === session &&
+        now() < session.expiresAt;
+      const actor = oauthAccountActor(accountId);
+      async function recoverCurrent() {
+        if (!current() || !await isSessionMember(actor) || !current()) return;
+        const record = await grants.recover(recovery);
+        if (current() && record?.accountId === accountId && record.generation === generation) return record;
+      }
+      if (!binding) return { status: 'denied' } as const;
+      const record = await recoverCurrent();
+      if (!record || !current()) return { status: 'denied' } as const;
+      const provedAt = now();
+      const fresh = () => current() && now() - provedAt < proofLifetime;
+      const proof = await provider.account(record.token, signal);
+      if (!fresh() || proof.status !== 'verified' || !Number.isSafeInteger(proof.id) || proof.id < 1 ||
+          proof.id !== accountId || (await recoverCurrent())?.token !== record.token || !fresh())
+        return { status: 'denied' } as const;
+      const outcome = await checkRepositoryMetadata(binding, record.token, signal, metadata.request);
+      if ((await recoverCurrent())?.token !== record.token || !fresh()) return { status: 'denied' } as const;
+      return { status: 'checked', outcome, current: fresh } as const;
     },
     async testAccess(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
       request: AbortSignal): Promise<AccessOutcome> {

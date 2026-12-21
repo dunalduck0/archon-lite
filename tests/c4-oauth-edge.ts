@@ -45,7 +45,7 @@ function remote(args: string, operation = signal) {
 async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
-  'profile-authorize' | 'profile-closed' | 'profile-unauthorized',
+  'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -55,7 +55,8 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
   }
 }
 async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
-  'alice-sending' | 'probe-sending' | 'absent-ok' | 'profile-recovery-ready' | 'profile-recovery-ok', timeout: number) {
+  'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
+  'profile-recovery-ok', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -326,7 +327,9 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     { page: a, context: aContext, fixture: 'alice-fixture', actor: 'github-51274745' },
     { page: b, context: bContext, fixture: 'bob-fixture', actor: 'github-371530974' },
   ] as const;
-  const counts = people.map(() => ({ starts: 0, submits: 0, recovers: 0, external: 0 }));
+  const counts = people.map(() => ({ starts: 0, submits: 0, recovers: 0, external: 0, metadata: 0 }));
+  const metadataButton = (page: Page) => page.getByRole('button', { name: 'Check repository metadata', exact: true });
+  const metadataResult = (page: Page) => page.locator('#metadata-result');
   let id: string | undefined;
   async function recoverAs(page: Page, actor: string) {
     await recover(page).click();
@@ -338,6 +341,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     if (new URL(page.url()).pathname === '/') {
       assert.equal(await queueButton(page).count(), 0);
       assert.equal(await checkButton(page).count(), 0);
+      assert.equal(await metadataButton(page).count(), 0);
       await page.locator(`#sessions a[href="/sessions/${id}"]`).click();
     }
     await visible(page, '#viewer');
@@ -353,10 +357,12 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       if (path === startPath) counts[i].starts++;
       if (path === recoverPath) counts[i].recovers++;
       if (path.endsWith('/copilot-validation')) counts[i].submits++;
+      if (path.endsWith('/repository-metadata')) counts[i].metadata++;
     });
     await signInPage(page);
     assert.equal((await read(page)).status, 401);
     assert.equal(await queueButton(page).count(), 0);
+    assert.equal(await metadataButton(page).count(), 0);
     await recover(page).click();
     await page.getByText('Not admitted.', { exact: true }).waitFor();
     assert.ok(!await page.locator('#device').isVisible());
@@ -372,6 +378,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   const detail = `/sessions/${id}`;
   const api = `/api${detail}/copilot-validation`;
   const probe = `${origin}/api${detail}/copilot-access`;
+  const metadata = `${origin}/api${detail}/repository-metadata`;
   const validation = (page: Page, body?: string, lookup = false) => page.evaluate(async ({ path, body }) => {
     const response = await fetch(path, {
       cache: 'no-store', signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : {
@@ -428,6 +435,28 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.ok(counts.every(count => count.submits === 0));
   await send('admitted');
   await waitFor('access-ready', 12_000);
+
+  stage = 'explicit requester-only metadata, reload and independent failure';
+  const checkMetadata = async (requester: Page, peer: Page, expected: string) => {
+    const [response] = await Promise.all([
+      requester.waitForResponse(item => item.url() === metadata, { timeout: 10_000 }),
+      metadataButton(requester).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    assert.equal(response.request().method(), 'POST');
+    assert.equal(response.request().postData(), null);
+    assert.equal(response.headers()['cache-control'], 'private, no-store');
+    assert.ok(await response.text() === JSON.stringify({ status: expected }), 'metadata response must be redacted');
+    await result(requester, expected);
+    await refresh(peer, [], []);
+    assert.equal(await metadataResult(peer).textContent(), '');
+    await visit(requester, detail);
+    await metadataButton(requester).waitFor();
+    assert.equal(await metadataResult(requester).textContent(), '');
+  };
+  await checkMetadata(a, b, 'Matching metadata visible; GitHub reports pull permission');
+  await checkMetadata(b, a, 'Matching metadata visible');
+  await checkMetadata(a, b, 'Unavailable');
 
   stage = 'redacted one-shot source refusal without any SDK send';
   const refusal = b.waitForResponse(item => item.url() === probe);
@@ -499,7 +528,23 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     assert.ok(accepted.status() === 202 && await accepted.text() === '{"status":"queued"}');
     await result(b, 'Validation accepted.');
     await refresh(a, ['complete', 'queued'], ['Complete', 'Queued']);
-    await signOut(b, bContext);
+    stage = 'held repository result withheld after Bob signs out from a second tab';
+    const other = await bContext.newPage();
+    await visit(other, detail);
+    await metadataButton(other).waitFor();
+    const late = b.waitForResponse(item => item.url() === metadata, { timeout: 10_000 });
+    void late.catch(() => undefined);
+    try {
+      await metadataButton(b).click();
+      await waitFor('metadata-sending', 5_000);
+      await signOut(other, bContext);
+      await send('release-metadata');
+      const refused = await late;
+      assert.ok(refused.status() === 403 && await refused.text() === '{"error":{"code":"metadata_denied"}}');
+      await metadataButton(b).waitFor({ state: 'hidden' });
+      assert.equal(await metadataResult(b).textContent(), '');
+      assert.equal(await metadataResult(a).textContent(), '');
+    } finally { await other.close(); }
     stage = 'Bob completes after logout and probe retirement';
     await send('release-probe');
     await result(a, 'Could not confirm Copilot access. Reload before trying again.');
@@ -536,8 +581,8 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await signInPage(b, detail);
   assert.equal((await validation(b)).status, 401);
   assert.equal(await queueButton(b).count(), 0);
-  assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0 },
-    { starts: 0, submits: 1, recovers: 3, external: 0 }]);
+  assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0, metadata: 2 },
+    { starts: 0, submits: 1, recovers: 3, external: 0, metadata: 2 }]);
 }
 
 async function profileReopen(fixture: Parameters<Parameters<typeof withBrowser>[1]>[0], freshContext: BrowserContext) {

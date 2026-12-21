@@ -15,6 +15,10 @@ const recordedRepositories = new Map([
   [371530974, { repositoryId: 1504658988, repository: 'dunalduck2/archon-lite-arena-bob' }],
 ]);
 
+export function oauthMetadataOptions(request: typeof fetch = fetch) {
+  return { binding: (accountId: number) => recordedRepositories.get(accountId), request };
+}
+
 export function oauthValidationRoutes(queue: Pick<ReturnType<typeof createOAuthValidationQueue>, 'submit'>,
   store: Pick<ReturnType<typeof createOAuthValidationStore>, 'lookup' | 'status'>) {
   return {
@@ -59,7 +63,7 @@ export async function startOAuth() {
     observeRecovery: process.env.C4_OAUTH_RECOVERY_DIAGNOSTICS === '1'
       ? stage => console.log(`OAuth browser recovery: ${stage}`)
       : undefined,
-  });
+  }, oauthMetadataOptions());
   try {
     const server = await listenOAuth(reads, identity, cert, key, queue && oauthValidationRoutes(queue, store));
     const stop = () => {

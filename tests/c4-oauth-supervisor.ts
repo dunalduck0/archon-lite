@@ -315,9 +315,18 @@ try {
   } else if (controlled) {
     const accounts = [String(aliceID), String(bobID)];
     const sdkLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled SDK '));
+    const repositoryLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled OAuth repository '));
     const onlyExpectedCalls = (lines: string[]) => assert.ok(lines.every(line =>
-      /^Controlled (?:OAuth identity \d+ \d+|SDK (?:queue|probe) (?:started|sent|disposed|retired) \d+)\.$/.test(line) ||
+      /^Controlled (?:OAuth (?:identity|repository) (?:51274745|371530974) [1-9]\d*|SDK (?:queue|probe) (?:started|sent|disposed|retired) \d+)\.$/.test(line) ||
       ['account-verified', 'runtime-completed', 'runtime-credential-source-unproven'].some(state => line === accessStage(state))));
+    const verifyMetadata = (lines: string[]) => {
+      assert.deepEqual(repositoryLines(lines), [[aliceID, 1], [bobID, 1], [aliceID, 2], [bobID, 2]]
+        .map(([account, count]) => `Controlled OAuth repository ${account} ${count}.`));
+      for (const [i, line] of lines.entries()) {
+        const match = /^Controlled OAuth repository (\d+) \d+\.$/.exec(line);
+        if (match) assert.match(lines[i - 1], new RegExp(`^Controlled OAuth identity ${match[1]} [1-9]\\d*\\.$`));
+      }
+    };
     const validations = () => sql(fixture.settings, async connection => (await connection.query(
       `SELECT account_id::text, session_id, generation::text, repository_id::text, repository, content, state
        FROM public.c4_oauth_validation ORDER BY ordinal`)).rows);
@@ -328,6 +337,7 @@ try {
     assert.ok(admitted.active && admitted.bindings === 2);
     assert.deepEqual(await validations(), []);
     assert.deepEqual(sdkLines(app.lines()), []);
+    assert.deepEqual(repositoryLines(app.lines()), []);
     const recoveryLifetimes = await sql(fixture.settings, async connection => (await connection.query<{ remaining: number }>(
       'SELECT (expires_ms - $1)::float8 AS remaining FROM public.c4_oauth_recovery', [Date.now()])).rows);
     assert.ok(recoveryLifetimes.length === 2 && recoveryLifetimes.every(({ remaining }) =>
@@ -347,10 +357,12 @@ try {
       ...runtimeSequence('queue', bobID)];
     assert.deepEqual(sdkLines(app.lines()), calls);
     onlyExpectedCalls(app.lines());
+    verifyMetadata(app.lines());
     assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));
     await app.close();
     assert.deepEqual(sdkLines(app.lines()), calls);
     onlyExpectedCalls(app.lines());
+    verifyMetadata(app.lines());
     app = undefined;
 
     stage = 'same-volume PostgreSQL and application restart';

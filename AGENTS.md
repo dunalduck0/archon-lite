@@ -1,10 +1,10 @@
 # Repository map
 
-Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an explicit OAuth Copilot access test and an active design for fixed queued validation, and separate operator validation.
+Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an OAuth Copilot access test, a controlled-only queued validation checkpoint and a v0.16 design for requester-only repository metadata checks, and separate operator validation.
 
 ## Documents
 
-- [Design](docs/design-docs/design.md): product scope, contracts and flows, including the [released per-author Copilot access test](docs/design-docs/design.md#14-test-copilot-access-for-this-author) and [v0.15 queued Copilot validation](docs/design-docs/design.md#15-queue-fixed-copilot-validation-and-check-its-status). Written by `talk-feature`.
+- [Design](docs/design-docs/design.md): product scope, contracts and flows, including the [released per-author Copilot access test](docs/design-docs/design.md#14-test-copilot-access-for-this-author), [v0.15 queued Copilot validation](docs/design-docs/design.md#15-queue-fixed-copilot-validation-and-check-its-status) and [v0.16 repository metadata check](docs/design-docs/design.md#16-check-repository-metadata). Written by `talk-feature`.
 - [Plan](docs/exec-plans/active/plan.md): roadmap, execution policy and release history.
 - [Hosted chat plan](docs/exec-plans/active/hosted-chat.md): v0.2 ownership, acceptance and progress.
 - [PostgreSQL cutover plan](docs/exec-plans/active/postgres.md): v0.3 storage, import and restart acceptance.
@@ -19,7 +19,8 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an exp
 - [Worktree validation plan](docs/exec-plans/active/worktree-validation.md): v0.12 pinned public source, replacement, cross-run isolation and teardown.
 - [OAuth plan](docs/exec-plans/active/oauth.md): v0.13 private provision, controlled staging and separate two-account acceptance.
 - [Copilot access plan](docs/exec-plans/active/copilot-access.md): v0.14 credential-source proof, authorized Session action and serial two-author acceptance.
-- [Queued validation plan](docs/exec-plans/active/oauth-validation.md): v0.15 durable fixed requests, shared execution safety, controlled acceptance and separate live limits.
+- [Queued validation plan](docs/exec-plans/active/oauth-validation.md): v0.15 durable fixed requests and shared execution safety. Its [checkpoint record](docs/exec-plans/active/oauth-validation.md#progress-log) covers controlled proof only (`51bd0f6`); the [live gate](docs/exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) remains deferred and unaccepted.
+- [Repository metadata plan](docs/exec-plans/active/repository-metadata.md): v0.16 requester-only check, controlled checkpoint and separate morning observation.
 - [PR workflow](docs/pr-workflow.md): the arena's no-PR policy and release authority.
 - [README](README.md): the arena starting point and long-term product direction.
 - [Edge/SSH probe](docs/design-docs/edge-ssh-probe.md): prior disposable Edge evidence, not an app acceptance run.
@@ -45,8 +46,8 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an exp
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
-- `src/web/`: Loopback chat, hosted sign-in and Sessions pages; fixture detail includes synthetic status, explicit owner confirmation and manual reconciliation.
-- `src/server/`: Loopback HTTP and hosted HTTPS endpoints, explicit hosted modes, fixture and OAuth browser admission, gated OAuth Session access, OAuth validation storage and shared execution ownership, validated synthetic evidence, process-local receipts and private startup.
+- `src/web/`: Loopback chat, hosted sign-in and Sessions pages; OAuth detail has a requester-only repository metadata action, and fixture detail has synthetic status, explicit owner confirmation and manual reconciliation.
+- `src/server/`: Loopback HTTP and hosted HTTPS endpoints, explicit hosted modes, fixture and OAuth browser admission, bounded GitHub repository metadata reads, OAuth validation storage and shared execution ownership, validated synthetic evidence, process-local receipts and private startup.
 - `src/conversation/`: Turn admission, deadlines, fenced hosted dispatch, durable queue and retirement recovery, PostgreSQL stores for chat, note revisions and artifacts, and offline migration.
 - `src/model/`: Model contract and restricted CLI/SDK adapter.
 - `tests/`: Deterministic conversation, HTTP, fixture admission and simulation tests; Windows Edge and restriction checks; Ubuntu PostgreSQL integration and paired restart supervision.
@@ -67,3 +68,4 @@ Archon-Lite arena c4: Windows localhost chat, Ubuntu hosted Sessions with an exp
 - **Round 2 v0.13 OAuth acceptance:** Use actual Ubuntu and a fresh, separate, explicitly marked OAuth-only private PostgreSQL provision. Use two fresh disposable Windows Edge profiles for the real Alice and Bob accounts, directly at `https://192.168.1.55:4434` with only the test certificate's SPKI pinned. Send one readiness notification for both profiles only after both are ready; do not start either device code until the user says they are ready. Keep negative cases and the legacy fixture regression separate from the live pair on the same candidate. Existing CI and Windows localhost scope stay unchanged; neither controlled evidence nor the live OAuth run proves authenticated model behavior.
 - **Round 2 Copilot access acceptance:** Use actual Ubuntu with private OAuth-only PostgreSQL and same-candidate disposable Windows Edge profiles on the same direct LAN HTTPS with only the test certificate's SPKI pinned. The v0.13 browsers were deliberately logged out; retained grants are not browser authority. Use existing authorization or recovery if present; for absent authority obtain fresh consent only through the two-profile coordinator readiness protocol above. Run the two real authors serially with no overlap, one fixed prompt each, using SDK `2.0.13-preview.3`, CLI `1.0.129` and protocol `4`. Both must pass the design's account, source, reply and retirement checks on that candidate. Run controlled denials and regressions separately; neither Windows localhost nor existing CI scope changes.
 - **Round 2 queued validation:** Same Ubuntu and pinned Windows Edge environments; the preceding live consent and two-send procedure is historical, superseded here by [v0.15 Decisions](docs/design-docs/design.md#decisions) and [A-18](docs/design-docs/design.md#architecture-invariants).
+- **Round 2 repository metadata:** Use the existing Ubuntu OAuth-only setup and disposable Windows Edge profiles over direct pinned HTTPS for [flow 16](docs/design-docs/design.md#16-check-repository-metadata). Controlled evidence covers the explicit action, requester-only display, no repository I/O on ordinary pages, and failure and authority-loss handling; it does not demonstrate live GitHub behavior or satisfy the deferred v0.15 live gate. No new consent; Windows localhost and existing CI scope are unchanged.

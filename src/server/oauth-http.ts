@@ -16,6 +16,7 @@ export const oauthOrigin = 'https://192.168.1.55:4434';
 const authority = new URL(oauthOrigin);
 const detail = /^\/(api\/)?sessions\/([A-Za-z0-9_-]{24})$/;
 const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
+const repositoryMetadata = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/repository-metadata$/;
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
 const maxValidationBytes = 256;
 const headers = {
@@ -61,6 +62,8 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const request = req.headersDistinct;
     const method = req.method;
     const path = req.url ?? '';
+    const metadataId = method === 'POST' ? repositoryMetadata.exec(path)?.[1] : undefined;
+    if (metadataId) res.setHeader('Cache-Control', 'private, no-store');
     const origins = request.origin ?? [];
     if (request.host?.length !== 1 || request.host[0] !== authority.host || origins.length > 1 ||
         (origins.length === 1 && origins[0] !== oauthOrigin) || (method === 'POST' && origins.length !== 1) ||
@@ -116,7 +119,7 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     }
     const accessId = method === 'POST' ? copilotAccess.exec(path)?.[1] : undefined;
     const validationId = queued && (queuedPost || (method === 'GET' && !queued[2])) ? queued[1] : undefined;
-    if (!accessId && !validationId &&
+    if (!accessId && !validationId && !metadataId &&
         (method !== 'GET' || (path !== '/api/sessions' && (!match?.[1] || !id || !sessionIdPattern.test(id))))) {
       return fail(res, 404, 'invalid_request');
     }
@@ -124,6 +127,13 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const session = state.session;
     const abort = new AbortController();
     res.once('close', () => abort.abort());
+    if (metadataId) {
+      const result = await identity.repositoryMetadata(browser, session,
+        async actor => !!await reads.read(actor, metadataId), abort.signal);
+      if (res.destroyed) return;
+      if (result.status !== 'checked' || !result.current()) return fail(res, 403, 'metadata_denied');
+      return json(res, 200, { status: result.outcome });
+    }
     if (accessId) {
       const result = await identity.testAccess(browser, session,
         async actor => !!await reads.read(actor, accessId), abort.signal);

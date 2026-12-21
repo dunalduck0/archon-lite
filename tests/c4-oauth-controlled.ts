@@ -18,7 +18,7 @@ import { createCopilotAccessRunner, createCopilotAccessRuntime } from '../src/mo
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore } from '../src/server/oauth-validation-store.ts';
-import { oauthValidationRoutes } from '../src/server/start-oauth.ts';
+import { oauthMetadataOptions, oauthValidationRoutes } from '../src/server/start-oauth.ts';
 import { sql } from './c4-postgres.ts';
 
 const accounts = [51274745, 371530974];
@@ -81,12 +81,18 @@ async function main() {
   }
   const stopping = new AbortController();
   const proofs = new Map<number, number>();
+  const repositoryCalls = new Map<number, number>();
+  const expectedRepositories = [
+    { id: 1504639944, full_name: 'dunalduck0/archon-lite-arena' },
+    { id: 1504658988, full_name: 'dunalduck2/archon-lite-arena-bob' },
+  ];
+  const metadataEnabled = phase === 'before' || phase === 'after';
   let active: number | undefined;
   let path: 'probe' | 'queue' | undefined;
   if (!liveExisting) await mkdir(runtime, { mode: 0o700 });
   const reads = await openOAuthWorkspaceReads(settings);
   const grants = await openOAuthGrantStore(settings, key);
-  const provider = liveExisting ? githubOAuth() : githubOAuth(async (url, init) => {
+  const transport: typeof fetch = async (url, init) => {
     if (phase === 'profile-sign-in' && init?.method === 'POST' && init.redirect === 'error') {
       if (url === 'https://github.com/login/device/code') {
         console.log('Profile device started.');
@@ -100,19 +106,37 @@ async function main() {
         return Response.json({ access_token: marker(accounts[0]), token_type: 'bearer', scope: '' });
       }
     }
-    if (url === 'https://api.github.com/user' && init?.method === 'GET' && init.redirect === 'error') {
+    if (init?.method === 'GET' && init.redirect === 'error') {
       const bearer = new Headers(init.headers).get('authorization');
       const account = accounts.find(value => bearer === `Bearer ${marker(value)}`);
-      if (account) {
+      if (account && url === 'https://api.github.com/user') {
         const count = (proofs.get(account) ?? 0) + 1;
         proofs.set(account, count);
         console.log(`Controlled OAuth identity ${account} ${count}.`);
         return Response.json({ id: account, login: login(account) });
       }
+      if (account && metadataEnabled) {
+        const repository = expectedRepositories[accounts.indexOf(account)];
+        if (url === `https://api.github.com/repos/${repository.full_name}`) {
+          const count = (repositoryCalls.get(account) ?? 0) + 1;
+          repositoryCalls.set(account, count);
+          console.log(`Controlled OAuth repository ${account} ${count}.`);
+          if (account === accounts[0] && count === 2) return new Response('private metadata sentinel', { status: 429 });
+          if (account === accounts[1] && count === 2) {
+            await mark('metadata-sending');
+            const signal = AbortSignal.any([stopping.signal, AbortSignal.timeout(7_500),
+              ...(init.signal ? [init.signal] : [])]);
+            while (!marked('release-metadata')) await delay(50, undefined, { signal });
+          }
+          return Response.json({ ...repository, permissions: { pull: account === accounts[0], push: true },
+            description: 'private metadata sentinel' });
+        }
+      }
     }
     console.log('Unexpected controlled OAuth call.');
     return new Response(null, { status: 500 });
-  });
+  };
+  const provider = liveExisting ? githubOAuth() : githubOAuth(transport);
   const run = liveExisting && cli ? createCopilotAccessRuntime({ runtimeDirectory: runtime, cliExecutable: cli }) :
     createCopilotAccessRunner(async () => ({
     parent: runtime, sdkVersion: '2.0.13-preview.3',
@@ -208,7 +232,7 @@ async function main() {
     pause: (ms, signal) => delay(ms, undefined, { signal }),
   }, {
     slot: existing ? undefined : slot, observe: stage => console.log(`OAuth Copilot access: ${stage}`),
-  });
+  }, metadataEnabled ? oauthMetadataOptions(transport) : undefined);
   try {
     if (existing) {
       // The gate is for the initial validation, never startup dispatch or replay.

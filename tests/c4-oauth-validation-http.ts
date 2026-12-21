@@ -5,6 +5,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { request, type RequestOptions } from 'node:https';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { checkServerIdentity } from 'node:tls';
 import test from 'node:test';
 import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
@@ -15,7 +16,7 @@ import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore, fixedValidationContent } from '../src/server/oauth-validation-store.ts';
-import { oauthValidationRoutes } from '../src/server/start-oauth.ts';
+import { oauthMetadataOptions, oauthValidationRoutes } from '../src/server/start-oauth.ts';
 import { assertFree, disposablePostgres, inspectWorkspace, sql } from './c4-postgres.ts';
 
 const alice = 51274745;
@@ -27,13 +28,17 @@ const input = (requestId: string, content = fixedValidationContent) => JSON.stri
 
 function client(cert: Buffer) {
   return (path: string, headers: RequestOptions['headers'] = {}, method = 'GET', body?: string) => {
-    const response = Promise.withResolvers<{ status: number | undefined; text: string; cookies: string[] }>();
-    const req = request(new URL(path, oauthOrigin), { ca: cert, agent: false, method, headers }, res => {
+    const response = Promise.withResolvers<{ status: number | undefined; text: string; cookies: string[]; cache?: string }>();
+    const url = new URL(path, oauthOrigin);
+    // Keep TLS identity tied to the direct destination even for an invalid HTTP Host.
+    const req = request(url, { ca: cert, agent: false, method, headers,
+      checkServerIdentity: (_hostname, peer) => checkServerIdentity(url.hostname, peer) }, res => {
       res.setEncoding('utf8');
       let text = '';
       res.on('data', chunk => { text += chunk; });
       res.on('error', response.reject);
-      res.on('end', () => response.resolve({ status: res.statusCode, text, cookies: res.headers['set-cookie'] ?? [] }));
+      res.on('end', () => response.resolve({ status: res.statusCode, text, cookies: res.headers['set-cookie'] ?? [],
+        cache: res.headers['cache-control'] }));
     });
     req.on('error', response.reject);
     req.setTimeout(12_000, () => req.destroy(new Error('Controlled HTTPS timeout')));
@@ -128,14 +133,32 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
       } : {}), ...extra,
     }, 'POST', body);
     let unexpected = 0, outage = false, offset = 0;
-    const provider = githubOAuth(async (url, init) => {
+    const bindings = new Map([
+      [alice, { id: 1504639944, full_name: 'dunalduck0/archon-lite-arena' }],
+      [bob, { id: 1504658988, full_name: 'dunalduck2/archon-lite-arena-bob' }],
+    ]);
+    let accountReply: ((id: number) => Response | Promise<Response>) | undefined;
+    let repositoryReply: ((id: number) => Response | Promise<Response>) | undefined;
+    const calls: string[] = [];
+    const transport: typeof fetch = async (url, init) => {
       const id = [alice, bob].find(id => new Headers(init?.headers).get('authorization') === `Bearer ${token(id)}`);
-      if (url !== 'https://api.github.com/user' || !id || init?.method !== 'GET' || init.redirect !== 'error') {
-        unexpected++;
-        return new Response(null, { status: 500 });
+      if (id && init?.method === 'GET' && init.redirect === 'error') {
+        if (url === 'https://api.github.com/user') {
+          calls.push(`account:${id}`);
+          return accountReply ? accountReply(id) : outage ? new Response(null, { status: 503 }) : Response.json({ id, login });
+        }
+        const binding = bindings.get(id);
+        if (binding && url === `https://api.github.com/repos/${binding.full_name}`) {
+          calls.push(`repository:${id}`);
+          return repositoryReply ? repositoryReply(id) : Response.json({
+            ...binding, permissions: { pull: id === alice, admin: true }, description: 'private sentinel',
+          });
+        }
       }
-      return outage ? new Response(null, { status: 503 }) : Response.json({ id, login });
-    });
+      unexpected++;
+      return new Response(null, { status: 500 });
+    };
+    const provider = githubOAuth(transport);
     const grants = owner = await openOAuthGrantStore(settings, key);
     const first = await grants.commit(alice, token(alice));
     const second = await grants.commit(bob, token(bob));
@@ -156,7 +179,8 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
     const firstId = randomUUID(), secondId = randomUUID(), missing = randomUUID();
     const timing = { now: () => Date.now() + offset, pause: (ms: number, signal: AbortSignal) =>
       delay(ms, undefined, { signal }) };
-    app = await listenOAuth(reads, oauthAdmission(provider, grants, [alice, bob], reads.isMember, timing, { slot }),
+    app = await listenOAuth(reads, oauthAdmission(provider, grants, [alice, bob], reads.isMember, timing, { slot },
+      oauthMetadataOptions(transport)),
       cert, tlsKey, { ...routes, async submit(binding) {
         const result = await routes.submit(binding);
         if (binding.requestId === firstId && binding.accountId === alice) {
@@ -174,6 +198,90 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
     };
     const a = await recover(first.secret), b = await recover(second.secret);
     const author = a.join('; '), peer = b.join('; ');
+    const metadata = `/api/sessions/${sessionId}/repository-metadata`;
+    let cursor = 0;
+    const called = (...expected: string[]) => {
+      assert.deepEqual(calls.slice(cursor), expected);
+      cursor = calls.length;
+    };
+    called(`account:${alice}`, `account:${bob}`);
+    for (const [label, status, response] of [
+      ['GET', 404, () => get(metadata, author)],
+      ['query selector', 404, () => post(`${metadata}?account=${bob}`, author).done],
+      ['body selector', 400, () => post(metadata, author, '{"repository":"other/repo"}').done],
+      ['encoded body', 400, () => post(metadata, author, undefined, { 'Content-Encoding': 'gzip' }).done],
+      ['chunked body', 400, () => https(metadata, {
+        Cookie: author, Origin: oauthOrigin, 'Transfer-Encoding': 'chunked',
+      }, 'POST', 'x').done],
+      ['wrong Host', 403, () => post(metadata, author, undefined, { Host: 'wrong.invalid' }).done],
+      ['wrong Origin', 403, () => post(metadata, author, undefined, { Origin: 'https://wrong.invalid' }).done],
+      ['missing Origin', 403, () => https(metadata, { Cookie: author }, 'POST').done],
+      ['forwarded Host', 403, () => post(metadata, author, undefined, { 'X-Forwarded-Host': new URL(oauthOrigin).host }).done],
+      ['missing cookies', 401, () => post(metadata).done],
+      ['ambiguous cookie', 401, () => post(metadata, `${author}; ${a[1]}`).done],
+      ['wrong browser', 403, () => post(metadata, `${a[0]}; ${b[1]}`).done],
+      ['unreadable detail', 403, () => post(`/api/sessions/${'z'.repeat(24)}/repository-metadata`, peer).done],
+    ] as const) assert.equal((await response()).status, status, label);
+    await get('/', author);
+    await get(`/api/sessions/${sessionId}`, author);
+    await get(path, author);
+    called();
+    const removeBob = () => query('DELETE FROM public.c4_membership WHERE actor = $1', [oauthAccountActor(bob)]);
+    const addBob = () => query('INSERT INTO public.c4_membership(workspace_id, actor) VALUES (1, $1)', [oauthAccountActor(bob)]);
+    await removeBob();
+    assert.equal((await post(metadata, peer).done).status, 403);
+    await addBob();
+    called();
+    for (const response of [
+      () => new Response(null, { status: 401 }),
+      () => new Response(null, { status: 429 }),
+      () => Response.json({ id: String(bob), login }),
+      () => Response.json({ id: alice, login }),
+      () => { offset = 5 * 60_000; return Response.json({ id: bob, login }); },
+      async () => { await removeBob(); return Response.json({ id: bob, login }); },
+    ]) {
+      accountReply = response;
+      assert.equal((await post(metadata, peer).done).status, 403);
+      called(`account:${bob}`);
+      offset = 0;
+    }
+    accountReply = undefined;
+    await addBob();
+    for (const [id, cookies, suffix] of [[alice, author, '; GitHub reports pull permission'], [bob, peer, '']] as const) {
+      const observed = await post(metadata, cookies).done;
+      assert.equal(observed.status, 200, 'authorized empty metadata action');
+      assert.equal(observed.cache, 'private, no-store');
+      assert.equal(observed.text, JSON.stringify({ status: `Matching metadata visible${suffix}` }));
+      called(`account:${id}`, `repository:${id}`);
+    }
+    const race = async (cookies: string, change: () => Promise<unknown>, status = 200) => {
+      const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      repositoryReply = async () => {
+        entered.resolve();
+        await release.promise;
+        return status === 200 ? Response.json(bindings.get(bob)) : new Response('private sentinel', { status });
+      };
+      const response = post(metadata, cookies).done;
+      try {
+        await Promise.race([entered.promise, response.then(() => assert.fail('Expected a pending repository GET'))]);
+        await change();
+      } finally { release.resolve(); }
+      const observed = await response;
+      repositoryReply = undefined;
+      assert.ok(observed.status === 403 || observed.status === 503);
+      assert.match(observed.text, /^\{"error":\{"code":"(?:metadata_denied|storage_unavailable)"\}\}$/);
+      assert.equal(observed.cache, 'private, no-store');
+      called(`account:${bob}`, `repository:${bob}`);
+    };
+    await race(peer, removeBob, 404);
+    await addBob();
+    await race(peer, async () => { offset = 8 * 60 * 60_000; });
+    offset = 0;
+    await race(peer, () => query('ALTER TABLE public.c4_membership RENAME TO c4_membership_unreadable'), 503);
+    await query('ALTER TABLE public.c4_membership_unreadable RENAME TO c4_membership');
+    assert.deepEqual(await rows(), []);
+    assert.deepEqual(sent, []);
+    const beforeQueue = calls.filter(value => value.startsWith('repository:')).length;
     assert.equal((await get(path)).status, 401);
     assert.equal((await post(path, '', input(firstId)).done).status, 401);
     assert.equal((await get(path, [a[0], b[1]].join('; '))).status, 401);
@@ -247,8 +355,33 @@ test('real HTTPS protects submission, author lookup and shared durable state', {
       { account_id: String(bob), request_id: secondId, session_id: sessionId, generation: second.generation,
         repository_id: '1504658988', repository: 'dunalduck2/archon-lite-arena-bob', content: fixedValidationContent },
     ]);
+    assert.equal(calls.filter(value => value.startsWith('repository:')).length, beforeQueue);
+    cursor = calls.length;
+    await race(peer, () => grants.commit(bob, token(bob)), 503);
+    assert.equal((await post(metadata, peer).done).status, 403);
+    called();
+    const replacement = await grants.commit(bob, token(bob));
+    const recovered = (await recover(replacement.secret)).join('; ');
+    called(`account:${bob}`);
+    await race(recovered, () => post('/api/logout', recovered).done);
+    const disabled = await grants.commit(bob, token(bob));
+    const disabledCookies = (await recover(disabled.secret)).join('; ');
+    await grants.disable(bob, disabled.generation);
+    called(`account:${bob}`);
+    assert.equal((await post(metadata, disabledCookies).done).status, 403);
+    called();
     offset += 8 * 60 * 60_000;
     assert.equal((await get(path, peer)).status, 401);
+    await app.close();
+    app = await listenOAuth(reads, oauthAdmission(provider, grants, [alice], reads.isMember, timing, {},
+      oauthMetadataOptions(transport)), cert, tlsKey);
+    offset = 0;
+    const outsider = await grants.commit(bob, token(bob));
+    const home = await get('/');
+    const cookieHeader = `${home.cookies[0].split(';')[0]}; ${cookie('recovery', outsider.secret)}`;
+    assert.equal((await post('/auth/device/recover', cookieHeader).done).text, '{"status":"denied"}');
+    assert.equal((await post(metadata, cookieHeader).done).status, 401);
+    called();
     assert.deepEqual(await inspectWorkspace(settings), workspace);
     assert.equal(unexpected, 0);
   } finally {

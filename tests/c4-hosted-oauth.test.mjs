@@ -6,12 +6,73 @@ import { runInNewContext } from 'node:vm';
 import { selectHostedMode } from '../src/server/hosted-config.ts';
 import { oauthAdmission, oauthCookies } from '../src/server/oauth-admission.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
+import { checkRepositoryMetadata } from '../src/server/oauth-repository-metadata.ts';
 
 const signal = new AbortController().signal;
 const alice = 51274745;
 const bob = 371530974;
 const device = { userCode: 'TEST-CODE', deviceCode: 'fixture-only', interval: 1000, lifetime: 60_000 };
 const synthetic = 'synthetic_oauth_response';
+
+test('repository transport has one fixed GET and projects only the four permitted labels', async () => {
+  const binding = { repositoryId: 123, repository: 'fixture/repo' };
+  const matching = { id: 123, full_name: 'fixture/repo', description: '<private sentinel>' };
+  const visible = 'Matching metadata visible';
+  const cases = [
+    [() => Response.json({ ...matching, permissions: { pull: true, push: true } }),
+      `${visible}; GitHub reports pull permission`],
+    [() => Response.json(matching), visible],
+    ...[null, [], { pull: false }, { pull: 'true', push: true }, { admin: true }].map(permissions =>
+      [() => Response.json({ ...matching, permissions }), visible]),
+    [() => Response.json({ ...matching, id: 456 }), 'Not verified'],
+    [() => Response.json({ ...matching, full_name: 'Fixture/repo' }), 'Not verified'],
+    [() => new Response('private sentinel', { status: 404 }), 'Not verified'],
+    ...[0, -1, 1.5, '123', Number.MAX_SAFE_INTEGER + 1].map(id =>
+      [() => Response.json({ ...matching, id }), 'Unavailable']),
+    [() => Response.json({ id: 123 }), 'Unavailable'],
+    [() => new Response('{private sentinel'), 'Unavailable'],
+    ...[401, 403, 429, 500].map(status => [() => new Response('private sentinel', { status }), 'Unavailable']),
+    [() => Response.redirect('https://invalid.example/'), 'Unavailable'],
+    [() => { throw new Error('private sentinel'); }, 'Unavailable'],
+  ];
+  for (const [reply, expected] of cases) {
+    const calls = [];
+    const outcome = await checkRepositoryMetadata(binding, synthetic, signal, async (url, init) => {
+      calls.push({ url, method: init.method, redirect: init.redirect, body: init.body,
+        authorization: new Headers(init.headers).get('authorization') });
+      return reply();
+    });
+    assert.deepEqual(calls, [{ url: 'https://api.github.com/repos/fixture/repo', method: 'GET', redirect: 'error',
+      body: undefined, authorization: `Bearer ${synthetic}` }]);
+    assert.equal(outcome, expected);
+  }
+});
+
+test('repository transport cancels oversized, interrupted and deadline-stalled bodies', { timeout: 12_000 }, async () => {
+  const binding = { repositoryId: 123, repository: 'fixture/repo' };
+  for (const mode of ['overflow', 'abort', 'deadline']) {
+    const controller = new AbortController();
+    const read = Promise.withResolvers();
+    let cancelled = 0;
+    const outcome = checkRepositoryMetadata(binding, synthetic, controller.signal, async () =>
+      new Response(new ReadableStream({
+        pull(stream) {
+          if (mode === 'overflow') stream.enqueue(new Uint8Array(33 * 1024));
+          read.resolve();
+        },
+        cancel() { cancelled++; },
+      })));
+    await read.promise;
+    if (mode === 'abort') controller.abort();
+    // Keep an independent ref'ed bound so a regression cannot leave the test pending.
+    const keepAlive = setTimeout(() => controller.abort(), 10_000);
+    try {
+      assert.equal(await outcome, 'Unavailable');
+      assert.equal(cancelled, 1);
+      if (mode === 'deadline') assert.equal(controller.signal.aborted, false);
+    } finally { clearTimeout(keepAlive); }
+  }
+});
 
 test('OAuth mode has no invalid mixed-mode fallback or ambiguous cookies', () => {
   const env = { C4_HOSTED_MODE: 'oauth', C4_OAUTH_KEY_FILE: 'private' };
@@ -194,12 +255,14 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       },
     });
     await setImmediate();
-    return { button: field('copilot-access'), signOut: field('logout'), status: field('status'), calls, reply, logout };
+    return { button: field('copilot-access'), metadata: field('repository-metadata'),
+      metadataResult: field('metadata-result'), signOut: field('logout'), status: field('status'), calls, reply, logout };
   }
   for (const [path, authorized] of [['/', true], [detail, false]]) {
     const view = await page(path, authorized);
     assert.equal(view.button.hidden, true);
     await view.button.click();
+    assert.equal(view.metadata.hidden, true);
     assert.equal(view.calls.length, 1);
   }
   const view = await page(detail, true);
@@ -219,6 +282,23 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   assert.notEqual(view.status.textContent, 'Copilot access confirmed.');
   view.logout.resolve(Response.json({ ok: true }));
   await leave;
+
+  const metadataView = await page(detail, true);
+  assert.equal(metadataView.metadata.hidden, false, 'authorized detail must expose the metadata action');
+  assert.equal(metadataView.calls.length, 1);
+  const checking = metadataView.metadata.click();
+  await metadataView.metadata.click();
+  assert.equal(metadataView.calls.length, 2);
+  assert.equal(metadataView.calls[1].path, `/api${detail}/repository-metadata`);
+  assert.equal(metadataView.calls[1].options.method, 'POST');
+  assert.equal(metadataView.calls[1].options.body, undefined);
+  const leaving = metadataView.signOut.click();
+  assert.equal(metadataView.calls[1].options.signal.aborted, true);
+  metadataView.reply.resolve(Response.json({ status: 'Matching metadata visible' }));
+  await checking;
+  assert.equal(metadataView.metadataResult.textContent, '');
+  metadataView.logout.resolve(Response.json({ ok: true }));
+  await leaving;
 });
 
 test('OAuth code copy follows the visible code and never lets stale results replace the current notice', async () => {

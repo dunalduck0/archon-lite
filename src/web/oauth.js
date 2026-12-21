@@ -6,6 +6,12 @@ let copyAttempt = 0;
 let accessAttempt;
 const accessButton = field('copilot-access');
 const detail = /^\/sessions\/([A-Za-z0-9_-]{24})$/.exec(location.pathname);
+const metadataButton = field('repository-metadata');
+const metadataResult = field('metadata-result');
+const metadataLifetime = new AbortController();
+const metadataOutcomes = new Set([
+  'Matching metadata visible', 'Matching metadata visible; GitHub reports pull permission', 'Not verified', 'Unavailable',
+]);
 const validationPath = detail && `/api/sessions/${detail[1]}/copilot-validation`;
 const validationLifetime = new AbortController();
 let submission;
@@ -87,6 +93,7 @@ async function load() {
       field('turns').append(item);
     }
     accessButton.hidden = false;
+    metadataButton.hidden = false;
     field('validation').hidden = false;
   } else {
     for (const session of data) {
@@ -107,7 +114,37 @@ function leave() {
   accessButton.hidden = true;
   accessAttempt?.abort();
   clearValidation();
+  clearMetadata();
 }
+
+function clearMetadata() {
+  metadataLifetime.abort();
+  metadataButton.hidden = true;
+  metadataResult.textContent = '';
+}
+
+metadataButton.addEventListener('click', async () => {
+  const signal = metadataLifetime.signal;
+  if (!detail || metadataButton.hidden || metadataButton.disabled || signal.aborted) return;
+  metadataButton.disabled = true;
+  metadataResult.textContent = '';
+  try {
+    const { status, body } = await request(`/api/sessions/${detail[1]}/repository-metadata`, { ...post, signal });
+    if (signal.aborted) return;
+    if (status === 401 || status === 403) {
+      clearMetadata();
+      message('Reload to check your sign-in and Session access.');
+    } else if (status === 200 && metadataOutcomes.has(body.status)) {
+      metadataResult.textContent = body.status;
+    } else {
+      message('Could not confirm the repository metadata check.');
+    }
+  } catch {
+    if (!signal.aborted) message('Could not confirm the repository metadata check.');
+  } finally {
+    if (!signal.aborted) metadataButton.disabled = false;
+  }
+});
 
 const validationLabels = {
   queued: 'Queued',
@@ -129,6 +166,7 @@ function clearValidation() {
 function validationDenied(status) {
   if (status !== 401 && status !== 403) return false;
   clearValidation();
+  clearMetadata();
   message('Reload to check your sign-in and Session access.');
   return true;
 }
@@ -211,6 +249,7 @@ accessButton.addEventListener('click', async () => {
       message('Copilot access confirmed.');
     } else if (result.status === 401 || code === 'access_denied') {
       accessButton.hidden = true;
+      clearMetadata();
       message('Copilot access denied. Reload to check your sign-in and Session access.');
     } else if (code === 'access_busy') {
       message('A Copilot access test is already in progress.');
