@@ -1,6 +1,6 @@
 const value = (headers, key) => headers?.get?.(key);
 const seconds = raw => typeof raw === 'string' && /^\d+$/.test(raw) ? Number(raw) : undefined;
-const endpoint = path => path.split('?')[0].replace(/\/[a-f0-9]{40}(?=\/|$)/g, '/:sha').replace(/\/\d+(?=\/|$)/g, '/:number');
+const endpoint = path => path.split('?')[0].replace(/\/git\/ref\/heads\/.+$/, '/git/ref/heads/:ref').replace(/\/[a-f0-9]{40}(?=\/|$)/g, '/:sha').replace(/\/\d+(?=\/|$)/g, '/:number');
 
 export class GitHubRateLimit {
   constructor(now = () => Date.now()) { this.now = now; this.until = new Map(); this.calls = new Map(); }

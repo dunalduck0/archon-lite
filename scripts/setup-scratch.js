@@ -12,6 +12,7 @@ const option = name => { const index = args.indexOf(name); return index < 0 ? un
 const repo = option('--repo') || 'dunalduck0/archon-lite-arena-c5';
 const reviewer = option('--reviewer') || 'github-actions[bot]';
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_.-]+\])?$/.test(reviewer)) throw new Error('Provide an explicit owner/repo and GitHub reviewer.');
+if (reviewer !== 'github-actions[bot]') throw new Error('The fixture reviewer workflow posts as github-actions[bot].');
 const gh = async args => {
   const result = await execute('gh', args, { maxBuffer: 1024 * 1024 });
   return result.stdout.trim();

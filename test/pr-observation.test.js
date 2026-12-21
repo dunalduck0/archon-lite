@@ -59,6 +59,9 @@ test('M-55 GitHub quota honors remaining/reset and retry-after per actor and rep
   await assert.rejects(github.request('alice', '/repos/owner/repo/pulls/1'), status(403));
   mode = 'ok'; await github.request('alice', '/repos/owner/repo/pulls/1');
   assert.equal(calls, 6);
+  await github.request('alice', '/repos/owner/repo/git/ref/heads/c5/one', { caller: 'open' });
+  await github.request('alice', '/repos/owner/repo/git/ref/heads/c5/two', { caller: 'open' });
+  assert.deepEqual(github.stats().find(item => item.caller === 'open'), { actor: 'alice', endpoint: '/repos/owner/repo/git/ref/heads/:ref', caller: 'open', count: 2 });
 });
 
 test('M-08 status binds Bob as reader but resolves only linked Alice grant and persists without writes', async t => {

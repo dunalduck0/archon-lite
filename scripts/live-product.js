@@ -22,7 +22,7 @@ const accounts = [
   { id: '371530974', login: 'dunalduck2', repository: bobRepository }
 ];
 const sources = { [accounts[0].repository]: join(data, 'scratch-sources', 'alice-c5'), [accounts[1].repository]: join(data, 'scratch-sources', 'bob') };
-const env = { ...process.env, HOST: '192.168.1.55', PORT: '4501', DATA_DIR: data, STORE_BACKEND: 'postgres', DATABASE_URL: url, IDENTITY_MODE: 'shared', AGENT_MODE: 'sdk', GITHUB_OAUTH_MODE: 'github', GITHUB_CLIENT_ID: 'Ov23lir7EqEd0valI9UY', IDENTITY_ROSTER: JSON.stringify(accounts), GITHUB_REPOSITORIES: JSON.stringify(accounts), GITHUB_PR_REVIEWER: 'github-actions[bot]', WORKTREE_SOURCES: JSON.stringify(sources), TLS_CERT_FILE: join(data, 'tls.crt'), TLS_KEY_FILE: join(data, 'tls.key'), PUBLIC_ORIGIN: origin };
+const env = { ...process.env, HOST: '192.168.1.55', PORT: '4501', DATA_DIR: data, STORE_BACKEND: 'postgres', DATABASE_URL: url, IDENTITY_MODE: 'shared', AGENT_MODE: 'sdk', GITHUB_OAUTH_MODE: 'github', GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID || 'Ov23lir7EqEd0valI9UY', IDENTITY_ROSTER: JSON.stringify(accounts), GITHUB_REPOSITORIES: JSON.stringify(accounts), GITHUB_PR_REVIEWER: process.env.GITHUB_PR_REVIEWER || 'github-actions[bot]', WORKTREE_SOURCES: JSON.stringify(sources), TLS_CERT_FILE: join(data, 'tls.crt'), TLS_KEY_FILE: join(data, 'tls.key'), PUBLIC_ORIGIN: origin };
 Object.assign(process.env, { DATA_DIR: data, WORKTREE_SOURCES: env.WORKTREE_SOURCES, GITHUB_PR_REVIEWER: env.GITHUB_PR_REVIEWER });
 const observer = new pg.Client({ connectionString: url }); await observer.connect();
 const output = (name, value) => console.log(`LIVE_PRODUCT ${name} ${JSON.stringify(value)}`);
