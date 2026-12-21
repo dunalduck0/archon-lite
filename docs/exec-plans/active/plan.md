@@ -26,6 +26,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-36:** Original-author Stop accepts stored `blocked` runs and fences old callbacks; UI exposes Stop for that state without changing durable PR-follow Waiting/Blocked distinction. Offline service and disposable Edge seed the blocked state as fixture input, then exercise real product controls.
 
+**M-37:** Remove the fixed SDK completion cutoff without removing fixed individual command bounds or explicit Stop. The SDK 1.0.34 timer implementation supports no elapsed completion cutoff; global measured host concurrency remains separate.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

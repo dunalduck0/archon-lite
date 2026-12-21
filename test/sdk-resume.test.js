@@ -32,8 +32,9 @@ function runtime(t, options = {}) {
   };
   const session = (call, sdkId) => {
     call.sdkId ||= sdkId;
-    return { sessionId: sdkId, on(callback) { call.events = callback; }, async sendAndWait(value) {
+    return { sessionId: sdkId, on(callback) { call.events = callback; }, async sendAndWait(value, timeout) {
       call.prompts.push(value.prompt);
+      call.timeout = timeout;
       if (options.send) return options.send(call, value);
       return new Promise((resolve, reject) => { call.finish = resolve; call.reject = reject; });
     }, async abort() { call.aborted = true; if (call.reject) call.reject(new Error('aborted')); }, async disconnect() { call.disconnected = true; if (options.disconnect) await options.disconnect(call); } };
@@ -51,6 +52,22 @@ const state = async (sessions, id, run, value) => waitFor(async () => (await ses
 const call = async (runtime, index) => waitFor(() => runtime.calls[index]);
 const prompt = async (runtime, index) => waitFor(() => runtime.calls[index]?.prompts.length ? runtime.calls[index] : undefined);
 const scope = (id, run, actor = alice) => ({ sessionId: id, runId: run, actor, shared: true, active: () => true, checkAdmission: true });
+
+test('M-37 SDK runs have no elapsed completion cutoff and explicit Stop still aborts', async t => {
+  const r = runtime(t); const sessions = await r.sessions();
+  const id = (await sessions.create(alice)).id;
+  const run = await sessions.submit(id, 'long task', 'long', alice);
+  await prompt(r, 0);
+  assert.equal(r.calls[0].timeout, Infinity);
+  await sessions.stop(id, run.id, alice);
+  assert.equal(r.calls[0].aborted, true);
+  await sessions.resume(id, run.id, alice);
+  await prompt(r, 1);
+  assert.equal(r.calls[1].timeout, Infinity);
+  r.calls[1].finish({ data: { content: 'done' } });
+  await state(sessions, id, run.id, 'completed');
+  await sessions.close();
+});
 
 test('M-35 Stop/Resume and author answer reuse latest durable ID, generation tools and author client', async t => {
   const r = runtime(t); const sessions = await r.sessions();

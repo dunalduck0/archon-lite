@@ -181,7 +181,7 @@ export function createAdapter({ mode = 'auto', sdk, baseDirectory = resolve(proc
           });
           send({ type: 'progress', text: 'Copilot SDK is processing the task.' });
           if (stopped) { await release(true); return; }
-          const result = await session.sendAndWait({ prompt: task }, 60000);
+          const result = await session.sendAndWait({ prompt: task }, Infinity);
           if (stopped) return;
           flush();
           if (!result || typeof result.data?.content !== 'string' || !result.data.content.trim()) send({ type: 'failure', text: failure });
