@@ -271,7 +271,6 @@ export function contentHashOf(sessionId: string, repository: string | null, prom
 /** The execution acting for a run now: only its callbacks, tools and saves count (A-31). */
 interface Execution {
   runId: string;
-  epoch: number;
   /** Aborted by Stop: its clone, command and tool calls end (C-12, C-13, C-14). */
   abort: AbortController;
   /** The conversation, once open, so Stop can cancel its request (C-04). */
@@ -635,7 +634,7 @@ export function createSessions(
       emitRuns(record);
       return;
     }
-    const execution: Execution = { runId, epoch, abort: new AbortController(), conversation: null, settled: Promise.resolve() };
+    const execution: Execution = { runId, abort: new AbortController(), conversation: null, settled: Promise.resolve() };
     record.execution = execution;
     emit(record.id, { type: "turn-started", id: record.id, runId, prompt: run.prompt, ...(resumed ? { resumed: true as const } : {}) });
     touch(record, startedAt);
