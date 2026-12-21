@@ -2,7 +2,7 @@
 
 ## Create the PR before PR review
 
-**Written designs, plans and implementations follow the same process.** Discussion and no-write responses require neither reviews nor a PR. After committing the saved design, plan or assigned implementation, the working session checks that it can push the feature branch and create or reuse the PR. If either permission is missing, stop before publishing and report which permission is needed. Otherwise push the branch and automatically open a regular PR, never a draft, to the default branch (`gh pr create --base <default-branch>`, no Agent assessment block) before any review, or reuse the matching open PR.
+**Written designs, plans and implementations follow the same process.** Discussion and no-write responses require neither reviews nor a PR. After committing the saved design, plan or assigned implementation, the working session checks that it can push the feature branch and create or reuse the PR. If either permission is missing, stop before publishing and report which permission is needed. Otherwise push the branch and automatically open a regular PR, never a draft, to the default branch (`gh pr create --base <default-branch>`, no Agent assessment block) before any review, or reuse the matching open PR. This rule governs PR creation for every caller, including skills and defaults that still say to open a draft.
 
 Before dispatching or counting each local round, run `gh pr view <number> --json state,baseRefName,baseRefOid,headRefName,headRefOid`. Verify an open PR from that branch to the default branch at the expected head SHA. On a changed head, follow the reset rule below. If verification cannot be established, stop and report why. Reviewing a local diff alone does not count as a PR round.
 

@@ -287,7 +287,7 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - **Depends on:** M-25, M-20.
 - **Owns:** `deploy/`, `scripts/restore/`, DB, Sessions, Identity, packages, `tests/operations/restore/`, `README.md`.
 - **Work:** Reuse lease recovery and key escrow. Automate protected backup, with `pg_dump` copied off the host, and isolated restore of DB, essential worktrees, SDK state and deployment keys. Reconcile outstanding effects before lifting recovery restrictions; document interrupted restore and rollback.
-- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Back up before M-19 records the write intent, let the write succeed remotely, then restore that backup. Recovery reconciles the effect before resuming writes or keeps writes blocked if attribution is uncertain, with zero resends in either case. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation.
+- **Done when:** Restart, lost response (INV-3, INV-4, INV-8), Ubuntu `npm run verify:restore`: restored work and queue retain authors, stopped stays stopped, confirmed PR is not repeated. Back up before M-19 records the write intent, let the write succeed remotely, then restore that backup from its off-host copy with the local copy removed. Recovery reconciles the effect before resuming writes or keeps writes blocked if attribution is uncertain, with zero resends in either case. Wrong keys, inconsistent tree or ambiguous intent prevent unsafe continuation.
 
 #### M-27 · Establish live isolation before unattended writes
 
@@ -309,4 +309,4 @@ Scenario cues below refer to [§6](../../design-docs/design.md#6-user-scenarios)
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied the accepted review batch for 6307e67: staging, admission, retries, disclosure, rendering, isolation and delivery evidence.
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied the authorized follow-up for 60db79d: D1–D4 and S1–S2.
 - 2026-12-19 PLAN UPDATED IN PLACE — Applied D1 and D2 for d40351e: M-23 repair behavior across Stop and M-26 recovery from a backup predating write intent.
-- 2026-12-21 PLAN UPDATED IN PLACE — Applied the user's D1 decision for 4e7a4df: M-25 provisions PostgreSQL as a pinned pgvector container under rootless Docker without sudo; M-26 backs up with `pg_dump` off the host.
+- 2026-12-21 PLAN UPDATED IN PLACE — Applied the user's D1 decision for 4e7a4df: M-25 provisions PostgreSQL as a pinned pgvector container under rootless Docker without sudo; M-26 backs up with `pg_dump` off the host and restores from that copy.

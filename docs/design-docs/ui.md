@@ -97,7 +97,7 @@ These rules apply design invariant INV-1 to the browser.
 - Serve only files inside a session's artifact folders. Sessions are shared, so a file can link to another session's artifacts. Anything else returns "not found".
 - Artifacts are shown as written, without redaction. INV-8 covers storage, logs and conversations.
 - Sanitize Markdown. Escape raw HTML inside it and allow only `http`, `https` and `mailto` links.
-- Show HTML in a sandboxed iframe, so scripts, forms and same-origin access are disabled. A content security policy stops the preview loading remote images, styles or other resources on its own.
+- Show HTML in a sandboxed iframe, so scripts, forms and same-origin access are disabled. A content security policy stops the preview loading remote images, styles or other resources on its own. The raw file response carries the same `sandbox` and policy in its headers, so opening its URL directly runs nothing either.
 - Links in an HTML preview open in a new tab, whether they point to another artifact or a public website. The browser's own security handles the site.
 - Repository-derived files are untrusted. Rendering a file cannot trigger an action.
 
