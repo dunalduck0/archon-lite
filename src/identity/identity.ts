@@ -3,7 +3,8 @@
 // secret-key and grant sealing (AES-256-GCM, v2 with the token's expiry, A-22). Tokens come only
 // from this sign-in (A-29). Depends only on the C-05 store interface (A-09). Browser sessions and
 // users are checked in memory, so a store outage signs nobody out (A-18). Never logs or returns a
-// token, device code, cookie or the key (A-05): logs carry codes only.
+// token, device code, cookie or the key (A-05): logs carry codes only, and from T-06 the scopes
+// GitHub reports for a grant (`github scopes: …`), sealed with it.
 import { createCipheriv, createDecipheriv, createHash, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -19,7 +20,11 @@ export const SIGNIN_LIFETIME_MS = 15 * 60 * 1000;
 export const GITHUB_TIMEOUT_MS = 10_000;
 /** At most this many sign-ins wait for GitHub at once, server-wide (A-23). */
 export const PENDING_LIMIT = 5;
-/** The scopes asked for: `repo` for clones and later pushes, `read:org` as the Copilot CLI's own login asks. */
+/**
+ * The scopes asked for: `repo` for clones and later pushes, `read:org` as the Copilot CLI's own
+ * login asks. Kept until a `repo`-only grant is shown to work live (T-06); what GitHub actually
+ * granted is recorded with the grant and logged (`github scopes: …`).
+ */
 export const SCOPES = "repo read:org";
 export const DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 /** GitHub's poll interval when it names none, in seconds. */
@@ -36,6 +41,9 @@ const USER_CODE = /^[A-Z0-9-]{4,16}$/;
 const PRINTABLE = /^[\x21-\x7e]{1,1024}$/;
 const SEALED = /^v2:([A-Za-z0-9_-]{16}):([A-Za-z0-9_-]*):([A-Za-z0-9_-]{22})$/;
 const USER_AGENT = "archon-lite";
+/** One OAuth scope as GitHub names it, e.g. `repo` or `read:org`. */
+const SCOPE = /^[a-z][a-z0-9:_-]{0,39}$/;
+const SCOPE_LIMIT = 50;
 
 /** Where GitHub is, and this app's public registration with it (no client secret). */
 export interface GitHubSettings {
@@ -114,6 +122,27 @@ export interface Grant {
   token: string;
   /** When GitHub said the token expires (ms since the epoch), or null for no expiry. */
   expiresAt: number | null;
+  /**
+   * The scopes GitHub reported for the token, sorted; null when GitHub named none. Absent on a
+   * grant sealed before scopes were recorded, which Identity checks once when it opens.
+   */
+  scopes?: string[] | null;
+}
+
+/**
+ * GitHub's scope list, `X-OAuth-Scopes: repo, read:org` or a token answer's `scope: "repo,read:org"`,
+ * sorted and without repeats ([] for a token without scopes); null when missing or malformed.
+ */
+export function scopesOf(text: unknown): string[] | null {
+  if (typeof text !== "string" || text.length > 2048) return null;
+  const scopes = text.split(/[\s,]+/).filter((scope) => scope !== "");
+  if (scopes.length > SCOPE_LIMIT || !scopes.every((scope) => SCOPE.test(scope))) return null;
+  return [...new Set(scopes)].sort();
+}
+
+/** The one log line naming a grant's scopes: `github scopes: read:org repo (sign-in)`. */
+export function scopesLine(scopes: string[] | null, when: "sign-in" | "stored grant"): string {
+  return `github scopes: ${scopes === null ? "unknown" : scopes.length === 0 ? "none" : scopes.join(" ")} (${when})`;
 }
 
 type Outcome = "pending" | "ready" | "not-admitted" | "expired" | "denied" | "failed";
@@ -195,7 +224,7 @@ export function sealGrant(key: Buffer, githubId: number, grant: Grant): string {
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
   cipher.setAAD(Buffer.from(String(githubId), "utf8"));
-  const plain = JSON.stringify({ token: grant.token, expiresAt: grant.expiresAt });
+  const plain = JSON.stringify({ token: grant.token, expiresAt: grant.expiresAt, ...(grant.scopes === undefined ? {} : { scopes: grant.scopes }) });
   const ciphertext = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   return `v2:${iv.toString("base64url")}:${ciphertext.toString("base64url")}:${cipher.getAuthTag().toString("base64url")}`;
 }
@@ -220,7 +249,11 @@ export function openGrant(key: Buffer, githubId: number, sealed: string): Grant 
     const expiresAt: unknown = Reflect.get(value, "expiresAt");
     if (typeof token !== "string" || !PRINTABLE.test(token)) return undefined;
     if (expiresAt !== null && !(typeof expiresAt === "number" && Number.isFinite(expiresAt))) return undefined;
-    return { token, expiresAt };
+    const scopes: unknown = Reflect.get(value, "scopes");
+    if (scopes === undefined) return { token, expiresAt };
+    if (scopes === null) return { token, expiresAt, scopes };
+    if (!Array.isArray(scopes) || scopes.length > SCOPE_LIMIT || !scopes.every((s) => typeof s === "string" && SCOPE.test(s))) return undefined;
+    return { token, expiresAt, scopes: scopes.map(String) };
   } catch {
     return undefined;
   }
@@ -336,19 +369,20 @@ export async function openIdentity(options: IdentityOptions): Promise<Identity> 
     return { deviceCode, userCode, verificationUri, lifetimeMs: Math.min(expiresIn * 1000, SIGNIN_LIFETIME_MS), intervalMs: interval * 1000 };
   }
 
-  /** Whose token this is, from GitHub's /user. */
-  async function accountOf(token: string): Promise<User> {
-    const profile = await json(
-      await call(`${base(github.apiUrl)}/user`, {
-        headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT },
-      }),
-      "user",
-    );
+  /** Whose token this is, and the scopes GitHub grants it (`X-OAuth-Scopes`), from GitHub's /user. */
+  async function accountOf(token: string): Promise<{ account: User; scopes: string[] | null }> {
+    const response = await call(`${base(github.apiUrl)}/user`, {
+      headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT },
+    });
+    const profile = await json(response, "user");
     const githubId: unknown = Reflect.get(profile, "id");
     const login: unknown = Reflect.get(profile, "login");
     const avatar: unknown = Reflect.get(profile, "avatar_url");
     if (!isGithubId(githubId) || typeof login !== "string" || login === "" || login.length > 100) throw new SignInFailure("user-wrong-shape");
-    return { githubId, login, avatarUrl: typeof avatar === "string" && avatar.length <= 2048 ? avatar : "" };
+    return {
+      account: { githubId, login, avatarUrl: typeof avatar === "string" && avatar.length <= 2048 ? avatar : "" },
+      scopes: scopesOf(response.headers.get("x-oauth-scopes")),
+    };
   }
 
   /** Ends a sign-in's poller with its outcome, logging a fixed code for anything but success. */
@@ -400,19 +434,23 @@ export async function openIdentity(options: IdentityOptions): Promise<Identity> 
     const expiresIn: unknown = Reflect.get(reply, "expires_in");
     const expiresAt = positiveInteger(expiresIn) ? now() + expiresIn * 1000 : null;
     let account: User;
+    let scopes: string[] | null;
     try {
-      account = await accountOf(token);
+      ({ account, scopes } = await accountOf(token));
     } catch (error) {
       if (closed || entry.outcome !== "pending") return;
       return end(entry, "failed", error instanceof SignInFailure ? error.code : "error");
     }
     if (closed || entry.outcome !== "pending") return;
     if (account.githubId !== ownerId) return end(entry, "not-admitted"); // its token is dropped here, unstored (A-23)
+    // What the API grants the token; else what the token answer said was granted (T-06).
+    scopes ??= scopesOf(Reflect.get(reply, "scope"));
     // The grant is stored at once; the browser session waits for the browser (C-10).
-    const sealedToken = sealGrant(sealKey, account.githubId, { token, expiresAt });
+    const sealedToken = sealGrant(sealKey, account.githubId, { token, expiresAt, scopes });
     users.set(account.githubId, { login: account.login, avatarUrl: account.avatarUrl, sealedToken });
     entry.githubId = account.githubId;
     entry.outcome = "ready";
+    log(scopesLine(scopes, "sign-in"));
     const stored: StoredUser = { ...account, sealedToken, updatedAt: new Date(now()).toISOString() };
     try {
       await store.saveUser(stored);
@@ -448,6 +486,38 @@ export async function openIdentity(options: IdentityOptions): Promise<Identity> 
       log(`sign-in save failed: ${codeOf(error)}`);
     }
     return { status: "signed-in", sessionCookie, user };
+  }
+
+  /**
+   * A grant sealed before scopes were recorded is checked once, in the background, with the GET
+   * /user that sign-in makes (T-06): the scopes GitHub reports are sealed with it and logged. The
+   * token, expiry and profile stay as they are; a failure logs a code and the next start asks again.
+   */
+  async function checkScopes(githubId: number, sealed: string, grant: Grant): Promise<void> {
+    let found: { account: User; scopes: string[] | null };
+    try {
+      found = await accountOf(grant.token);
+    } catch (error) {
+      if (!closed) log(`github scopes check failed: ${error instanceof SignInFailure ? error.code : "error"}`);
+      return;
+    }
+    if (closed) return;
+    if (found.account.githubId !== githubId) return log("github scopes check failed: user-mismatch");
+    const known = users.get(githubId);
+    if (known?.sealedToken !== sealed) return; // a new sign-in replaced the grant meanwhile
+    const sealedToken = sealGrant(sealKey, githubId, { ...grant, scopes: found.scopes });
+    users.set(githubId, { ...known, sealedToken });
+    log(scopesLine(found.scopes, "stored grant"));
+    try {
+      await store.saveUser({ githubId, login: known.login, avatarUrl: known.avatarUrl, sealedToken, updatedAt: new Date(now()).toISOString() });
+    } catch (error) {
+      log(`github scopes save failed: ${codeOf(error)}`);
+    }
+  }
+
+  for (const [githubId, known] of users) {
+    const grant = openGrant(sealKey, githubId, known.sealedToken);
+    if (grant !== undefined && grant.scopes === undefined && (grant.expiresAt === null || grant.expiresAt > now())) void checkScopes(githubId, known.sealedToken, grant);
   }
 
   return {

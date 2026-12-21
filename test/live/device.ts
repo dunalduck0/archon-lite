@@ -3,17 +3,21 @@
 // dunalduck0/archon-lite-arena (authenticated clone, a real Copilot reply with a successful
 // read_file entry, run_command answered "Dev container unavailable." without running on this
 // machine) and a chat-only session with no tool entry. From T-05 it also checks the home footer's
-// capacity (against the logged `capacity:` line when it started the server). Operator-run only, never in CI.
+// capacity (against the logged `capacity:` line when it started the server), and from T-06 it
+// reports the scopes GitHub granted the grant, from the server's `github scopes:` log line (never
+// from the token itself). Operator-run only, never in CI.
 //
 //   node test/live/device.ts [--port <4100-4199>] [--signin-only]
 //     Starts `node src/main.ts` on 127.0.0.1 with a disposable ARCHON_DATA_DIR, the shared client
 //     ID and the owner's GitHub ID, clicks Sign in with GitHub and prints one line
 //     `DEVICE-CODE url=<verification link> code=<user code>`; enter the code there as the owner
 //     within 15 minutes. Stops the server and deletes the data folder at the end.
-//   node test/live/device.ts --url http://127.0.0.1:<port> --cookie-file <file> [--data-dir <dir>] [--signin-only]
+//   node test/live/device.ts --url http://127.0.0.1:<port> --cookie-file <file> [--data-dir <dir>] [--server-log <file>] [--signin-only]
 //     Reuses a server already signed in: loads the `__Host-archon_session=<value>` line from the
 //     file into the disposable profile and skips the sign-in. With --data-dir (that server's
-//     ARCHON_DATA_DIR) it also checks the folder for tokens, host execution and plain git.
+//     ARCHON_DATA_DIR) it also checks the folder for tokens, host execution and plain git. With
+//     --server-log (a file holding that server's output) it reports the granted scopes the server
+//     logged: at sign-in, or at the first start of a grant sealed before scopes were recorded.
 //   --oauth-url/--api-url point a started server at a fake GitHub (offline dry runs with --signin-only).
 //
 // Prints one line per check, exits 1 on the first failure. Never prints tokens, cookies or
@@ -30,6 +34,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import type { Page } from "playwright-core";
+import { SCOPES } from "../../src/identity/identity.ts";
 import { CONTAINER_UNAVAILABLE } from "../../src/tools/tools.ts";
 import { SESSION_COOKIE } from "../../src/web/web.ts";
 import { launchEdge } from "../e2e/edge.ts";
@@ -51,6 +56,7 @@ const { values: args } = parseArgs({
     url: { type: "string" },
     "cookie-file": { type: "string" },
     "data-dir": { type: "string" },
+    "server-log": { type: "string" },
     port: { type: "string" },
     "oauth-url": { type: "string" },
     "api-url": { type: "string" },
@@ -61,6 +67,10 @@ const { values: args } = parseArgs({
 const reuse = args.url !== undefined || args["cookie-file"] !== undefined;
 if (reuse && (args.url === undefined || args["cookie-file"] === undefined || args.port !== undefined || args["oauth-url"] !== undefined || args["api-url"] !== undefined)) {
   console.error("usage: --url and --cookie-file go together, without --port, --oauth-url or --api-url");
+  process.exit(2);
+}
+if (!reuse && args["server-log"] !== undefined) {
+  console.error("usage: --server-log goes with --url and --cookie-file");
   process.exit(2);
 }
 
@@ -222,6 +232,40 @@ async function capacityCheck(page: Page, url: string, output: string[] | undefin
   check(shown[1] === line[3] && shown[2] === line[1] && shown[3] === (Number(line[2]) / (1024 * 1024)).toFixed(1), "the footer agrees with the logged line");
 }
 
+/** Identity's line naming a grant's scopes (T-06), wherever the log sink puts it on the line. */
+const SCOPES_LINE = /github scopes: ([a-z0-9:_ -]+) \((sign-in|stored grant)\)$/;
+
+/** A reused server's output file as text, UTF-8 or (from Windows PowerShell redirection) UTF-16. */
+function serverLog(file: string): string[] {
+  const raw = readFileSync(file);
+  const text = raw[0] === 0xff && raw[1] === 0xfe ? raw.toString("utf16le") : raw.toString("utf8");
+  return text.replace(/^\uFEFF/, "").split(/\r?\n/).map((line) => line.trimEnd());
+}
+
+/**
+ * Reports what GitHub granted (T-06), from Identity's `github scopes:` line: a server this script
+ * started must log it once at sign-in; a reused one logs it at sign-in or at the first start of a
+ * grant sealed before scopes were recorded, so its log may hold none.
+ */
+function scopesCheck(output: string[] | undefined): void {
+  if (output === undefined) {
+    console.log("skipped - granted scopes (pass --server-log <file> with the reused server's output)");
+    return;
+  }
+  const lines = output.map((line) => SCOPES_LINE.exec(line)).filter((m) => m !== null);
+  const last = lines.at(-1);
+  if (reuse) {
+    if (last === undefined) {
+      console.log("note - the server log names no granted scopes (logged once per grant: at sign-in or the first start after T-06)");
+      return;
+    }
+    ok("the server log names the grant's scopes");
+  } else {
+    check(lines.length === 1 && last?.[2] === "sign-in", "the server logged the granted scopes once, at sign-in");
+  }
+  console.log(`scopes - requested "${SCOPES}", granted "${last?.[1] ?? ""}" (${last?.[2] ?? ""})`);
+}
+
 /** Starts a session from the home page and waits for the turn to end; the session's ID. */
 async function runSession(page: Page, url: string, prompt: string, repository?: string): Promise<string> {
   await page.goto(url);
@@ -336,6 +380,7 @@ try {
     await assertSignedIn(page, url, edge, "new sign-in");
   }
   await capacityCheck(page, url, server?.output);
+  scopesCheck(reuse ? (args["server-log"] === undefined ? undefined : serverLog(args["server-log"])) : server?.output);
   if (args["signin-only"]) {
     console.log("skipped - Copilot checks (--signin-only)");
   } else {

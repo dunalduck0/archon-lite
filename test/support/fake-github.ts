@@ -3,7 +3,8 @@
 // /login/oauth/access_token) and the API's GET /user, over plain HTTP. It refuses a wrong client
 // or grant type and unknown or used device codes, can script `authorization_pending`,
 // `slow_down`, `expired_token` and `access_denied` answers and a token with or without
-// `expires_in`, and records every request so tests can show that Archon-Lite makes no GitHub
+// `expires_in`, grants the scopes asked for (or scripted ones), reported as the token answer's
+// `scope` and GET /user's `X-OAuth-Scopes` header, either of which can be left out, and records every request so tests can show that Archon-Lite makes no GitHub
 // writes and polls no faster than asked. Node built-ins only; nothing in src/ imports it.
 import { randomBytes, randomInt } from "node:crypto";
 import { createServer } from "node:http";
@@ -53,6 +54,12 @@ export interface FakeGitHub {
   readonly script: string[];
   /** `expires_in` (seconds) on tokens handed out; undefined leaves it out. */
   tokenExpiresIn: number | undefined;
+  /** The scopes tokens handed out from now on are granted (GitHub's `repo,read:org` form). Default undefined: the ones asked for. */
+  grantScopes: string | undefined;
+  /** Token answers carry `scope`. Default true. */
+  tokenScope: boolean;
+  /** GET /user answers carry `X-OAuth-Scopes` (GitHub leaves it off for tokens without OAuth scopes). Default true. */
+  scopesHeader: boolean;
   /** Delay before the device-code, token and /user endpoints answer (tests of the 10-second limit). */
   delayMs: number;
   /** Every request so far. */
@@ -69,6 +76,8 @@ export interface FakeGitHub {
 interface DeviceGrant {
   deviceCode: string;
   userCode: string;
+  /** The `scope` the device-code request asked for. */
+  scope: string;
   expiresAt: number;
   /** The approving account once approved; "denied" once cancelled. */
   decision: FakeGitHubUser | "denied" | undefined;
@@ -117,7 +126,8 @@ export async function startFakeGitHub(options: FakeGitHubOptions): Promise<FakeG
   const host = options.host ?? "127.0.0.1";
   const { users } = options;
   const grants = new Map<string, DeviceGrant>();
-  const tokens = new Map<string, FakeGitHubUser>();
+  /** Tokens handed out: whose, and their granted scopes in GitHub's comma form. */
+  const tokens = new Map<string, { user: FakeGitHubUser; scopes: string }>();
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   const fake: FakeGitHub = {
@@ -129,6 +139,9 @@ export async function startFakeGitHub(options: FakeGitHubOptions): Promise<FakeG
     nextDeviceAnswer: undefined,
     script: [],
     tokenExpiresIn: undefined,
+    grantScopes: undefined,
+    tokenScope: true,
+    scopesHeader: true,
     delayMs: 0,
     requests: [],
     issuedTokens: [],
@@ -153,6 +166,7 @@ export async function startFakeGitHub(options: FakeGitHubOptions): Promise<FakeG
     const grant: DeviceGrant = {
       deviceCode: randomBytes(20).toString("hex"),
       userCode: userCodeOf(),
+      scope: params.get("scope") ?? "",
       expiresAt: Date.now() + fake.expiresIn * 1000,
       decision: undefined,
       used: false,
@@ -187,9 +201,15 @@ export async function startFakeGitHub(options: FakeGitHubOptions): Promise<FakeG
     if (grant.decision === "denied") return json(res, 200, { error: "access_denied" });
     grant.used = true;
     const value = grant.decision.token ?? `gho_fake_${randomBytes(12).toString("hex")}`;
-    tokens.set(value, grant.decision);
+    const scopes = fake.grantScopes ?? grant.scope.split(" ").filter((s) => s !== "").join(",");
+    tokens.set(value, { user: grant.decision, scopes });
     fake.issuedTokens.push(value);
-    json(res, 200, { access_token: value, token_type: "bearer", scope: "repo,read:org", ...(fake.tokenExpiresIn === undefined ? {} : { expires_in: fake.tokenExpiresIn }) });
+    json(res, 200, {
+      access_token: value,
+      token_type: "bearer",
+      ...(fake.tokenScope ? { scope: scopes } : {}),
+      ...(fake.tokenExpiresIn === undefined ? {} : { expires_in: fake.tokenExpiresIn }),
+    });
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -230,9 +250,11 @@ export async function startFakeGitHub(options: FakeGitHubOptions): Promise<FakeG
       await sleep(fake.delayMs);
       const auth = req.headers.authorization ?? "";
       const bearer = auth.startsWith("Bearer ") ? auth.slice(7) : undefined;
-      const user = bearer === undefined ? undefined : tokens.get(bearer);
-      if (!user) return json(res, 401, { message: "Bad credentials" });
-      return json(res, 200, { id: user.id, login: user.login, avatar_url: user.avatar_url ?? "" });
+      const known = bearer === undefined ? undefined : tokens.get(bearer);
+      if (!known) return json(res, 401, { message: "Bad credentials" });
+      const { user, scopes } = known;
+      const profile = JSON.stringify({ id: user.id, login: user.login, avatar_url: user.avatar_url ?? "" });
+      return reply(res, 200, "application/json; charset=utf-8", profile, fake.scopesHeader ? { "X-OAuth-Scopes": scopes.split(",").join(", ") } : {});
     }
     reply(res, 404, "text/plain; charset=utf-8", "not found");
   }

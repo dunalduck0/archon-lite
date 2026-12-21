@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import type { BrowserContext, Page } from "playwright-core";
 import { SIGNIN_DENIED, SIGNIN_EXPIRED } from "../../src/web/html.ts";
 import { SESSION_COOKIE, SIGNIN_COOKIE } from "../../src/web/web.ts";
-import { OWNER, STRANGER } from "../support/sign-in.ts";
+import { OWNER, SCOPES_LINE, STRANGER } from "../support/sign-in.ts";
 import { startFixture } from "../support/server-fixture.ts";
 import type { Fixture, FixtureOptions } from "../support/server-fixture.ts";
 import { launchEdge } from "./edge.ts";
@@ -146,6 +146,7 @@ test("Flow 1: the owner signs in with a device code over loopback HTTPS; the pag
   await page.locator("#reply-prompt").fill("again");
   await page.locator("form.reply button").click();
   await until(async () => (await history(page)).at(-1) === "Reply to: again", "the reply after the restart");
+  assert.deepEqual(f.logs, [SCOPES_LINE], "the sign-in named the granted scopes once, and the restart asked GitHub nothing (T-06)");
 
   await page.locator("details.account summary").click();
   await Promise.all([page.waitForURL(`${f.url}/signin`), page.getByRole("button", { name: "Sign out" }).click()]);

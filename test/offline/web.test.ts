@@ -13,7 +13,7 @@ import { createGate } from "../support/scripted-agent.ts";
 import type { Gate, ScriptedAgentOptions } from "../support/scripted-agent.ts";
 import { request, serveHandler, startFixture } from "../support/server-fixture.ts";
 import type { Fixture, HttpResult } from "../support/server-fixture.ts";
-import { sessionCookieHeader, stubIdentity } from "../support/sign-in.ts";
+import { SCOPES_LINE, sessionCookieHeader, stubIdentity } from "../support/sign-in.ts";
 
 const UUID_PATH = /^\/sessions\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LOST = "There is no session at this address on this server.";
@@ -312,7 +312,7 @@ test("Flow 3: after a restart old links and the list keep every session; a cut-o
     const retried = await idle(f, slow);
     assert.match(retried, /<div class="text">ok: retry<\/div>/);
     assert.equal(retried.split(RESTART_NOTICE).length - 1, 1);
-    assert.deepEqual(f.logs, []);
+    assert.deepEqual(f.logs, [SCOPES_LINE], "only the fixture's sign-in");
     await done(f);
   } finally {
     gate.release();
@@ -403,8 +403,10 @@ test("each failure category shows only its fixed notice; partial text survives; 
   assert.match(other, /ok: bystander/);
   assert.ok(!other.includes("Notice"), "the other session is unaffected");
 
-  assert.equal(f.logs.length, 5);
-  for (const line of f.logs) {
+  const [signedIn, ...turns] = f.logs;
+  assert.equal(signedIn, SCOPES_LINE, "the fixture's sign-in");
+  assert.equal(turns.length, 5);
+  for (const line of turns) {
     assert.match(line, /^session [0-9a-f-]{36} turn failed: (not-signed-in|network|model|unavailable) \(Error\)$/);
     assert.ok(!leaks(line) && !line.includes("partial") && !line.includes("fail "));
   }

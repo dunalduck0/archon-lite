@@ -18,6 +18,8 @@ import { OWNER_ID } from "./store-records.ts";
 export const OWNER: FakeGitHubUser = { id: OWNER_ID, login: "owner-octo", avatar_url: "" };
 export const STRANGER: FakeGitHubUser = { id: 777, login: "stranger", avatar_url: "" };
 export const CLIENT_ID = "Iv1.test-client";
+/** Identity's one line when the owner signs in through the fake GitHub, which grants the scopes asked for (T-06). */
+export const SCOPES_LINE = "github scopes: read:org repo (sign-in)";
 
 /** Polls tests' Identity at once instead of after GitHub's interval (identity.test.ts checks the interval itself). */
 export const FAST_POLL = (_ms: number) => 10;

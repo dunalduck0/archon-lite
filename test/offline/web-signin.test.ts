@@ -18,7 +18,7 @@ import type { MemoryStore } from "../support/memory-store.ts";
 import { createScriptedAgent, tokenStub } from "../support/scripted-agent.ts";
 import { request, serveHandler } from "../support/server-fixture.ts";
 import type { HttpResult, RequestOptions } from "../support/server-fixture.ts";
-import { FAST_POLL, OWNER, STRANGER, deviceCodeOf, gitHubSettings, sessionCookieHeader, setCookieOf, signInFlow, startGitHub, waitSettled } from "../support/sign-in.ts";
+import { FAST_POLL, OWNER, SCOPES_LINE, STRANGER, deviceCodeOf, gitHubSettings, sessionCookieHeader, setCookieOf, signInFlow, startGitHub, waitSettled } from "../support/sign-in.ts";
 import type { SignInOptions } from "../support/sign-in.ts";
 import { openEvents } from "../support/sse.ts";
 import { OWNER_ID } from "../support/store-records.ts";
@@ -254,6 +254,7 @@ test("a sign-in that does not finish clears the sign-in cookie: not admitted is 
     "sign-in not admitted",
     "sign-in failed: denied",
     "sign-in failed: expired",
+    SCOPES_LINE,
     "sign-in failed: no-pending-sign-in",
     "sign-in failed: no-pending-sign-in",
   ]);

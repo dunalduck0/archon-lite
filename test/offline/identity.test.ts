@@ -1,9 +1,10 @@
 // C-10 Identity against the fake GitHub (C-11): the device flow with checked device-code answers,
 // one poller per sign-in at GitHub's interval (A-23), owner-only admission by numeric ID (A-19),
 // single-use results with fixed failure codes, sealed v2 grants with their expiry (A-22, A-29),
-// browser sessions that survive a restart, sign-out, and logs without secrets (A-05).
+// browser sessions that survive a restart, sign-out, and logs without secrets (A-05); from T-06
+// the scopes GitHub reports for the token, sealed with the grant and named in one log line.
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, hkdfSync, randomBytes } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -16,6 +17,8 @@ import {
   SLOW_DOWN_MS,
   openGrant,
   openIdentity,
+  scopesLine,
+  scopesOf,
   sealGrant,
 } from "../../src/identity/identity.ts";
 import type { Begun, Identity, Polled } from "../../src/identity/identity.ts";
@@ -24,7 +27,7 @@ import type { AppStore } from "../../src/store/store.ts";
 import { DEVICE_GRANT_TYPE } from "../support/fake-github.ts";
 import type { FakeGitHub, FakeGitHubUser } from "../support/fake-github.ts";
 import { testDataDir } from "../support/isolation.ts";
-import { CLIENT_ID, OWNER, STRANGER, gitHubSettings, startGitHub } from "../support/sign-in.ts";
+import { CLIENT_ID, OWNER, SCOPES_LINE, STRANGER, gitHubSettings, startGitHub } from "../support/sign-in.ts";
 import { OWNER_ID } from "../support/store-records.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -220,7 +223,7 @@ test("the owner signs in: a browser session by hash and a sealed v2 grant are sa
   s.clock.at += SESSION_LIFETIME_MS;
   assert.equal(again.check(result.sessionCookie), undefined, "expired after 30 days");
   for (const bad of [undefined, "", "x", "A".repeat(43), `${result.sessionCookie}x`]) assert.equal(again.check(bad), undefined, String(bad));
-  assert.deepEqual(s.logs, []);
+  assert.deepEqual(s.logs, [SCOPES_LINE], "one scopes line at sign-in, none at a restart");
   assert.deepEqual(
     [...new Set(s.github.requests.map((r) => `${r.method} ${r.path}`))],
     ["POST /login/device/code", "POST /login/oauth/access_token", "GET /user"],
@@ -459,7 +462,7 @@ test("a store that cannot save keeps the sign-in until restart and logs a code o
   });
   failing = true;
   const result = await signedIn(s);
-  assert.deepEqual(s.logs, ["sign-in save failed: EIO", "sign-in save failed: EIO"]);
+  assert.deepEqual(s.logs, [SCOPES_LINE, "sign-in save failed: EIO", "sign-in save failed: EIO"]);
   assert.ok(s.identity.check(result.sessionCookie), "signed in for now");
   assert.ok(typeof s.identity.tokenFor(OWNER_ID) === "string");
   failing = false;
@@ -477,4 +480,193 @@ test("a damaged secret-key file stops Identity with one line naming the file, ne
       return true;
     });
   }
+});
+
+/** The grant-sealing key Identity derives from `<dataDir>/secret-key` (as identity.ts does). */
+async function sealKeyOf(dataDir: string): Promise<Buffer> {
+  const secret = Buffer.from((await readFile(join(dataDir, SECRET_KEY_FILE), "utf8")).trim(), "base64url");
+  return Buffer.from(hkdfSync("sha256", secret, Buffer.alloc(0), "archon-lite token sealing v1", 32));
+}
+
+/** The owner's stored grant, opened with the data folder's key. */
+async function storedGrant(s: Setup) {
+  const user = (await s.store.loadUsers()).find((u) => u.githubId === OWNER_ID);
+  assert.ok(user);
+  return openGrant(await sealKeyOf(s.dataDir), OWNER_ID, user.sealedToken);
+}
+
+/** Replaces the owner's stored grant with one sealed as before T-06: no scopes recorded. */
+async function storeUnscopedGrant(s: Setup, token: string, expiresAt: number | null = null): Promise<void> {
+  const user = (await s.store.loadUsers()).find((u) => u.githubId === OWNER_ID);
+  assert.ok(user);
+  await s.store.saveUser({ ...user, sealedToken: sealGrant(await sealKeyOf(s.dataDir), OWNER_ID, { token, expiresAt }) });
+}
+
+/** Waits (bounded) until `count` lines are logged. */
+async function logged(s: Setup, count: number): Promise<string[]> {
+  const deadline = Date.now() + 5000;
+  while (s.logs.length < count) {
+    if (Date.now() > deadline) throw new Error(`logged only: ${s.logs.join(" | ")}`);
+    await pause(5);
+  }
+  return s.logs;
+}
+
+const userLookups = (github: FakeGitHub) => github.requests.filter((r) => r.path === "/user").length;
+
+test("scopesOf reads GitHub's header and token forms, sorted and without repeats; anything malformed is unknown (T-06)", () => {
+  assert.deepEqual(scopesOf("repo, read:org"), ["read:org", "repo"]);
+  assert.deepEqual(scopesOf("repo,read:org"), ["read:org", "repo"]);
+  assert.deepEqual(scopesOf(" repo ,repo, gist "), ["gist", "repo"]);
+  assert.deepEqual(scopesOf(""), [], "a token without scopes");
+  for (const bad of [undefined, null, 7, "repo, <script>", "repo;read:org", "Repo", "x".repeat(41), Array.from({ length: 51 }, (_, i) => `s${i}`).join(",")]) {
+    assert.equal(scopesOf(bad), null, String(bad));
+  }
+  assert.equal(scopesLine(["read:org", "repo"], "sign-in"), SCOPES_LINE);
+  assert.equal(scopesLine([], "stored grant"), "github scopes: none (stored grant)");
+  assert.equal(scopesLine(null, "sign-in"), "github scopes: unknown (sign-in)");
+});
+
+test("a grant seals its scopes with the token: recorded, unknown (null) or never recorded open as sealed; bad scopes refuse the grant (T-06, A-22)", () => {
+  const key = randomBytes(32);
+  for (const grant of [
+    { token: "gho_example", expiresAt: null, scopes: ["read:org", "repo"] },
+    { token: "gho_example", expiresAt: 1_800_000_000_000, scopes: [] },
+    { token: "gho_example", expiresAt: null, scopes: null },
+    { token: "gho_example", expiresAt: null },
+  ]) {
+    const sealed = sealGrant(key, OWNER_ID, grant);
+    assert.ok(!sealed.includes("repo") && !sealed.includes("read:org"), "scopes are sealed, not readable");
+    assert.deepEqual(openGrant(key, OWNER_ID, sealed), grant, JSON.stringify(grant));
+  }
+  for (const scopes of [["Repo"], ["repo", ""], ["x".repeat(41)]]) assert.equal(openGrant(key, OWNER_ID, sealGrant(key, OWNER_ID, { token: "gho_x", expiresAt: null, scopes })), undefined);
+});
+
+test("the owner's sign-in records the scopes GitHub reports for the token, prefers X-OAuth-Scopes, and logs one line without the token (T-06)", async () => {
+  const s = await setup();
+  await signedIn(s);
+  assert.deepEqual(s.logs, [SCOPES_LINE]);
+  assert.deepEqual((await storedGrant(s))?.scopes, ["read:org", "repo"]);
+  const saved = await readFile(join(s.dataDir, IDENTITY_FILE), "utf8");
+  assert.ok(!saved.includes("read:org"), "the scopes are sealed with the token (A-22)");
+
+  // X-OAuth-Scopes is what GitHub's API grants the token; the token answer's `scope` is the fallback.
+  const cases: Array<[Partial<Pick<FakeGitHub, "grantScopes" | "tokenScope" | "scopesHeader">>, string, string[] | null]> = [
+    [{ grantScopes: "repo", tokenScope: false }, "github scopes: repo (sign-in)", ["repo"]],
+    [{ grantScopes: "gist,repo,read:org", scopesHeader: false }, "github scopes: gist read:org repo (sign-in)", ["gist", "read:org", "repo"]],
+    [{ grantScopes: "", tokenScope: true }, "github scopes: none (sign-in)", []],
+    [{ grantScopes: undefined, tokenScope: false, scopesHeader: false }, "github scopes: unknown (sign-in)", null],
+  ];
+  for (const [settings, line, scopes] of cases) {
+    Object.assign(s.github, { grantScopes: undefined, tokenScope: true, scopesHeader: true }, settings);
+    s.logs.length = 0;
+    await signedIn(s);
+    assert.deepEqual(s.logs, [line], JSON.stringify(settings));
+    assert.deepEqual((await storedGrant(s))?.scopes, scopes, JSON.stringify(settings));
+    assert.equal(s.identity.tokenFor(OWNER_ID), s.github.issuedTokens.at(-1), "the grant works whatever GitHub says about scopes");
+  }
+  // A not-admitted account's scopes are never logged: its token is dropped.
+  s.logs.length = 0;
+  await signIn(s, { as: STRANGER.id });
+  assert.deepEqual(s.logs, ["sign-in not admitted"]);
+  assert.equal(userLookups(s.github), 6, "one GET /user per sign-in");
+  for (const line of s.logs) for (const secret of [...s.github.issuedTokens, ...s.github.deviceCodes]) assert.ok(!line.includes(secret));
+});
+
+test("a stored grant from before scopes were recorded is checked once with GET /user when Identity opens, then sealed with its scopes (T-06)", async () => {
+  const s = await setup();
+  await signedIn(s);
+  const token = s.github.issuedTokens[0] ?? "";
+  await storeUnscopedGrant(s, token);
+  s.logs.length = 0;
+  const lookups = userLookups(s.github);
+  const again = await s.reopen();
+  assert.deepEqual(await logged(s, 1), ["github scopes: read:org repo (stored grant)"]);
+  assert.equal(userLookups(s.github), lookups + 1);
+  assert.equal(again.tokenFor(OWNER_ID), token, "the same token, still usable");
+  const deadline = Date.now() + 5000;
+  while ((await storedGrant(s))?.scopes === undefined && Date.now() < deadline) await pause(5);
+  assert.deepEqual(await storedGrant(s), { token, expiresAt: null, scopes: ["read:org", "repo"] }, "sealed again with the scopes, same token and expiry");
+
+  const third = await s.reopen();
+  await pause(50);
+  assert.equal(userLookups(s.github), lookups + 1, "a recorded grant is not checked again");
+  assert.deepEqual(s.logs, ["github scopes: read:org repo (stored grant)"]);
+  assert.equal(third.tokenFor(OWNER_ID), token);
+  for (const line of s.logs) assert.ok(!line.includes(token));
+  assert.deepEqual(
+    [...new Set(s.github.requests.map((r) => `${r.method} ${r.path}`))],
+    ["POST /login/device/code", "POST /login/oauth/access_token", "GET /user"],
+    "the check only reads GitHub",
+  );
+});
+
+test("the stored-grant check: a missing header records unknown once; a refused token, another account or no GitHub change nothing and log a code; expired grants are not checked (T-06)", async () => {
+  const s = await setup();
+  await signIn(s, { as: STRANGER.id }); // the fake now knows a token that is not the owner's
+  const strangers = s.github.issuedTokens[0] ?? "";
+  await signedIn(s);
+  const token = s.github.issuedTokens[1] ?? "";
+
+  s.github.scopesHeader = false;
+  await storeUnscopedGrant(s, token);
+  s.logs.length = 0;
+  await s.reopen();
+  assert.deepEqual(await logged(s, 1), ["github scopes: unknown (stored grant)"]);
+  let deadline = Date.now() + 5000;
+  while ((await storedGrant(s))?.scopes === undefined && Date.now() < deadline) await pause(5);
+  assert.equal((await storedGrant(s))?.scopes, null, "recorded as unknown");
+  const lookups = userLookups(s.github);
+  await s.reopen();
+  await pause(50);
+  assert.equal(userLookups(s.github), lookups, "and not asked again");
+  s.github.scopesHeader = true;
+
+  const refusals: Array<[string, string]> = [
+    ["gho_unknown_to_github_000000000000", "github scopes check failed: user-http-401"],
+    [strangers, "github scopes check failed: user-mismatch"],
+  ];
+  for (const [held, line] of refusals) {
+    await storeUnscopedGrant(s, held);
+    s.logs.length = 0;
+    const opened = await s.reopen();
+    assert.deepEqual(await logged(s, 1), [line]);
+    assert.equal(opened.tokenFor(OWNER_ID), held, "the grant is left as it was");
+    await pause(20);
+    assert.equal((await storedGrant(s))?.scopes, undefined, "nothing recorded");
+    for (const shown of s.logs) assert.ok(!shown.includes(held));
+  }
+
+  await storeUnscopedGrant(s, token, s.clock.at - 1);
+  s.logs.length = 0;
+  const before = userLookups(s.github);
+  assert.equal((await s.reopen()).tokenFor(OWNER_ID), "expired");
+  await pause(50);
+  assert.equal(userLookups(s.github), before, "an expired grant is not checked");
+  assert.deepEqual(s.logs, []);
+
+  await storeUnscopedGrant(s, token);
+  await s.github.close();
+  s.logs.length = 0;
+  await s.reopen();
+  assert.deepEqual(await logged(s, 1), ["github scopes check failed: unreachable"]);
+  deadline = Date.now() + 200;
+  while (Date.now() < deadline) await pause(10);
+  assert.equal((await storedGrant(s))?.scopes, undefined, "checked again at the next start");
+});
+
+test("close() during the stored-grant check logs nothing and records nothing (T-06)", async () => {
+  const s = await setup();
+  await signedIn(s);
+  await storeUnscopedGrant(s, s.github.issuedTokens[0] ?? "");
+  s.github.delayMs = 300;
+  s.logs.length = 0;
+  const lookups = userLookups(s.github);
+  const opened = await s.reopen();
+  const deadline = Date.now() + 5000;
+  while (userLookups(s.github) === lookups && Date.now() < deadline) await pause(5);
+  opened.close();
+  await pause(400);
+  assert.deepEqual(s.logs, []);
+  assert.equal((await storedGrant(s))?.scopes, undefined);
 });

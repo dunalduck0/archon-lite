@@ -36,7 +36,7 @@ import type { FakeGitHub } from "../support/fake-github.ts";
 import { testDataDir } from "../support/isolation.ts";
 import { createScriptedAgent } from "../support/scripted-agent.ts";
 import { assertPortReleased, onFreePort, request } from "../support/server-fixture.ts";
-import { OWNER, STRANGER, sessionCookieHeader, signInFlow, startGitHub, startTestServer } from "../support/sign-in.ts";
+import { OWNER, SCOPES_LINE, STRANGER, sessionCookieHeader, signInFlow, startGitHub, startTestServer } from "../support/sign-in.ts";
 import { writeTestCertificate } from "../support/tls.ts";
 
 const mainFile = resolve(import.meta.dirname, "../../src/main.ts");
@@ -48,6 +48,8 @@ const ABSENT_HOST = "192.0.2.1";
 const OTHER_LOOPBACK = "127.0.0.2";
 /** All a started server logs when nothing goes wrong: Main's capacity line (C-01). */
 const CAPACITY_LINE = /^capacity: cores=[1-9]\d* memAvailableKiB=\d+ slots=[1-9]\d*\r?\n$/;
+/** The capacity line, then the owner's sign-in scopes line, and nothing else. */
+const CAPACITY_AND_SCOPES = /^capacity: cores=[1-9]\d* memAvailableKiB=\d+ slots=[1-9]\d*\r?\ngithub scopes: read:org repo \(sign-in\)\r?\n$/;
 
 /** A fake GitHub for a CLI server (never on the same port number), and the settings that point runCli at it. */
 async function gitHubFor(t: TestContext, port: number): Promise<{ github: FakeGitHub; env: Record<string, string> }> {
@@ -470,7 +472,7 @@ test("node src/main.ts: ARCHON_PORT override prints the URL and, after the owner
     assert.match(home.body, /No sessions yet\./);
   } finally {
     const ended = await run.kill();
-    assert.match(ended.stderr, CAPACITY_LINE, "nothing logged but the capacity line");
+    assert.match(ended.stderr, CAPACITY_AND_SCOPES, "nothing logged but the capacity and sign-in scopes lines");
   }
   assert.ok((await stat(join(data.dir, "copilot"))).isDirectory(), "the SDK home is in ARCHON_DATA_DIR");
   assert.ok((await stat(join(data.dir, "workspace"))).isDirectory(), "the workspace is in ARCHON_DATA_DIR");
@@ -507,7 +509,7 @@ test("runCli: a restart on the same data folder keeps every session, link and si
   await settledPage(port, path, cookie);
   await stopCli(first);
   assert.deepEqual(first.exits, [0]);
-  assert.deepEqual(first.failed, []);
+  assert.deepEqual(first.failed, [SCOPES_LINE]);
 
   const bad = "99999999-9999-4999-8999-999999999999.json";
   const badPath = join(sessionsFolder(data.dir), bad);
@@ -592,7 +594,7 @@ test("abrupt termination mid-reply: the restart shows the last periodic save, on
     await exited;
     clearTimeout(guard);
   }
-  assert.match(stderr, CAPACITY_LINE, "the crash server logged nothing but the capacity line");
+  assert.match(stderr, CAPACITY_AND_SCOPES, "the crash server logged nothing but the capacity and sign-in scopes lines");
   await assertPortReleased(port);
 
   // Restart in this process on the same folder; the SDK's earlier sessions are gone, as after a lost runtime.
@@ -768,7 +770,7 @@ test("off loopback, runCli listens on ARCHON_HOST only; pages need the owner's s
   for (const line of [...first.printed, ...first.failed, ...second.printed, ...second.failed]) {
     assert.ok(!secrets.some((secret) => line.includes(secret)), `nothing secret printed: ${line}`);
   }
-  assert.deepEqual(first.failed, ["sign-in not admitted"]);
+  assert.deepEqual(first.failed, ["sign-in not admitted", SCOPES_LINE]);
   await assertPortReleased(port, OTHER_LOOPBACK);
 });
 

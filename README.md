@@ -7,7 +7,7 @@ This branch is the arena starting point: there is no implementation yet. Each ve
 
 Needs Node.js 24 or later. There is no build step: Node runs the TypeScript files as written. Only the owner's GitHub account is admitted, and every reply and clone runs on the token that account got from Archon-Lite's own sign-in, never on this machine's `gh` or Copilot login.
 
-Sign-in uses GitHub's device flow with the shared public OAuth app `Ov23lir7EqEd0valI9UY` (no client secret, scope `repo read:org`):
+Sign-in uses GitHub's device flow with the shared public OAuth app `Ov23lir7EqEd0valI9UY` (no client secret, scope `repo read:org`). `read:org` is requested because the Copilot CLI's own login asks for it; whether replies and clones work without it is not yet established, so it stays until a `repo`-only sign-in proves otherwise. The server logs the scopes GitHub actually granted, never the token, as one `github scopes: <scopes> (sign-in)` line at each sign-in (and once, as `(stored grant)`, for a grant saved before scopes were recorded):
 
 ```powershell
 npm ci
