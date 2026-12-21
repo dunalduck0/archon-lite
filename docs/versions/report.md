@@ -243,3 +243,11 @@
 - **Adds:** At most one extra read in the bound repository, using the verified PR head SHA. The authenticated requester sees bounded check-run counts labeled partial and possibly stale; no aggregate CI verdict. Expired grants are denied using an atomic read-only check, while ordinary sign-in recovery keeps its existing behavior.
 - **Evidence:** The [138-input candidate](../exec-plans/active/pr-check-runs.md#progress-log) passed both package gates and targeted pinned Edge/HTTPS with actual Ubuntu PostgreSQL: eight proofs, eight PR GETs, five check-run GETs, and two logout withholdings. The expired-grant regression reproduced an unintended write before the fix and verified zero writes and upstream calls afterward, preserving the ordinary recovery update.
 - **Deferred:** Live GitHub reads, run association, automated delivery, formal independent review and CI evidence. The ordinary M-31 browser gate remains open.
+
+## v0.33 — Durable recovery of a stand-in PR open (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 10:28–10:44 PST (UTC−08:00).
+- **Artifacts:** [Flow 31](../design-docs/design.md#31-recover-a-controlled-runs-unconfirmed-pr-open) (2,959 words) and [M-33](../exec-plans/active/pr-recovery.md#progress-log) (1,592 words); release snapshots deferred.
+- **Adds:** In the test harness only, persist the exact synthetic run’s original open intent before one possible call. Reconciliation claims its sole lookup durably, settles only an exact, uniquely correlated stand-in result, and reads committed state locally after a lost settlement acknowledgment. It never reconnects to production startup, the runner or browser.
+- **Evidence:** Actual PostgreSQL 17 passed 22 cases, including lost transaction acknowledgments, held and aborted transactions, competing callers, three crash cuts and restart without replay. Both package gates and the unchanged Windows localhost Edge regression passed on the [142-input candidate](../exec-plans/active/pr-recovery.md#progress-log).
+- **Deferred:** Real provider correlation/completeness, production execution/tool/author authority, real build/test/push evidence, UI and formal review/CI. Ordinary M-31 paired regression remains open.

@@ -1,6 +1,6 @@
 # v1.0 target conformance — interim matrix
 
-**2026-12-21 · Evidence through M-32 controlled check-run observation · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-29][C29] qualifies the OAuth theme and responsive shell. [M-31][C31] joins the hosted worker to the isolated offline SDK/CLI; production activation remains refused. [M-32][C32] adds partial, exact-head check-run evidence to the [requester-only PR observation][C30], not live delivery or authoritative CI.
+**2026-12-21 · Evidence through M-33 controlled PR-open recovery · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-31][C31] joins the hosted worker to the isolated offline SDK/CLI; production activation remains refused. [M-32][C32] adds partial, exact-head check-run evidence, not authoritative CI. [M-33][C33] demonstrates durable open-intent recovery against a stand-in, not real delivery, execution provenance or a product PR list.
 
 - **Real** — the exact, bounded requirement in the row is implemented and supported by evidence of the actual mechanism. Controlled runs with real PostgreSQL, HTTPS, Edge or Docker can prove local behavior, not a live-provider claim.
 - **Stand-in** — the behavior exists only on a fixed, synthetic, legacy or operator-only path that substitutes for the target capability. A fixed prompt is still a stand-in for a general task even if the provider is real.
@@ -90,11 +90,11 @@ The **Controlled / source** column includes code inspection, fixtures and actual
 | F37 | Record outcome of GitHub write already sent when stopped | Missing | [Synthetic receipt][C10], no write | — |
 | F38 | Resume preserves task, worktree, author and repair count | Missing | [Pending author/state][C20], [separate worktree proof][C12] | — |
 | F39 | Restart checks committed progress and worktree, recovers eligible work under original author and leaves stopped runs stopped | Missing | [Legacy recovery][C05], [pending restart][C20], [separate worktree proof][C12] | [Legacy no-replay][L05] |
-| F40 | Restart restores unanswered questions, pending CI/reviews and reconciles unconfirmed GitHub writes before another mutation | Missing | [Synthetic receipt][C10] clears on restart | — |
+| F40 | Restart restores unanswered questions, pending CI/reviews and reconciles unconfirmed GitHub writes before another mutation | Missing | [Durable recovery of a stand-in open][C33], no actual GitHub mutation, question or CI/review recovery | — |
 | F41 | After Stop, next FIFO task starts; others survive and a resumed run cannot preempt | Stand-in | [Legacy queue][C05], no OAuth general dispatch [C27] | — |
 | F42 | Lost PR-create response: match repository, branch and intended change after restart, or block rather than duplicate | Missing | [Simulation][C10] does not create PRs | — |
 | F43 | Push tested commit after local checks, open PR, persist repository, number and SHA | Missing | [Operator checks][C12]; no delivery | — |
-| F44 | Check run authority before each GitHub write, persist intent and report result | Stand-in | [Owner-confirmed synthetic exact-head action][C10], no actual write | — |
+| F44 | Check run authority before each GitHub write, persist intent and report result | Stand-in | [Durable original-attempt intent and exact stand-in settlement][C33]; no real author/tool or tested-head proof | — |
 | F45 | Observe current PR CI and reviews in background and continue original SDK with feedback | Missing | [Explicit head-specific check snapshot][C32], no background polling, reviews or SDK continuation | — |
 | F46 | Invalidate old green CI when head changes; require fresh checks | Stand-in | [Synthetic stale-head refusal][C10]; [partial check runs][C32] are tied to the observed SHA and explicitly not a current CI verdict | — |
 | F47 | Mark CI/review pending as waiting, display what is pending, free capacity and poll again | Missing | [Synthetic manual status][C09] | — |
@@ -151,7 +151,7 @@ All nine [design §6 scenarios][DS] are graded end to end.
 | D06 | Close Edge mid-task then restart/reboot; author and queue preserved, stopped remain stopped, stale callbacks cannot write | Missing | [Legacy and fixed recovery][C05], [fixed queue][C15], [pending controls][C20]; no target task recovery | [Legacy restart/no replay][L05] |
 | D07 | Bob resumes after container removal; edits survive, isolation holds and failed startup blocks without fallback | Stand-in | [Real operator replacement][C12] and [fixed isolation][C11]; no Bob/Session resume | — |
 | D08 | CI and review changes repaired on same PR, review yields capacity, permitted merge, fourth repair blocks | Missing | [Status fixture][C09]; no live repair or merge path | — |
-| D09 | Changed head or lost GitHub reply cannot merge unverified head; reconcile/block before retry, no duplicate or wrong actor | Stand-in | [Owner-confirmed synthetic head and receipt][C10]; no GitHub operation or durable outcome | — |
+| D09 | Changed head or lost GitHub reply cannot merge unverified head; reconcile/block before retry, no duplicate or wrong actor | Stand-in | [Synthetic stale-head refusal][C10] and [durable stand-in open reconciliation][C33]; no live merge path | — |
 
 ## UI requirements
 
@@ -267,6 +267,7 @@ On a new published checkpoint, record the exact commit, release/checkpoint statu
 [C30]: ../exec-plans/active/pr-observation.md#progress-log
 [C31]: ../exec-plans/active/joined-runner.md#progress-log
 [C32]: ../exec-plans/active/pr-check-runs.md#progress-log
+[C33]: ../exec-plans/active/pr-recovery.md#progress-log
 [Ubuntu]: ../exec-plans/active/queue.md#progress-log
 [App]: ../../src/server/start-oauth.ts
 [Identity]: ../../src/server/oauth-admission.ts

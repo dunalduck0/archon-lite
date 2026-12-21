@@ -1,4 +1,4 @@
-# Archon-Lite arena c4 design — v0.32
+# Archon-Lite arena c4 design — v0.33
 
 ## Scope and assumptions
 
@@ -6,6 +6,7 @@ In disposable hosted OAuth, Alice submits newly eligible work. The app proves he
 
 ### Decisions
 
+- **v0.33 starts from `90c4351`.** Keep the [targets](../target/README.md) immutable, v0.32 observation requester-only and production Pending dispatch refused. No real GitHub writes, new consent, existing live profiles, manual linking or effective fixture delivery. The [arena workflow](../pr-workflow.md) remains unchanged: no PR; eventual contestant commits only for `arena/c4-sol`. The [v0.32 evidence](../exec-plans/active/pr-check-runs.md#progress-log) demonstrated observation, not association or write authority.
 - **v0.31 starts from `7d8bdea0a738d1a30509c10ed4358ac5af774817`.** Join the actual disposable hosted browser, PostgreSQL and offline runner; no runner double. Preserve other flows, fixed sources, bindings, pins and separate legacy dispatch. No live use, new sign-in or consent, product PR, hosted writes outside the disposable fixture, sudo or shared host changes.
 - **v0.30 observes only:** no permission, association, CI, writes or execution. The [metadata code](../../src/server/oauth-repository-metadata.ts) demonstrates a separate read, not PR observation.
 - **v0.29 presents only:** theme and responsive OAuth sign-in/list/detail. [Target UI](../target/ui-v1.0.md#2-visual-reference) guides visuals, not copied assets or wider scope. [Markup](../../src/web/oauth.html) shows controls, not shell conformance.
@@ -58,6 +59,7 @@ flowchart TD
   oauth-provision-->workspace-store
   node-validation
   worktree-validation
+  oauth-pr-recovery
 ```
 
 ## Components and contracts
@@ -89,6 +91,7 @@ Same-origin browser edge. Fixtures are injected, never imported from `tests/` by
 |C-21|oauth-pending-dispatch|`src/server/`|Hosted OAuth worker entry|New eligible claims only; exact authority, shared slot, same-attempt intent and settlement. No replay.|
 |C-22|attempt-launcher|Disposable harness|oauth-pending-dispatch|Owns private stdio and exact child lifecycle; supplies independent retirement verdict, never authority or store access.|
 |C-23|offline-runner|`src/model/runner/`|attempt-launcher|Actual isolated runner; preflight before prompt when feasible, one send, redacted status only.|
+|C-24|oauth-pr-recovery|`src/server/oauth-pr-recovery.ts` (proposed)|Disposable harness only|Explicit empty install, one versioned open intent, exact settlement and local readback. Requires injected stand-in; no product import, startup hook or route.|
 
 ### Why these boundaries
 
@@ -174,27 +177,27 @@ The [fixed fence](../exec-plans/active/fixed-fence.md#m-21--fence-the-fixed-one-
 
 ### 20. Stop or Resume an undispatched OAuth request
 
-[Controlled contract and evidence](../exec-plans/active/request-controls.md#milestones). Same-origin conditional state/version change, original authorized author only, including a separately authorized same-account browser after handoff. Preserve identity, bytes and ordinal; Resume restores pending, never creates a row. Lost or stale response requires protected read-only status by Session and ID before another explicit action; no replay, attribution or inference from the list. Clear private data on authority loss. Peers never receive control IDs or versions. Preserve the v0.19 additive upgrade. Controls end at claim-to-execute, not at the first provider response.
+Keep the [controlled contract and evidence](../exec-plans/active/request-controls.md#m-20--stop-or-resume-an-undispatched-oauth-request): original-author conditional control ends at claim; uncertainty requires protected readback, never replay.
 
 ### 21. Fence the fixed one-shot and fixed queue
 
-[Full controlled fence contract](../exec-plans/active/fixed-fence.md#m-21--fence-the-fixed-one-shot-and-fixed-queue) and [recorded evidence](../exec-plans/active/fixed-fence.md#progress-log). Both entries require the shared slot and confirmed clear durable marker before runtime. Hold through proven retirement and original-attempt settlement, including late intent; uncertainty keeps the fence, never authorizes a send or replay, and is not repaired by restart. Preserve reply, redaction and completion rules; pending controls and Memory never enter or wake the slot.
+Keep the [shared fence contract](../exec-plans/active/fixed-fence.md#m-21--fence-the-fixed-one-shot-and-fixed-queue) and [controlled evidence](../exec-plans/active/fixed-fence.md#progress-log): confirmed clearance before runtime, positive retirement and same-attempt settlement before release. No restart repair.
 
 ### 22. Read OAuth Workspace Memory
 
-Keep the [v0.22 installation, authority and projection contract](../exec-plans/active/workspace-memory.md#m-22--read-oauth-workspace-memory) and its [demonstrated catalog and lookahead decisions](../exec-plans/active/workspace-memory.md#progress-log). Explicit offline empty install; protected workspace-only list/detail/history, double authorization including missing, screened projections and transient display. List follows flow 24.
+Keep the [offline install and protected read contract](../exec-plans/active/workspace-memory.md#m-22--read-oauth-workspace-memory) and [controlled evidence](../exec-plans/active/workspace-memory.md#progress-log). List follows flow 24.
 
 ### 23. Create or revise an OAuth Workspace Memory note
 
-[Controlled save contract](../exec-plans/active/memory-saves.md#m-23--create-or-revise-an-oauth-workspace-memory-note) and [evidence](../exec-plans/active/memory-saves.md#progress-log): offline receipt upgrade, exact member Create and original-author Revise, immutable history, private diagnostics and exact reconciliation without replay. Title 5–120 code points/480 bytes, body 1–4,096/16,384 bytes, JSON ≤32 KiB; 1,000 notes and 50 revisions each. Navigation loses an unconfirmed attempt, not necessarily the save.
+Keep the [controlled save contract and evidence](../exec-plans/active/memory-saves.md#m-23--create-or-revise-an-oauth-workspace-memory-note): exact member Create, original-author Revise, immutable history and reconciliation without replay.
 
 ### 24. Query OAuth Workspace Memory
 
-[Controlled query contract](../exec-plans/active/memory-query.md#m-24--query-oauth-workspace-memory) and [evidence](../exec-plans/active/memory-query.md#progress-log): All/My, literal case-sensitive current text, exact legacy `creator` (not with `author`), whole-workspace validation before filtering, no text in SQL. Refuse unsafe heads or >1,000; fetch ≤1,001. Descending exclusive pages ≤20, no totals; `before` positive int32 or null. JSON ≤2 KiB; nonblank supplied text ≤64 code points/256 UTF-8 bytes, unnormalized. Filter changes restart; matches can change across snapshots.
+Keep the [controlled query contract and evidence](../exec-plans/active/memory-query.md#m-24--query-oauth-workspace-memory): exact selectors, validated whole-workspace heads and bounded exclusive pages.
 
 ### 25. Query retained OAuth Sessions
 
-[v0.25 contract](../exec-plans/active/session-query.md#m-25--query-retained-oauth-sessions) and [controlled evidence](../exec-plans/active/session-query.md#progress-log): explicit All/Held by me, not search. Double authorization and whole-workspace screening before filtering. Titles nonblank, ≤120 code points/480 UTF-8 bytes. Snapshot holder is not read authority. Inert title and protected link only; no counts, previews, cursors, date/repository/status inference, joins, persistence or replay. Clear obsolete results.
+Keep the [controlled Session query contract](../exec-plans/active/session-query.md#m-25--query-retained-oauth-sessions) and [evidence](../exec-plans/active/session-query.md#progress-log): explicit All/Held by me, not search; screened private snapshot, inert title and protected link only.
 
 ### 26. List and preview OAuth Session artifacts
 
@@ -213,13 +216,7 @@ Preserve the [install, protected read and display contract](../exec-plans/active
 
 ### 28. Execute a newly eligible OAuth Session request
 
-[M-28 contract](../exec-plans/active/pending-dispatch.md#m-28--execute-a-newly-eligible-oauth-session-request); [partial evidence](../exec-plans/active/pending-dispatch.md#progress-log) used a substitute and did not join the hosted worker to the isolated runner. [Current startup](../../src/server/start-oauth.ts) refuses production opt-in; keep refusing pending separately authorized live CAPI transport and explicit-only source proof. Restricted CAPI remains distinct, with no fallback.
-
-1. Recheck opt-in and fresh verified install marker at admission; only new holder submissions qualify. Preserve exact request/original author; no promotion or transfer. Through flow 21's slot and durable clearance, confirm exact claim; Stop/Resume ends there.
-2. The launcher owns private per-attempt stdio to the separate `network=none`, zero-swap runner. No app Docker socket, process takeover, new listener or shared socket. Control plane, OAuth grants and database stay outside. Only controlled account and loopback BYOK fixtures with synthetic credentials; preserve pins, device and confinement validation.
-3. Qualify before prompt when feasible. The app rechecks exact original authority and binding and confirms durable intent before the only prompt-bearing frame. Bridge copies are memory-only; existing request storage is unchanged. No raw stdout/stderr, reply, grant or prompt diagnostics; only redacted statuses and bounded control metadata.
-4. **Proposal — framing:** versioned fixed header (type, fresh 128-bit attempt ID bound to claim and exact child, byte length), strict phase order, bounded deadlines and lengths (prompt ≤512 UTF-8 bytes). Reject wrong identity, duplicate, malformed, oversized or truncated frames; no resynchronization or retransmission. Runner rechecks confinement before its single send.
-5. Lost or uncertain ACK never replays; possible send is ambiguous. Launcher independently verifies the exact child and descendants retired; runner ACK, EOF or timeout cannot prove retirement. Unproven retirement or settlement keeps the fence across restart. Release only after positive retirement and confirmed same-attempt settlement; disclose authorized redacted status only.
+Keep the [Pending contract](../exec-plans/active/pending-dispatch.md#m-28--execute-a-newly-eligible-oauth-session-request) and [joined composition contract](../exec-plans/active/joined-runner.md#milestones): exact original authority, confirmed claim and intent, one prompt frame, independent retirement and no replay. [Joined evidence](../exec-plans/active/joined-runner.md#progress-log) is partial. [Production startup](../../src/server/start-oauth.ts) still refuses opt-in; restricted CAPI stays separate with no fallback.
 
 ### 29. Choose a theme and navigate Sessions
 
@@ -235,6 +232,15 @@ System (default), Light and Dark are available before and after sign-in. Remembe
 2. Share eight seconds through both bodies; ≤64 KiB/body, strict UTF-8/JSON. No redirects, retries, pagination or fallback. Require nonnegative safe-integer `total_count` and exactly `min(total_count,20)` rows; larger totals are valid. Reject inconsistencies, duplicate IDs, wrong row SHAs or invalid status/conclusion pairs.
 3. If evidence is absent or unavailable, return only the existing PR result while authorized. Otherwise add SHA and first-page counts: pending, completed-success, completed-other. Zero means no runs returned. No check names, provider URLs or raw diagnostics.
 4. Label **Partial check runs for observed head; head may have changed**. No second PR read. Omit external status contexts, reviews and rules; never infer green or merge-ready. Clear obsolete results on replacement, authority loss or navigation; ignore late responses.
+
+### 31. Recover a controlled run’s unconfirmed PR open
+
+**Controlled only.** A synthetic Alice run loses its open acknowledgment. After restart the harness either recovers that run’s exact stand-in PR or reports a blocker. This advances [target recovery](../target/design-v1.0.md#run-lifecycle-and-recovery), not the [Session PR UI](../target/ui-v1.0.md#pr-drop-down).
+
+1. Explicitly install fresh, verified empty disposable storage; refuse missing or incompatible catalogs. The harness supplies immutable synthetic context: durable run, original execution attempt, numeric author, Session, repository ID/name, source branch, base ref and fixture-expected head SHA. No browser/model input, existing provision or real credentials.
+2. Commit one immutable, versioned open intent per run with a server-generated correlation ID bound to that original attempt. Only the invocation that wins and confirms the insert may send the sole stand-in open call. Uncertain commit, existing intent or restart never authorizes a send. No database transaction spans transport.
+3. Accept an exact correlated acknowledgment. Otherwise, after restart the harness must win and confirm durable consumption of the sole reconciliation allowance on that exact intent/version before lookup. A crash or uncertain claim allows neither another lookup nor another open. The only lookup is a whitelisted read yielding a declared-complete all-state candidate set, ≤20 candidates, ≤64 KiB and ≤8 seconds; no redirects, pagination or retry. Require exactly one match on original correlation, numeric author, repository identities, refs and head SHA. Missing, changed, malformed, incomplete or ambiguous evidence blocks; never infer from branch, title or time alone.
+4. Conditionally settle the same intent version with the stand-in PR ID/number; one PR cannot attach to two runs. Read already-committed settlement locally, even after an uncertain acknowledgment. No relink, repeat open or continuation. Mark all outcomes synthetic; nothing proves actual build, test or push.
 
 ## Architecture invariants
 
@@ -258,6 +264,7 @@ Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) 
 - **A-29 — Joined offline proof.** On one exact candidate join real hosted worker, browser, PostgreSQL and offline runner under controlled egress; prove send ordering, privacy, retirement and durable fencing. Earlier split proofs do not count. No live source, credit or CAPI proof. See [Environments](../../AGENTS.md#environments).
 - **A-30 — Presentation is not authority.** Persist only theme; retain literal rendering and existing requests, authorization and dispatch restrictions. Text meets WCAG AA contrast in both themes.
 - **A-31 — Observation is not delivery authority.** No automatic fetch, backfill, repairs, persistence, dispatch, or repository writes. Status and link prove neither permission, association with a Session or request, nor CI or merge readiness.
+- **A-32 — Recovery cannot send.** Verify across restart and contention that only a confirmed new intent permits the stand-in open, and only confirmed consumption permits one recovery read. No product import, startup hook, route, scheduler, push, repair or merge.
 
 ## Open questions and risks
 
@@ -265,3 +272,4 @@ Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) 
 - **Composition unverified:** preflight must not consume a prompt; if the runner cannot separate qualification from prompt intake without weakening guards, report the blocker. Launcher uncertainty costs availability, not a bypass.
 - **Live activation unproven and out of scope.** Requires separate authorization, actual positive preflight for the exact candidate in a permitted rootless runtime, and already-admitted exact authority with actual explicit-only source proof. No mocks, policy changes, new profiles or consent to fill gaps. Uncertain fences can block across restart; no manual unfence.
 - **Retained risks.** Artifact screening is not a guarantee; no ingestion outside approved synthetic seeding. [Memory diagnostics](../exec-plans/active/memory-saves.md#progress-log) and [query timings](../exec-plans/active/memory-query.md#progress-log) do not prove artifact behavior. Target redaction/tools, broader queries, live gates and [simulation risks](../versions/design-v0.10.md#open-questions-and-risks) remain.
+- **Product authority unproven.** No activation until actual original-author execution, authorized tool use and tested/pushed head can be proved. The stand-in asserts no GitHub behavior; exact correlation and completeness for a future provider remain unproved.

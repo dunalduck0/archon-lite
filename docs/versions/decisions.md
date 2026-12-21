@@ -251,3 +251,11 @@
 | Show check names or aggregate counts? | Show bounded enum counts, not check names. Accept a nonnegative safe-integer total above 20 when the first page contains exactly `min(total_count, 20)` valid rows; any inconsistency makes evidence unavailable. No pagination. GitHub check runs omit external status contexts, reviews and rules; they do not prove CI green or merge readiness. |
 
 This design starts from published `2f90d96`. The [v0.30 controlled PR read](../exec-plans/active/pr-observation.md#progress-log) and the [v0.31 controlled joined pair](../exec-plans/active/joined-runner.md#progress-log) remain separate evidence; neither demonstrates v0.32 check-run behavior or live provider acceptance.
+
+## v0.33
+
+| Question | Arena proxy decision |
+|---|---|
+| What is approved from `90c4351`? | Design only: [controlled durable PR association and local readback](../design-docs/design.md#31-recover-a-controlled-runs-unconfirmed-pr-open) and scoped editorial cross-links. Explicit fresh disposable install and immutable synthetic fixture context only; no product startup, import or route, manual link, real GitHub write, new consent or existing live profile use. No implementation or publication approval. |
+| What happens after a lost open acknowledgment? | Consume the sole lookup allowance durably on the exact intent/version and confirm that claim before lookup. Crash or uncertainty cannot make another lookup or open eligible. Allow one exact, unique match in a declared-complete bounded candidate set; otherwise block. Already-committed settlement is readable locally. Actual provider correlation and completeness remain unproved. |
+| What will qualify the slice? | Real disposable PostgreSQL and the unchanged Windows localhost Edge regression on the same candidate. No new or live browser proof, effective fixture delivery or claim of actual build, test or push. |
