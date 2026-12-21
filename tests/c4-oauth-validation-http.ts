@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkServerIdentity } from 'node:tls';
 import test from 'node:test';
+import pg from 'pg';
 import { openOAuthGrantStore } from '../src/conversation/oauth-grant-store.ts';
 import { oauthAccountActor, openOAuthWorkspaceReads } from '../src/conversation/workspace-store.ts';
 import { createCopilotAccessRunner } from '../src/model/copilot-access.ts';
@@ -212,6 +213,254 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
       cursor = calls.length;
     };
     called(`account:${alice}`, `account:${bob}`);
+    const sessionsQueryPath = '/api/oauth/sessions/query';
+    const querySessions = (cookies = author, body: string | Buffer = '{"holder":"all"}',
+      extra?: Record<string, string>, url = sessionsQueryPath) => https(url, {
+      Cookie: cookies, Origin: oauthOrigin, 'Content-Type': 'application/json',
+      'Content-Length': Buffer.byteLength(body), ...extra,
+    }, 'POST', body);
+    await t.test('protected Sessions query returns only the authorized minimal projection', async () => {
+      const observed = await querySessions().done;
+      assert.equal(observed.status, 200);
+      assert.equal(observed.cache, 'private, no-store');
+      assert.deepEqual(observed.cookies, []);
+      assert.deepEqual(JSON.parse(observed.text), { results: [
+        { title: workspace.sessions[0].title, href: `/sessions/${sessionId}` },
+      ] });
+      assert.equal((await querySessions(peer, '{"holder":"me"}').done).text, '{"results":[]}');
+      called();
+    });
+    await t.test('Sessions query refuses invalid transport, bodies and binding without reads', async () => {
+      const body = '{"holder":"all"}';
+      const refused = async (result: ReturnType<typeof querySessions>, status: number, code: string) => {
+        const observed = await result.done;
+        assert.deepEqual([observed.status, observed.cache, observed.text, observed.cookies],
+          [status, 'private, no-store', JSON.stringify({ error: { code } }), []]);
+      };
+      for (const action of [
+        https(sessionsQueryPath, { Cookie: author }),
+        querySessions(author, body, {}, `${sessionsQueryPath}?holder=all`),
+      ]) await refused(action, 404, 'invalid_request');
+      const forbiddenHeaders: Record<string, string>[] = [
+        { Host: 'wrong.invalid' }, { Origin: 'https://wrong.invalid' }, { Forwarded: 'for=synthetic' },
+        { 'X-Forwarded-Host': 'synthetic' },
+      ];
+      for (const headers of forbiddenHeaders) await refused(querySessions(author, body, headers), 403, 'forbidden');
+      await refused(https(sessionsQueryPath, { Cookie: author }, 'POST'), 403, 'forbidden');
+      for (const action of [
+        https(sessionsQueryPath, { Cookie: author, Origin: oauthOrigin, 'Content-Type': 'application/json' }, 'POST'),
+        https(sessionsQueryPath, { Cookie: author, Origin: oauthOrigin, 'Content-Type': 'application/json',
+          'Transfer-Encoding': 'chunked' }, 'POST', body),
+        querySessions(author, body, { 'Content-Encoding': 'gzip' }),
+        querySessions(author, body, { 'Content-Type': 'application/json; charset=utf-8' }),
+      ]) await refused(action, 400, 'invalid_request');
+      const ambiguousLength = await https(sessionsQueryPath, [
+        'Host', new URL(oauthOrigin).host, 'Origin', oauthOrigin, 'Cookie', author,
+        'Content-Type', 'application/json', 'Content-Length', '16', 'Content-Length', '16',
+      ], 'POST', body).done;
+      assert.equal(ambiguousLength.status, 400); // Rejected by the HTTP parser before routing.
+      for (const input of ['', body.padEnd(129), Buffer.from([0xc3, 0x28]), '{"holder":', '{"holder":"other"}',
+        '{"holder":"me","other":null}', '{"holder":"all","ho\\u006cder":"me"}', '{}'])
+        await refused(querySessions(author, input), 400, 'invalid_request');
+      await refused(querySessions(''), 401, 'unauthorized');
+      await refused(querySessions(`${author}; ${a[2]}`), 401, 'unauthorized');
+      await refused(querySessions([a[0], b[1], b[2]].join('; ')), 403, 'session_query_denied');
+      assert.equal((await querySessions(author, body.padEnd(128)).done).status, 200);
+      called();
+    });
+    await t.test('Sessions query screens the entire bounded snapshot without writer or provider effects', async () => {
+      const actor = oauthAccountActor(alice);
+      const since = new Date().toISOString();
+      const title = '🐈'.repeat(120), sentinel = 'm25-private <b>literal</b>';
+      const safeIds = ['0', 'A', '_', 'a', ...Array.from({ length: 27 }, (_, i) => `z${i.toString().padStart(2, '0')}`)]
+        .map(prefix => prefix.padEnd(24, 'X'));
+      const insert = (id: string, value: string, claimant = actor) =>
+        query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)', [id, value, claimant]);
+      const remove = (id: string) => query('DELETE FROM public.c4_session WHERE id = $1', [id]);
+      const durableState = () => sql(settings, async connection => {
+        const tables = (await connection.query<{ name: string }>(`SELECT relname AS name FROM pg_class
+          WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND relname LIKE 'c4_%' ORDER BY relname`)).rows;
+        const state = [(await connection.query(`SELECT relname, oid, relkind FROM pg_class
+          WHERE relnamespace = 'public'::regnamespace ORDER BY relname`)).rows];
+        for (const { name } of tables) {
+          assert.match(name, /^c4_[a-z_]+$/);
+          state.push((await connection.query(`SELECT to_jsonb(t) FROM public.${name} t ORDER BY 1`)).rows);
+        }
+        for (const name of ['oauth_validation', 'oauth_pending']) {
+          state.push((await connection.query(`SELECT last_value, is_called FROM public.c4_${name}_ordinal_seq`)).rows);
+        }
+        return JSON.stringify(state);
+      });
+      type WireClient = { connectionParameters: { application_name?: string } };
+      const queryMethod = pg.Client.prototype.query;
+      const observedRead = async (verify: () => Promise<void>, expectedRows: number, snapshots: number) => {
+        const before = await durableState();
+        const projections: number[] = [];
+        let readerSnapshots = 0, writerCalls = 0;
+        pg.Client.prototype.query = new Proxy(queryMethod, {
+          apply(target, connection: WireClient, args) {
+            const name = connection.connectionParameters.application_name;
+            const result = Reflect.apply(target, connection, args);
+            if (name === 'c4-transcript-writer') writerCalls++;
+            if (name === 'c4-oauth-workspace-reader' && typeof args[0] === 'string') {
+              if (args[0] === 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY') readerSnapshots++;
+              if (args[0].includes('AS admitted') && args[0].includes('FROM public.c4_session'))
+                return Promise.resolve(result).then(value => {
+                  projections.push(value.rows.length);
+                  return value;
+                });
+            }
+            return result;
+          },
+        });
+        try { await verify(); } finally { pg.Client.prototype.query = queryMethod; }
+        assert.deepEqual(projections, [expectedRows, expectedRows]);
+        assert.equal(readerSnapshots, snapshots);
+        assert.equal(writerCalls, 0);
+        assert.ok(await durableState() === before, 'a Sessions query changed durable state');
+        assert.deepEqual(sent, []);
+        called();
+      };
+      const unavailable = async (cookies: string, holder: 'all' | 'me') => {
+        const observed = await querySessions(cookies, JSON.stringify({ holder })).done;
+        assert.deepEqual([observed.status, observed.text], [503, '{"error":{"code":"session_query_unavailable"}}']);
+      };
+      const refuseBoth = async () => {
+        await unavailable(author, 'all');
+        await unavailable(peer, 'me');
+      };
+      for (const id of safeIds) await insert(id, id === safeIds[0] ? title : sentinel);
+      await observedRead(async () => {
+        const result = await querySessions(peer).done;
+        assert.equal(result.status, 200);
+        const expected = [...safeIds, sessionId].sort().map(id => ({
+          title: id === sessionId ? workspace.sessions[0].title : id === safeIds[0] ? title : sentinel,
+          href: `/sessions/${id}`,
+        }));
+        assert.deepEqual(JSON.parse(result.text), { results: expected });
+        assert.equal((await querySessions(peer, '{"holder":"me"}').done).text, '{"results":[]}');
+      }, 32, 4);
+      const overflow = ['o'.repeat(24), 'p'.repeat(24)];
+      for (const id of overflow) await insert(id, sentinel);
+      await observedRead(refuseBoth, 33, 2);
+      for (const id of [...overflow, ...safeIds]) await remove(id);
+      const bad = 'v'.repeat(24);
+      for (const [id, value] of [[bad, '\t'], [bad, 'sk-' + 'k'.repeat(24)], ['ghp_' + 'k'.repeat(20), sentinel]]) {
+        await insert(id, value);
+        await observedRead(refuseBoth, 2, 2);
+        await remove(id);
+      }
+      await query(`INSERT INTO public.c4_membership VALUES (1,'github-01'),(1,'github-9007199254740992')`);
+      for (const claimant of ['github-01', 'github-9007199254740992']) {
+        await insert(bad, sentinel, claimant);
+        await observedRead(refuseBoth, 2, 2);
+        await remove(bad);
+      }
+      await query(`DELETE FROM public.c4_membership WHERE actor IN ('github-01','github-9007199254740992')`);
+      await sql(settings, async connection => {
+        await connection.query('BEGIN; SET LOCAL session_replication_role = replica');
+        await connection.query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)', [bad, sentinel, 'github-61']);
+        await connection.query('COMMIT');
+      });
+      await observedRead(refuseBoth, 2, 2);
+      await remove(bad);
+      await query(`ALTER TABLE public.c4_session DROP CONSTRAINT c4_session_title_check,
+        DROP CONSTRAINT c4_session_id_check`);
+      try {
+        for (const [id, value] of [['invalid-session-id', sentinel], [bad, '🐈'.repeat(121)], [bad, 'X'.repeat(121)]]) {
+          await insert(id, value);
+          await observedRead(refuseBoth, 2, 2);
+          await remove(id);
+        }
+      } finally {
+        await query(`ALTER TABLE public.c4_session ADD CONSTRAINT c4_session_title_check
+          CHECK (char_length(title) BETWEEN 1 AND 120 AND btrim(title) <> ''),
+          ADD CONSTRAINT c4_session_id_check CHECK (id ~ '^[A-Za-z0-9_-]{24}$')`);
+      }
+      const diagnostics = db.diagnostics(since);
+      assert.ok([sentinel, 'invalid-session-id', 'github-9007199254740992', 'sk-' + 'k'.repeat(24)]
+        .every(value => !diagnostics.includes(value)), 'database diagnostics disclosed a Sessions field');
+    });
+    const duringSessionsQuery = async (
+      action: () => ReturnType<typeof querySessions>,
+      change: (lock: pg.Client, pending: ReturnType<typeof querySessions>) => Promise<void>,
+    ) => sql(settings, async lock => {
+      await lock.query('BEGIN; LOCK TABLE public.c4_session IN ACCESS EXCLUSIVE MODE');
+      const pending = action();
+      void pending.done.catch(() => {});
+      try {
+        const signal = AbortSignal.timeout(1_750);
+        for (;;) {
+          const result = await query(`SELECT EXISTS (
+            SELECT FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+            WHERE a.application_name = 'c4-oauth-workspace-reader' AND l.relation = 'public.c4_session'::regclass
+            AND NOT l.granted AND l.mode = 'AccessShareLock') AS waiting`);
+          if (result.rows[0].waiting === true) break;
+          await delay(20, undefined, { signal });
+        }
+        await change(lock, pending);
+      } finally {
+        await lock.query('COMMIT');
+      }
+      return pending;
+    });
+    const refusedSessions = async (result: ReturnType<typeof querySessions>, status: number, code: string) => {
+      const observed = await result.done;
+      assert.deepEqual([observed.status, observed.text, observed.cache, observed.cookies],
+        [status, JSON.stringify({ error: { code } }), 'private, no-store', []]);
+    };
+    await t.test('Sessions authority is checked before projection and again even for empty results', async () => {
+      const since = new Date().toISOString();
+      const actor = oauthAccountActor(bob);
+      const readPeer = (holder: 'all' | 'me' = 'me') => querySessions(peer, JSON.stringify({ holder }));
+      const denied = (result: ReturnType<typeof querySessions>) => refusedSessions(result, 403, 'session_query_denied');
+      const unavailable = (result: ReturnType<typeof querySessions>) => refusedSessions(result, 503, 'session_query_unavailable');
+      const removeMember = async (lock: pg.Client) => {
+        await lock.query('DELETE FROM public.c4_membership WHERE actor = $1', [actor]);
+      };
+      const resetMember = () => query('INSERT INTO public.c4_membership VALUES (1,$1)', [actor]);
+      // Bad data would report unavailable if inspected. Static denial wins instead.
+      await query('INSERT INTO public.c4_session VALUES ($1,1,$2,$3)',
+        ['e'.repeat(24), 'sk-' + 'x'.repeat(22), oauthAccountActor(alice)]);
+      await query('DELETE FROM public.c4_membership WHERE actor = $1', [actor]);
+      try { await denied(readPeer()); } finally { await resetMember(); }
+      await query('DELETE FROM public.c4_session WHERE id = $1', ['e'.repeat(24)]);
+      for (const holder of ['all', 'me'] as const) {
+        await denied(await duringSessionsQuery(() => readPeer(holder), removeMember));
+        await resetMember();
+      }
+      const saved = (await query(`SELECT digest, account_id, expires_ms, verifier FROM public.c4_oauth_recovery
+        WHERE account_id = $1`, [bob])).rows;
+      assert.equal(saved.length, 1);
+      await denied(await duringSessionsQuery(readPeer, async () => {
+        await query('DELETE FROM public.c4_oauth_recovery WHERE account_id = $1', [bob]);
+      }));
+      for (const row of saved) await query('INSERT INTO public.c4_oauth_recovery VALUES ($1,$2,$3,$4)',
+        [row.digest, row.account_id, row.expires_ms, row.verifier]);
+      await denied(await duringSessionsQuery(() => readPeer('all'), async () => {
+        await query('UPDATE public.c4_oauth_grant SET generation = $1 WHERE account_id = $2', [randomUUID(), bob]);
+      }));
+      await query('UPDATE public.c4_oauth_grant SET generation = $1 WHERE account_id = $2', [second.generation, bob]);
+      await denied(await duringSessionsQuery(readPeer, async () => { offset = 300_001; }));
+      await denied(readPeer());
+      offset = 0;
+      const disconnected = await duringSessionsQuery(readPeer, async (_lock, pending) => {
+        pending.disconnect();
+        await assert.rejects(pending.done);
+      });
+      await assert.rejects(disconnected.done);
+      await duringSessionsQuery(readPeer, async (_lock, pending) => { await unavailable(pending); });
+      await query('ALTER TABLE public.c4_oauth_key_check RENAME TO c4_oauth_key_unreadable');
+      try { await unavailable(readPeer()); } finally {
+        await query('ALTER TABLE public.c4_oauth_key_unreadable RENAME TO c4_oauth_key_check');
+      }
+      await unavailable(querySessions(author, '{"holder":"me"}', { 'Content-Length': '128' }));
+      assert.equal((await readPeer().done).text, '{"results":[]}');
+      const diagnostics = db.diagnostics(since);
+      assert.ok(diagnostics.includes('canceling statement due to statement timeout'), 'real statement timeout must be observed');
+      assert.ok(!diagnostics.includes('sk-' + 'x'.repeat(22)) && !diagnostics.includes('{"holder":"me"}'));
+      called();
+    });
     const claim = `/api/sessions/${sessionId}/oauth-claim`;
     const holder = `/api/sessions/${sessionId}/oauth-holder`;
     const expectHolder = async (result: ReturnType<typeof get>, account: number) => {
@@ -905,6 +1154,13 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     await refusedSearch(search(searchCookies).done, 403);
     assert.equal((await get(pendingPath, searchCookies)).status, 403);
     called();
+    const filterGrant = await grants.commit(bob, token(bob));
+    const filterCookies = (await recover(filterGrant.secret)).join('; ');
+    called(`account:${bob}`);
+    await refusedSessions(await duringSessionsQuery(() => querySessions(filterCookies), async () => {
+      assert.equal((await post('/api/logout', filterCookies).done).status, 200);
+    }), 403, 'session_query_denied');
+    called();
     const active = await grants.commit(bob, token(bob));
     const activeCookies = await recover(active.secret);
     called(`account:${bob}`);
@@ -949,6 +1205,7 @@ test('real HTTPS protects search, submission, author lookup and shared durable s
     assert.equal((await post('/auth/device/recover', cookieHeader).done).text, '{"status":"denied"}');
     assert.equal((await post(metadata, cookieHeader).done).status, 401);
     await refusedSearch(search(cookieHeader).done, 401);
+    await refusedSessions(querySessions(cookieHeader), 401, 'unauthorized');
     claimRefused(await post(claim, cookieHeader).done, 401);
     claimRefused(await get(holder, cookieHeader), 401);
     assert.equal((await get(pendingPath, cookieHeader)).status, 401);

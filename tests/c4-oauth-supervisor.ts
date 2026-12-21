@@ -196,6 +196,8 @@ try {
     assert.ok(upgraded.stdout === 'Private OAuth Memory receipt upgrade confirmed.\n' && !upgraded.stderr);
     await sql(fixture.settings, async client => {
       await client.query('BEGIN');
+      await client.query('UPDATE public.c4_session SET title = $2 WHERE id = $1',
+        [sessionId, 'Shared Sessions <b>literal</b> 🐈']);
       await client.query(`INSERT INTO public.c4_turn VALUES (1,$1,1,$2,$3,$4,'complete',NULL,NULL,false)`,
         [sessionId, 'github-51274745', 'Shared passage [.*] <b>literal</b> 🐈', 'Shared passage reply']);
       await client.query(`INSERT INTO c4_oauth_memory.c4_note (workspace_id, creator, request_id, revision)
@@ -416,7 +418,7 @@ try {
     assert.ok(await snapshot() === before);
     await assertMemoryOnly([], memoryBefore);
     await put('memory-created-checked');
-    stage = 'explicit member Memory reads before the Claim';
+    stage = 'explicit member Sessions and Memory reads before the Claim';
     await waitFor('memory-before');
     assert.ok(await snapshot() === before);
     await assertMemoryOnly([], memoryBefore);
@@ -428,7 +430,7 @@ try {
     assert.deepEqual(await validations(), []);
     assert.deepEqual(await pending(), expectedPending('pending', '1'));
     assert.deepEqual(app.lines(), admissionCalls);
-    stage = 'explicit member Memory reads after the Claim';
+    stage = 'explicit member Sessions and Memory reads after the Claim';
     const afterClaim = await snapshot();
     await put('claim-checked');
     await waitFor('memory-after');

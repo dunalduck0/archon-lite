@@ -189,3 +189,11 @@
 | Expose arbitrary author selectors? | Offer All/My only in the browser. Preserve legacy exact creator requests at the API boundary, mutually exclusive with the new author selector. |
 | Filter before validating stored heads? | No. Validate the entire bounded snapshot before author, text or cursor selection. Refuse unsafe rows, overflow or incomplete reads without partial results. |
 | Approve implementation and publication? | Yes, for controlled read-only behavior. Local exact-candidate evidence is not hosted CI or a release. |
+
+## v0.25
+
+| Question | Arena proxy decision |
+|---|---|
+| Which structured Session fact can be used now? | Only the recorded holder. Repository bindings belong to requests/runs, and the Session does not retain authoritative date, status or an unclaimed state. |
+| Should a holder filter narrow authority? | No. Return screened protected links to members; filter only after whole-result validation. Keep literal search separate. |
+| Approve implementation and publication? | Yes, for this read-only controlled slice, not target-level query parity or release. |

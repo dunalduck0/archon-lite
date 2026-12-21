@@ -51,6 +51,22 @@
         <button id="memory-check" type="button" hidden>Check my save</button>
         <div id="memory-results"></div>
       </section>
+      <button id="open-session-query" type="button" aria-controls="session-query" hidden>Filter Sessions by holder</button>
+      <section id="session-query" aria-labelledby="session-query-heading" hidden>
+        <h3 id="session-query-heading">Filter Sessions by holder</h3>
+        <button id="close-session-query" type="button">Close Session filter</button>
+        <p>Holder results reflect the last Apply. Apply again to check for Claims.</p>
+        <form id="session-query-form" autocomplete="off">
+          <label for="session-holder-filter">Holder</label>
+          <select id="session-holder-filter">
+            <option value="all">All Sessions</option>
+            <option value="me">Held by me</option>
+          </select>
+          <button type="submit">Apply Session filter</button>
+        </form>
+        <p id="session-query-status" role="status"></p>
+        <ul id="session-query-results" aria-label="Sessions by holder"></ul>
+      </section>
       <form id="session-search" autocomplete="off" hidden>
         <label for="search-query">Search retained Sessions</label>
         <input id="search-query" type="text" maxlength="1024" required>

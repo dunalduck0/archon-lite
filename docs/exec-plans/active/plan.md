@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** [Query OAuth Workspace Memory](../../design-docs/design.md#24-query-oauth-workspace-memory) on controlled v0.23. A member can list their own entries without search text and distinguish no matches from an unsafe or incomplete read.
+**Goal:** [Query retained OAuth Sessions](../../design-docs/design.md#25-query-retained-oauth-sessions) on frozen controlled v0.24. Members can find turns they hold without search text. Holder does not confer read access.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [controlled query checks](memory-query.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [controlled Sessions query checks](session-query.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -88,6 +88,9 @@ flowchart TD
   subgraph Query["Round 2 · controlled Memory query"]
     M24["M-24 Query OAuth Workspace Memory"]
   end
+  subgraph SessionQuery["Round 2 · controlled Sessions query"]
+    M25["M-25 Query retained OAuth Sessions"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -131,7 +134,8 @@ flowchart TD
 - M-21 — [Fence the fixed one-shot and fixed queue](fixed-fence.md#milestones), [controlled evidence only](fixed-fence.md#progress-log), review and named CI unresolved. No milestone prerequisites.
 - M-22 — [Read OAuth Workspace Memory](workspace-memory.md#milestones), [controlled evidence only](workspace-memory.md#progress-log), review and named CI unresolved. No milestone prerequisites.
 - M-23 — [Create or revise an OAuth Workspace Memory note](memory-saves.md#milestones), [controlled evidence only](memory-saves.md#progress-log), simplification review blocked. No milestone prerequisites.
-- M-24 — [Query OAuth Workspace Memory](memory-query.md#milestones), planned independently on frozen controlled v0.23. No milestone prerequisites.
+- M-24 — [Query OAuth Workspace Memory](memory-query.md#milestones), [controlled evidence only](memory-query.md#progress-log). No milestone prerequisites.
+- M-25 — [Query retained OAuth Sessions](session-query.md#milestones), planned on frozen controlled v0.24. No milestone prerequisites.
 
 ## Progress log
 
@@ -178,3 +182,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-21 controlled evidence and independent M-22. Prior holds unchanged; no execution authorized.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-22 controlled evidence and independent M-23. Earlier holds unchanged; approval covers design and planning only.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-23 controlled evidence and independent M-24. Design and map approved; no implementation approval or change to earlier holds.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-24 evidence and independent M-25. Proxy approved the saved flow 25 scope, not implementation or broader target parity. Earlier holds unchanged.

@@ -288,9 +288,11 @@ export async function requireOAuthWorkspace(connection: Pick<Writer, 'query'>) {
 
 const searchLimits = { sessions: 32, turns: 512, fieldBytes: 8192, results: 20, excerpt: 160 };
 // Only bounded fields cross the database boundary, even in a non-UTF8 database.
-const searchField = (field: 'title' | 'prompt' | 'reply') =>
-  `CASE WHEN octet_length(${field}) <= ${searchLimits.fieldBytes * 4}
-    THEN CASE WHEN octet_length(convert_to(${field}, 'UTF8')) <= ${searchLimits.fieldBytes} THEN ${field} END END AS ${field}`;
+const boundedField = (field: 'id' | 'claimant' | 'title' | 'prompt' | 'reply', bytes: number) =>
+  `CASE WHEN octet_length(${field}) <= ${bytes * 4}
+    THEN CASE WHEN octet_length(convert_to(${field}, 'UTF8')) <= ${bytes} THEN ${field} END END AS ${field}`;
+const searchField = (field: 'title' | 'prompt' | 'reply') => boundedField(field, searchLimits.fieldBytes);
+export type SessionHolder = 'all' | 'me';
 
 type MemoryAuthority = {
   actor: string;
@@ -328,6 +330,18 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
     const current = () => expires !== undefined && Date.now() < expires && fresh();
     if (current()) return { actor, generation, current };
   }
+  function readAuthorized<T>(authority: MemoryAuthority, withinDeadline: () => void,
+    project: (connection: Pick<Writer, 'query'>, actor: string) => Promise<T>) {
+    return readOnly(async connection => {
+      withinDeadline();
+      const verified = await verifyMemory(connection, authority);
+      withinDeadline();
+      if (!verified?.current()) return;
+      const value = await project(connection, verified.actor);
+      withinDeadline();
+      if (verified.current()) return { verified, value };
+    });
+  }
   await readOnly(async () => {});
   const summaries = `SELECT ${sessionColumns} FROM public.c4_session s WHERE s.workspace_id = 1 AND ${member}`;
   return {
@@ -335,17 +349,34 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
       return readOnly(connection => isWorkspaceMember(connection, actor));
     },
     memory(authority: MemoryAuthority, operation: MemoryAction | MemoryReconcile | null, withinDeadline: () => void) {
-      return readOnly(async connection => {
-        withinDeadline();
-        const verified = await verifyMemory(connection, authority);
-        withinDeadline();
-        if (!verified?.current()) return;
+      return readAuthorized(authority, withinDeadline, async (connection, actor) => {
         // A disclosure check verifies authority without reopening note storage.
-        if (operation === null) return { verified, value: null };
-        const value = operation.kind === 'reconcile' ? await reconcileOAuthMemory(connection, verified.actor, operation)
-          : await readOAuthMemory(connection, operation, verified.actor, withinDeadline);
-        withinDeadline();
-        if (verified.current()) return { verified, value };
+        if (operation === null) return null;
+        return operation.kind === 'reconcile' ? reconcileOAuthMemory(connection, actor, operation)
+          : readOAuthMemory(connection, operation, actor, withinDeadline);
+      });
+    },
+    querySessions(authority: MemoryAuthority, holder: SessionHolder | null, withinDeadline: () => void) {
+      return readAuthorized(authority, withinDeadline, async (connection, actor) => {
+        if (holder === null) return null; // Independent disclosure check; no Session access.
+        const { rows } = await connection.query<{
+          id: string | null; title: string | null; claimant: string | null; admitted: boolean;
+        }>(`SELECT ${boundedField('id', 24)}, ${boundedField('title', 480)}, ${boundedField('claimant', 23)},
+          EXISTS (SELECT FROM public.c4_membership m WHERE (m.workspace_id, m.actor) = (s.workspace_id, s.claimant)) AS admitted
+          FROM (SELECT id, title, claimant, workspace_id FROM public.c4_session WHERE workspace_id = 1 LIMIT 33) s
+          ORDER BY s.id COLLATE "C"`);
+        if (rows.length > 32) throw workspaceUnavailable();
+        const screened: { claimant: string; title: string; href: string }[] = [];
+        for (const { id, title, claimant, admitted } of rows) {
+          withinDeadline();
+          if (!id || id.length !== 24 || !sessionIdPattern.test(id) || !title ||
+              !validTranscriptText(title) || Array.from(title).length > 120 || hasSecret({ title, body: id }) ||
+              admitted !== true || !claimant || !/^github-[1-9]\d{0,15}$/.test(claimant) ||
+              oauthAccountActor(Number(claimant.slice(7))) !== claimant) throw workspaceUnavailable();
+          screened.push({ claimant, title, href: `/sessions/${id}` });
+        }
+        return { results: screened.filter(row => holder === 'all' || row.claimant === actor)
+          .map(({ title, href }) => ({ title, href })) };
       });
     },
     list(actor: string) {

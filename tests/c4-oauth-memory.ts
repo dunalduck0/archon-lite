@@ -22,7 +22,7 @@ import { withWriterAckFault } from './c4-postgres-ack.ts';
 const alice = 51274745;
 const bob = 371530974;
 const offRoster = 314;
-const baseline = '115 files: e5484cf3bf407d208029c91978e9c607f8a276a9b3d748f9a9f0d8207d95f00f';
+const baseline = '115 files: d12c5424d3d15b39f4dd544ca0b2e3b5d335f177662dacb4c01d45c223ea5266';
 const memory = '/api/oauth/memory/';
 const checkedCatalog = (settings: Parameters<typeof sql>[0]) => sql(settings, async client => {
   await client.query('SET search_path = pg_catalog');
@@ -504,11 +504,15 @@ test('install and read OAuth Memory from the frozen note-free provision', { time
         await expect(read('list'), 503, 'memory_unavailable');
         const frozen = await import(pathToFileURL(join(cwd, 'src/conversation/note-store.ts')).href) as
           typeof import('../src/conversation/note-store.ts');
-        assert.equal(frozen.decodeMemoryInput('list', Buffer.from('{"author":"all"}')), undefined);
-        assert.deepEqual(await sql(db.settings, async client => {
-          await client.query('BEGIN READ ONLY; SET LOCAL search_path = pg_catalog');
-          return frozen.readOAuthMemory(client, { kind: 'list', creator: actor(alice), before: null }, actor(alice));
-        }), front, 'frozen projection hides an invalid head outside the legacy filter');
+        assert.equal(frozen.decodeMemoryInput('list', Buffer.from('{"author":"all"}'))?.kind, 'list');
+        for (const selector of [{ author: 'me' }, { creator: actor(alice) }]) {
+          const operation = frozen.decodeMemoryInput('list', Buffer.from(JSON.stringify(selector)));
+          assert.ok(operation?.kind === 'list');
+          await assert.rejects(sql(db.settings, async client => {
+            await client.query('BEGIN READ ONLY; SET LOCAL search_path = pg_catalog');
+            return frozen.readOAuthMemory(client, operation, actor(alice));
+          }));
+        }
         for (const selector of [{ author: 'me' }, { creator: actor(alice) }, { text: 'not present' }, { before: 2 }])
           await expect(read('list', a, JSON.stringify(selector)), 503, 'memory_unavailable');
         await query(`DELETE FROM c4_oauth_memory.c4_note_revision WHERE actor = 'legacy-test';

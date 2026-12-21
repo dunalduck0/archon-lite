@@ -70,7 +70,7 @@ test('explicit provisioning seeds exactly one shared Session and refuses reiniti
 
     await t.test('both numeric actors read only the shared provision; current membership and marker are required', async () => {
       const workspace = await openOAuthWorkspaceReads(settings);
-      assert.deepEqual(Object.keys(workspace).sort(), ['isMember', 'list', 'memory', 'read', 'search']);
+      assert.deepEqual(Object.keys(workspace).sort(), ['isMember', 'list', 'memory', 'querySessions', 'read', 'search']);
       const id: string = before.sessions[0].id;
       for (const actor of [`github-${alice}`, `github-${bob}`]) {
         assert.equal(await workspace.isMember(actor), true);

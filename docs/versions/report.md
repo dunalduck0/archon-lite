@@ -181,3 +181,11 @@
 - **Adds:** Workspace members can filter current notes by All/My and optional literal text. The existing creator API stays compatible. The app validates the bounded snapshot before filtering or paging and refuses unsafe or incomplete results.
 - **Verification:** The [115-input candidate](../exec-plans/active/memory-query.md#progress-log) passed both package gates and actual Ubuntu PostgreSQL tests, including 1,000 maximum-byte heads with 50 revisions each, overflow and deadline refusal. The bounded pinned Windows Edge pair passed after two test-harness corrections; disposable resources were removed. No live provider calls.
 - **Deferred:** Model-facing queries, hosted CI evidence, independent review and live acceptance.
+
+## v0.25 — Structured OAuth Sessions query (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 05:22–05:45 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#25-query-retained-oauth-sessions) (2,957 words) and [M-25](../exec-plans/active/session-query.md) (1,750 words); release snapshots deferred.
+- **Adds:** Explicit All Sessions and Held by me filters, separate from literal search. Results use the currently recorded holder; filtering does not restrict members' right to open a shared Session. No inferred repository, date or run status.
+- **Verification:** The [115-input candidate](../exec-plans/active/session-query.md#progress-log) passed both package gates, actual Ubuntu PostgreSQL regressions and two-profile pinned Windows Edge. The pair covered Claim handoff, protected nonholder navigation, and suppression of stale results. Disposable resources were removed; pre-existing resources were left alone.
+- **Deferred:** Repository/date/status queries, model-facing queries, hosted CI evidence, independent review and live acceptance.

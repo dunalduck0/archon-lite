@@ -4,7 +4,9 @@ import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { selectHostedMode } from '../src/server/hosted-config.ts';
+import { listenConversation } from '../src/server/http.ts';
 import { oauthAdmission, oauthCookies } from '../src/server/oauth-admission.ts';
+import { decodeSessionHolder } from '../src/server/oauth-http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { checkRepositoryMetadata } from '../src/server/oauth-repository-metadata.ts';
 
@@ -13,6 +15,27 @@ const alice = 51274745;
 const bob = 371530974;
 const device = { userCode: 'TEST-CODE', deviceCode: 'fixture-only', interval: 1000, lifetime: 60_000 };
 const synthetic = 'synthetic_oauth_response';
+
+test('Session holder envelope is one decoded JSON pair within 128 UTF-8 bytes', () => {
+  const all = '{"holder":"all"}';
+  for (const [body, scope] of [[all.padEnd(128), 'all'], [String.raw`{"ho\u006cder":"m\u0065"}`, 'me']])
+    assert.equal(decodeSessionHolder(Buffer.from(body)), scope);
+  for (const body of [all.padEnd(129), '\ufeff' + all, '{}', '[]', '{"holder":"peer"}', '{"holder":null}',
+    '{"holder":"all","actor":"me"}', '{"holder":"all","holder":"me"}',
+    String.raw`{"holder":"all","ho\u006cder":"me"}`, Buffer.from([0xc3, 0x28])])
+    assert.equal(decodeSessionHolder(Buffer.from(body)), undefined);
+});
+
+test('localhost exposes neither the OAuth holder filter nor its endpoint', async () => {
+  const app = await listenConversation();
+  try {
+    assert.doesNotMatch(await (await fetch(app.origin)).text(), /Filter Sessions by holder|session-holder-filter/);
+    const response = await fetch(`${app.origin}/api/oauth/sessions/query`, {
+      method: 'POST', headers: { origin: app.origin, 'Content-Type': 'application/json' }, body: '{"holder":"all"}',
+    });
+    assert.equal(response.status, 404);
+  } finally { await app.close(); }
+});
 
 test('repository transport has one fixed GET and projects only the four permitted labels', async () => {
   const binding = { repositoryId: 123, repository: 'fixture/repo' };
@@ -281,6 +304,9 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     return { button: field('copilot-access'), metadata: field('repository-metadata'),
       search: field('session-search'), query: field('search-query'), results: field('search-results'),
       searchStatus: field('search-status'),
+      sessionQueryOpen: field('open-session-query'), sessionQuery: field('session-query'),
+      sessionQueryResults: field('session-query-results'), sessionQueryForm: field('session-query-form'),
+      sessionQueryClose: field('close-session-query'), sessionQueryFilter: field('session-holder-filter'),
       openMemory: field('open-memory'), memoryPanel: field('workspace-memory'), memoryStatus: field('memory-status'),
       memoryResults: field('memory-results'), memoryCreate: field('memory-create'), memoryForm: field('memory-edit'),
       memoryTitle: field('memory-title'), memoryBody: field('memory-body'), memoryWrite,
@@ -532,6 +558,25 @@ test('only an authorized detail exposes the opt-in action and the browser discar
   assert.equal(searchView.searchStatus.textContent, '');
   searchView.logout.resolve(Response.json({ ok: true }));
   await signingOut;
+
+  const holderView = await page('/', true);
+  assert.equal(view.sessionQueryOpen.hidden, true);
+  assert.equal(holderView.sessionQueryOpen.hidden, false);
+  holderView.sessionQueryOpen.click();
+  assert.deepEqual(holderView.calls.map(call => call.path), ['/api/sessions']);
+  holderView.sessionQueryFilter.value = 'all';
+  const applying = holderView.sessionQueryForm.click({ preventDefault() {} });
+  assert.deepEqual(holderView.calls.map(call => call.path), ['/api/sessions', '/api/oauth/sessions/query']);
+  assert.equal(holderView.calls[1].options.body, '{"holder":"all"}');
+  holderView.sessionQueryFilter.value = 'me';
+  holderView.sessionQueryFilter.click();
+  holderView.reply.resolve(Response.json({ results: [{ title: 'obsolete', href: detail }] }));
+  await applying;
+  assert.equal(holderView.calls[1].options.signal.aborted, true);
+  assert.deepEqual(holderView.sessionQueryResults.children, []);
+  holderView.sessionQueryClose.click();
+  assert.equal(holderView.sessionQuery.hidden, true);
+  assert.equal(holderView.sessionQueryFilter.value, 'all');
 });
 
 test('OAuth code copy follows the visible code and never lets stale results replace the current notice', async () => {

@@ -33,6 +33,12 @@ const searchQuery = field('search-query');
 const searchStatus = field('search-status');
 const searchResults = field('search-results');
 let searchAttempt;
+const sessionQueryOpen = field('open-session-query');
+const sessionQueryPanel = field('session-query');
+const sessionQueryFilter = field('session-holder-filter');
+const sessionQueryStatus = field('session-query-status');
+const sessionQueryResults = field('session-query-results');
+let sessionQueryAttempt;
 const memoryPanel = field('workspace-memory');
 const memoryOpen = field('open-memory');
 const memoryResults = field('memory-results');
@@ -146,6 +152,7 @@ async function load() {
     field('validation').hidden = false;
   } else {
     searchForm.hidden = false;
+    sessionQueryOpen.hidden = false;
     memoryOpen.hidden = false;
     for (const session of data) {
       const item = document.createElement('li');
@@ -167,6 +174,8 @@ function leave() {
   clearValidation();
   clearMetadata();
   clearSearch();
+  closeSessionQuery();
+  sessionQueryOpen.hidden = true;
   clearMemory();
   memoryOpen.hidden = true;
   clearClaim();
@@ -591,6 +600,64 @@ recordPending.addEventListener('click', () => submitPending(false));
 checkPending.addEventListener('click', () => submitPending(true));
 checkRequestStatus.addEventListener('click', () => controlRequest('status'));
 field('refresh-pending').addEventListener('click', () => refreshPending());
+
+function resetSessionQuery() {
+  sessionQueryAttempt?.abort();
+  sessionQueryAttempt = undefined;
+  sessionQueryResults.textContent = '';
+  sessionQueryStatus.textContent = '';
+}
+
+function closeSessionQuery() {
+  resetSessionQuery();
+  sessionQueryFilter.value = 'all';
+  sessionQueryPanel.hidden = true;
+}
+
+sessionQueryOpen.addEventListener('click', () => {
+  if (!sessionQueryOpen.hidden) sessionQueryPanel.hidden = false;
+});
+field('close-session-query').addEventListener('click', closeSessionQuery);
+sessionQueryFilter.addEventListener('change', resetSessionQuery);
+field('session-query-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if (sessionQueryPanel.hidden) return;
+  resetSessionQuery();
+  const holder = sessionQueryFilter.value;
+  if (holder !== 'all' && holder !== 'me') return;
+  const attempt = sessionQueryAttempt = new AbortController();
+  sessionQueryStatus.textContent = 'Reading Sessions…';
+  try {
+    const { status, body } = await request('/api/oauth/sessions/query', {
+      ...post, headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ holder }), signal: attempt.signal,
+    });
+    if (sessionQueryAttempt !== attempt) return;
+    if (status === 401 || status === 403) {
+      sessionQueryStatus.textContent = 'Session filter denied.';
+      return;
+    }
+    const results = body?.results;
+    if (status !== 200 || !Array.isArray(results) || results.length > 32 || !results.every(item =>
+      typeof item?.title === 'string' && item.title.trim() && Array.from(item.title).length <= 120 &&
+      typeof item.href === 'string' && item.href.length === 34 && /^\/sessions\/[A-Za-z0-9_-]{24}$/.test(item.href)))
+      throw new Error('Session filter unavailable');
+    for (const { href, title } of results) {
+      const item = document.createElement('li');
+      const link = document.createElement('a');
+      link.href = href;
+      link.textContent = title;
+      item.append(link);
+      sessionQueryResults.append(item);
+    }
+    sessionQueryStatus.textContent = results.length ? 'Session filter applied.' : 'No Sessions match.';
+  } catch {
+    if (sessionQueryAttempt === attempt) {
+      sessionQueryResults.textContent = '';
+      sessionQueryStatus.textContent = 'Session filter unavailable.';
+    }
+  }
+});
 
 function resetSearch() {
   searchAttempt?.abort();

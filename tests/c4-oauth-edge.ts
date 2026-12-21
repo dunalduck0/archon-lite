@@ -333,6 +333,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   const counts = people.map(() => ({ starts: 0, submits: 0, recovers: 0, external: 0, metadata: 0, searches: 0 }));
   const claims = people.map(() => ({ posts: 0, reads: 0 }));
   const searchPath = '/api/sessions/search';
+  const sessionQueryPath = '/api/oauth/sessions/query';
   const metadataButton = (page: Page) => page.getByRole('button', { name: 'Check repository metadata', exact: true });
   const metadataResult = (page: Page) => page.locator('#metadata-result');
   let id: string | undefined;
@@ -456,6 +457,40 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   };
   await Promise.all([visit(a, '/'), visit(b, '/')]);
   await Promise.all([searchBox(a).waitFor(), searchBox(b).waitFor()]);
+  const filterTitle = 'Shared Sessions <b>literal</b> 🐈';
+  const filterPanel = (page: Page) => page.locator('#session-query');
+  const filterOpen = (page: Page) => page.getByRole('button', { name: 'Filter Sessions by holder', exact: true });
+  const filterClose = (page: Page) => page.getByRole('button', { name: 'Close Session filter', exact: true });
+  const filterScope = (page: Page) => page.getByLabel('Holder', { exact: true });
+  const filterApply = (page: Page) => page.getByRole('button', { name: 'Apply Session filter', exact: true });
+  const filterLinks = (page: Page) => page.locator('#session-query-results a');
+  const filterRequests = people.map(() => [] as unknown[]);
+  for (const [i, { context }] of people.entries()) context.on('request', request => {
+    if (request.url() === `${origin}${sessionQueryPath}`) filterRequests[i].push(request.postDataJSON());
+  });
+  const applyFilter = async (page: Page, scope: 'all' | 'me', matches: boolean) => {
+    if (await filterScope(page).inputValue() !== scope) {
+      await filterScope(page).selectOption(scope);
+      assert.equal(await filterLinks(page).count(), 0);
+    }
+    const [response] = await Promise.all([
+      page.waitForResponse(item => item.url() === `${origin}${sessionQueryPath}`, { timeout: 8_000 }),
+      filterApply(page).click(),
+    ]);
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()['cache-control'], 'private, no-store');
+    assert.equal(response.request().method(), 'POST');
+    assert.deepEqual(response.request().postDataJSON(), { holder: scope });
+    assert.deepEqual(await response.json(), { results: matches ? [{ title: filterTitle, href: detail }] : [] });
+    await result(page, matches ? 'Session filter applied.' : 'No Sessions match.');
+    assert.deepEqual(await filterLinks(page).allTextContents(), matches ? [filterTitle] : []);
+    assert.equal(await filterLinks(page).locator('b').count(), 0);
+    assert.equal(page.url(), `${origin}/`);
+  };
+  stage = 'explicit holder filters separate from literal search';
+  await Promise.all([filterOpen(a).click(), filterOpen(b).click()]);
+  assert.deepEqual(filterRequests, [[], []]);
+  await Promise.all([applyFilter(a, 'all', true), applyFilter(b, 'all', true)]);
   await searchBox(a).fill('Shared passage');
   assert.ok(counts.every(count => count.searches === 0));
   assert.equal(await searchBox(b).inputValue(), '');
@@ -463,12 +498,15 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await submitSearch(a, 'Shared passage', [literal, 'Shared passage reply']);
   assert.equal(await hits(b).count(), 0);
   await submitSearch(b, '[.*]', [literal]);
+  assert.deepEqual(await filterLinks(a).allTextContents(), [filterTitle]);
+  assert.deepEqual(await filterLinks(b).allTextContents(), [filterTitle]);
   assert.equal(await searchBox(a).inputValue(), 'Shared passage');
   assert.deepEqual(await hits(a).allTextContents(), [literal, 'Shared passage reply']);
   await submitSearch(a, 'shared passage', []);
-  await hits(b).first().click();
+  await filterLinks(b).first().click();
   await b.waitForURL(`${origin}${detail}`);
   assert.equal((await read(b, `/api${detail}`)).viewer, people[1].actor);
+  assert.ok(!await filterOpen(b).isVisible());
   await visit(a, detail);
   await visible(a, '#viewer');
 
@@ -607,6 +645,13 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
       return left;
     } finally { await Promise.all(pages.map(page => page.close())); }
   };
+  const filterPages = await Promise.all([aContext.newPage(), bContext.newPage()]);
+  stage = 'snapshot-relative holder filters before Claim';
+  await Promise.all(filterPages.map(async (page, index) => {
+    await visit(page, '/');
+    await filterOpen(page).click();
+    await applyFilter(page, 'me', index === 0);
+  }));
   const beforeMemory = await memoryReads('before');
   await send('memory-before');
   await waitFor('memory-before-checked', 8_000);
@@ -695,6 +740,53 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.deepEqual(claims, [{ posts: 0, reads: 1 }, { posts: 1, reads: 1 }], 'readback must not resend');
   await send('claim-transferred');
   await waitFor('claim-checked', 8_000);
+  stage = 'Claim handoff and explicit holder reapplication';
+  const [aliceFilter, bobFilter] = filterPages;
+  assert.deepEqual(await aliceFilter.locator('#session-query-results a').allTextContents(), [filterTitle]);
+  assert.equal(await bobFilter.locator('#session-query-results a').count(), 0);
+  assert.deepEqual(filterRequests, [[{ holder: 'all' }, { holder: 'me' }], [{ holder: 'all' }, { holder: 'me' }]]);
+  await Promise.all([applyFilter(aliceFilter, 'me', false), applyFilter(bobFilter, 'me', true)]);
+  await Promise.all([applyFilter(aliceFilter, 'all', true), applyFilter(bobFilter, 'all', true)]);
+  stage = 'delayed Sessions response cannot repopulate changed or closed filters';
+  const pauseSessionResponse = async (page: Page, action: () => Promise<void>, drop = false) => {
+    const cdp = await page.context().newCDPSession(page);
+    const held = Promise.withResolvers<string>();
+    let requestId: string | undefined;
+    cdp.on('Fetch.requestPaused', async event => {
+      if (!requestId && event.request.method === 'POST' && event.responseStatusCode === 200) {
+        requestId = event.requestId;
+        held.resolve(requestId);
+      } else {
+        await cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
+      }
+    });
+    try {
+      await cdp.send('Fetch.enable', { patterns: [{ urlPattern: `${origin}${sessionQueryPath}`, requestStage: 'Response' }] });
+      await filterApply(page).click();
+      const request = await Promise.race([held.promise,
+        delay(4_000, undefined, { ref: false }).then(() => assert.fail('Sessions response was not held'))]);
+      if (drop) await cdp.send('Fetch.failRequest', { requestId: request, errorReason: 'Failed' });
+      await action();
+    } finally {
+      if (requestId && !drop) await cdp.send('Fetch.continueRequest', { requestId }).catch(() => {});
+      await cdp.detach();
+    }
+  };
+  await pauseSessionResponse(aliceFilter, () => applyFilter(aliceFilter, 'me', false));
+  assert.equal(await filterLinks(aliceFilter).count(), 0);
+  await pauseSessionResponse(bobFilter, () => filterClose(bobFilter).click());
+  assert.ok(!await filterPanel(bobFilter).isVisible());
+  assert.equal(await filterLinks(bobFilter).count(), 0);
+  await filterOpen(bobFilter).click();
+  assert.equal(await filterScope(bobFilter).inputValue(), 'all');
+  await pauseSessionResponse(bobFilter, async () => {
+    await result(bobFilter, 'Session filter unavailable.');
+    assert.equal(await filterLinks(bobFilter).count(), 0);
+  }, true);
+  for (const page of filterPages) {
+    assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+    await page.close();
+  }
   assert.ok(JSON.stringify(await memoryReads('after')) === JSON.stringify(beforeMemory));
   await send('memory-after');
   await waitFor('memory-after-checked', 8_000);
@@ -1068,7 +1160,23 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await controlButton(a, 'Stop').click();
   await result(a, 'Change not confirmed. Check request status; do not resend.');
   await protectedCheck(a, 'stopped', '4');
-  await signOut(a, aContext);
+  stage = 'logout clears a delayed Sessions query and denies stale navigation';
+  const [logoutFilter, staleFilter] = await Promise.all([aContext.newPage(), aContext.newPage()]);
+  try {
+    await Promise.all([logoutFilter, staleFilter].map(async page => {
+      await visit(page, '/');
+      await filterOpen(page).click();
+      await applyFilter(page, 'all', true);
+    }));
+    await pauseSessionResponse(logoutFilter, () => signOut(logoutFilter, aContext));
+    assert.ok(!await filterOpen(logoutFilter).isVisible());
+    assert.equal(await filterLinks(logoutFilter).count(), 0);
+    await filterApply(staleFilter).click();
+    await result(staleFilter, 'Session filter denied.');
+    assert.equal(await filterLinks(staleFilter).count(), 0);
+    await signInPage(staleFilter, detail);
+    assert.equal((await read(staleFilter, `/api${detail}`)).status, 401);
+  } finally { await Promise.all([logoutFilter, staleFilter].map(page => page.close())); }
   assert.equal(await searchBox(a).isVisible(), false);
   assert.equal((await statusRequest(a)).status, 401);
   assert.deepEqual(await statusRequest(b), { status: 200, text: '{"status":"stopped","version":"4"}' });
