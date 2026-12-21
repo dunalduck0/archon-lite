@@ -71,7 +71,7 @@ npm run remote -- db test       # npm run test:pg in the deployed ~/arena/c1/app
 
 ## GitHub sign-in over HTTPS on Ubuntu (v0.4, device flow since v0.5)
 
-`npm run deploy` serves https://192.168.1.55:4143 with GitHub sign-in, in place of the v0.3 plain-HTTP service on port 4110 (4110 must be closed afterwards or the deploy fails). Since v0.5 the sign-in is GitHub's device flow: the host needs `openssl` only, never a `gh` login, client secret or token file. After `db up` and before it stops anything, the deploy prepares the host; any failure here stops the deploy with one line and leaves the app link and the running service as they were:
+`npm run deploy` serves https://192.168.1.55:4143 with GitHub sign-in, in place of the v0.3 plain-HTTP service on port 4110 (4110 must be closed afterwards or the deploy fails). Since v0.5 the sign-in is GitHub's device flow: the host needs `openssl` only, never a `gh` login, client secret or token file. After `db up` and before it stops anything, the deploy prepares the host; a preflight or certificate failure stops the deploy with one line and leaves the app link and the running service as they were (the backups and the cleanup below run only after the units stop):
 
 - **Preflight (read-only):** `git` 2.31 or newer, the rootless Docker daemon at `/run/user/<uid>/docker.sock` and the pinned `node:24-alpine` image already on the host (inspected by digest; never pulled, tagged or removed). Printed as `deploy: host git=… daemon=rootless dev_image=present`.
 - **Certificate:** once, a self-signed P-256 certificate for `IP:192.168.1.55`, valid 825 days: `~/arena/c1/data/tls/cert.pem` and `key.pem` (folder 0700, key 0600). Later deploys keep it and refuse a half pair, a key not 0600, an expired certificate, the wrong address or a key that does not match. To renew, move `data/tls` aside and deploy.
@@ -79,7 +79,7 @@ npm run remote -- db test       # npm run test:pg in the deployed ~/arena/c1/app
 - **Backups before migration 004 (once):** while the database is at schema version 1–3, the deploy writes `~/arena/c1/backups/pre-004-data-<UTC time>.tgz` (the whole `data` folder: sign-in keys, the database password, the certificate, Copilot homes, git dirs and worktrees) and `pre-004-archon-<UTC time>.sql` (`pg_dump` of `archon` in `c1-pg`), both 0600, after it stops `c1-archon` and before it switches `app`. The folder must be a real 0700 folder (it is created so, and never changed: a link or another mode stops the deploy; check its files before you `chmod 700` it). Each file is checked before the pair is kept: the archive reads back with `data/db-password` and one entry for every file under `data`, and the dump is complete and holds every table of `c1-pg` with as many rows as `c1-pg` (sessions included). A name already taken, a wrong mode, an unreadable archive or dump or any mismatch stops the deploy with one line, leaves neither file, keeps `app` unchanged and `c1-archon` stopped; fix it and deploy again. Older backups (`pre-003-*`, `v0.2-*`, `v0.3-*`) are never touched. A new, empty database prints `deploy: backup=not needed (new database)`; once it is at version 4, `deploy: backup=not needed (schema 4 or later)`. v0.5's `pre-003-*` pair was made before migration 003 by the earlier, narrower step (archive listed, `schema_migrations` and `sessions` tables and the session count checked).
 - **Stand-in leftovers:** `data/standin-token`, `data/github-client-secret` and `data/git-standin/` are removed if present (`deploy: stand-in leftovers removed: …` or `none`). Nothing else under `data/` is touched: `data/secret-key` (the key that seals the stored GitHub sign-ins), `db-password`, `tls/`, the Copilot homes and the session workspaces stay, and so does `c1-pgdata`. Deploys and restarts therefore keep the owner's stored GitHub sign-in and every browser session.
 
-It then stops `c1-archon` and the withdrawn v0.4 OAuth stand-in `c1-oauth-standin` if it is still running (it is never started again), switches `app`, and starts:
+Before the backups and the cleanup it stops `c1-archon` and the withdrawn v0.4 OAuth stand-in `c1-oauth-standin` if it is still running (it is never started again); after them it switches `app` and starts:
 
 - **`c1-archon`**: `ARCHON_PORT=4143`, `ARCHON_TLS_CERT_FILE`/`ARCHON_TLS_KEY_FILE` above, `ARCHON_OWNER_GITHUB_ID=51274745` and `ARCHON_GITHUB_CLIENT_ID=Ov23lir7EqEd0valI9UY`, with the default GitHub URLs, plus the v0.3 settings, `ARCHON_DEVCONTAINER=docker` and `DOCKER_HOST` for the rootless daemon (so `run_command` runs in `c1-dc-<short-id>-<time>` containers with the pinned image, no network and fixed limits). Secrets reach it only as file paths. Its first v0.5 start applies migration 003 (repository sessions). Its first v0.4 start applied database migration 002 (every existing session became the owner's; `access_tokens` was dropped) and moved `data/copilot` into the owner's Copilot home `data/copilot/users/51274745`.
 
@@ -97,19 +97,27 @@ Open https://192.168.1.55:4143 in Edge, accept the self-signed certificate warni
       [ -f "$f" ] && [ ! -L "$f" ] || { echo "missing $f"; exit 1; }
     done
     [ ! -e deploy.lock ] || { echo "a deploy or service command is running"; exit 1; }
+    for d in restore-$T data.v0.6-$T; do [ ! -e "$d" ] || { echo "$d is left from an earlier try"; exit 1; }; done
     systemctl --user stop c1-archon                 # c1-pg keeps running
-    # the database: restore into a new database, and only then replace archon with it
+    # first restore both aside; nothing live changes until both succeeded
+    umask 077
+    mkdir restore-$T
+    tar -xzf backups/pre-004-data-$T.tgz -C restore-$T
+    [ -f restore-$T/data/db-password ]
     docker exec c1-pg createdb -U archon archon_restore
     docker exec -i c1-pg psql -U archon -d archon_restore -X -q -v ON_ERROR_STOP=1 < backups/pre-004-archon-$T.sql
+    [ "$(docker exec c1-pg psql -U archon -d archon_restore -X -q -At -c 'SELECT max(version) FROM schema_migrations')" = 3 ]
+    # then replace the database, the data folder (the current one is kept aside) and the app link
     docker exec c1-pg dropdb -U archon --force archon
     docker exec c1-pg psql -U archon -d postgres -X -q -c 'ALTER DATABASE archon_restore RENAME TO archon'
-    # the data folder: keep the current one aside, unpack the archive
     mv data data.v0.6-$T
-    umask 077 && tar -xzf backups/pre-004-data-$T.tgz
-    ln -sfn releases/$R app.new && mv -T app.new app )
+    mv restore-$T/data data
+    rmdir restore-$T
+    ln -sfn releases/$R app.new
+    mv -T app.new app )
   ```
 
-  then `npm run remote -- restart` from Windows. If the block stops, nothing after the failed step ran (`archon` is dropped only after the restore succeeded; drop a leftover `archon_restore` with `docker exec c1-pg dropdb -U archon archon_restore` before trying again). Sessions, runs, messages and sign-ins made after the backup are lost with the dropped database; file changes made since (worktrees, Copilot homes) stay only in `data.v0.6-<time>`. Deploying v0.6 again makes a new pair of pre-004 backups (with a new time) and migrates the restored database once more.
+  then `npm run remote -- restart` from Windows. If the block stops, nothing after the failed step ran. While `archon` still exists, remove `restore-<time>` and drop `archon_restore` (`docker exec c1-pg dropdb -U archon archon_restore`), then run it again. If `archon` is already gone, `archon_restore` holds the checked restore: do not drop it; run the remaining lines from the rename on by hand. Sessions, runs, messages and sign-ins made after the backup are lost with the dropped database; file changes made since (worktrees, Copilot homes) stay only in `data.v0.6-<time>`. Deploying v0.6 again makes a new pair of pre-004 backups (with a new time) and migrates the restored database once more.
 
 ### Signing in from Windows for the remote check (v0.5)
 
