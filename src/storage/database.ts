@@ -3,9 +3,21 @@ import { lstatSync, realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { dirname } from 'node:path';
 import { Client, Pool, type ClientConfig, type PoolClient } from 'pg';
-import {
-  ArchonError, ConfigError, postgresForCommand, type PostgresConfig,
-} from '../shared/index.js';
+import { ArchonError, ConfigError, type PostgresConfig } from '../shared/index.js';
+
+const admin = { osUser: 'archon-admin', user: 'archon_admin' } as const;
+const peers = {
+  daemon: { osUser: 'archon-lite', user: 'archon_app' },
+  migrate: { osUser: 'archon-migrator', user: 'archon_migrator' },
+  bootstrap: admin, backup: admin, restore: admin,
+} as const;
+export type DatabaseCommand = keyof typeof peers;
+
+/** The CLI selects the command, never a caller-provided role or OS user. */
+export function postgresForCommand(config: PostgresConfig, command: DatabaseCommand): PostgresConfig {
+  if (!Object.hasOwn(peers, command)) throw new ConfigError('Unknown database command.');
+  return { host: config.host, port: 5432, database: 'archon_lite', ...peers[command] };
+}
 
 type Operation = 'daemon' | 'bootstrap' | 'migrate';
 let postgresUid: number | undefined;

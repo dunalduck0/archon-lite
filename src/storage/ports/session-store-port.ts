@@ -5,8 +5,7 @@ import type {
   ReviewInputManifest,
   ReviewerAttestation,
   SessionId,
-} from '../schemas.js';
-import type { AuthenticatedBrowserSession } from './auth-web-port.js';
+} from '../../shared/index.js';
 
 export interface SessionRecord {
   readonly sessionId: SessionId;
@@ -73,7 +72,10 @@ export interface RecoveryModeState {
   readonly updatedAt: string;
 }
 
-export type RecoveryExitReauthorization = Pick<AuthenticatedBrowserSession, 'browserSessionId' | 'authEpoch'>;
+export type RecoveryExitReauthorization = {
+  readonly browserSessionId: string;
+  readonly authEpoch: number;
+};
 
 export interface RetrievalFilters {
   readonly actor?: string;

@@ -9,10 +9,32 @@ import { agentEvents, brokerStore, sessionStore } from './sessions.js';
 import { clockStore } from './clock.js';
 
 export { bootstrapRolesAndSchema } from './maintenance.js';
+export { postgresForCommand, type DatabaseCommand } from './database.js';
 export { CandidateCommitUnconfirmedError, type CandidateTransactions } from './candidates.js';
 export { runMigrations, validateMigrations } from './migrations.js';
 export { deriveHostId, recoveryControlIdentity } from './marker.js';
 export type { LeaseOptions } from './lease.js';
+
+export type {
+  AdmitAutonomousTurnInput, AdmitAutonomousTurnResult, AgentReadScope, AgentSessionEvent,
+  AgentSessionSummary, AppendSessionEventInput, AuditLogEntryInput, CreateSessionInput,
+  PublicationApproval, RecoveryExitReauthorization, RecoveryModeState, RepoAccessScope,
+  RetrievalFilters, SessionEventRecord, SessionRecord, SessionStorePort,
+} from './ports/session-store-port.js';
+export type { BrokerStorePort, BrokerToolCall } from './ports/broker-store-port.js';
+export type {
+  CandidateTurn, CreateMemoryInput, EditMemoryInput, MemoryRecord, MemoryRevisionRecord,
+  MemoryStatus, MemoryStorePort, MemoryWriteAuthorization,
+} from './ports/memory-store-port.js';
+export type {
+  EmbeddingCorpus, EmbeddingCoverageStats, LexicalSearchHit, PendingEmbeddingRow,
+  SearchQueryFilter, SearchStorePort, VectorQueryFilter, VectorSearchHit,
+} from './ports/search-store-port.js';
+export type {
+  AutonomyBudgetStatus, DeliveryStatus, EnqueueDeliveryInput, HttpCacheEntry, PendingDeliveryRecord,
+  PrClockStorePort, PrObservationInput, PrObservationRecord, PrWatchMode, PrWatchRecord,
+  UpsertPrWatchInput, WakeTimerRecord,
+} from './ports/pr-clock-store-port.js';
 
 export async function openStorage(config: PostgresConfig, options: LeaseOptions) {
   const lease = await acquireInstance(config, options);

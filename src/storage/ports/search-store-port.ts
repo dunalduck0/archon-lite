@@ -3,7 +3,7 @@ import type {
   GithubRepoId,
   GithubUserId,
   SessionId,
-} from '../schemas.js';
+} from '../../shared/index.js';
 import type { RepoAccessScope, RetrievalFilters } from './session-store-port.js';
 import type { MemoryStatus } from './memory-store-port.js';
 

@@ -3,7 +3,7 @@ import type {
   GithubUserId,
   PrReadinessState,
   SessionId,
-} from '../schemas.js';
+} from '../../shared/index.js';
 import type { AuditLogEntryInput } from './session-store-port.js';
 
 export type PrWatchMode = 'notify_only' | 'autonomous_repair';
