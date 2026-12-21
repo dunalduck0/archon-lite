@@ -158,6 +158,10 @@ export class Sessions {
   }
   async search(search, options = {}, actor) { return this.list({ ...options, search }, actor); }
   async query(options = {}, actor) { return this.list(options, actor); }
+  async agentQuery(options, actor) {
+    if (this.shared) actor = await this.actor(actor);
+    return this.store.list(options, actor, this.shared ? actor.id : undefined);
+  }
   async replay(id, cursor, limit, actor) {
     if (!validId(id)) throw new ServiceError(400, 'Invalid session or run ID.');
     if (this.shared) await this.actor(actor);

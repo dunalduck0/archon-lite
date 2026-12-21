@@ -41,22 +41,27 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
     argumentsFor(args, search ? filters : [...filters, 'repository']);
     if (search && (typeof (field(args, ['search', 'q', 'query'])) !== 'string' || !field(args, ['search', 'q', 'query']).trim())) throw error(400, 'Search must contain text.');
     const current = await scoped();
-    return sessions.query({ ...args, ...(args.query !== undefined ? { search: args.query } : {}) }, current);
+    const options = { ...args, ...(args.query !== undefined ? { search: args.query } : {}) };
+    return sessions.agentQuery(options, current);
   });
   const tools = [
-    { name: 'session_search', description: 'Search admitted sessions by text and optional filters; returns bounded redacted metadata.', parameters: { type: 'object', properties: { search: { type: 'string' }, query: { type: 'string' }, creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 } }, additionalProperties: false }, handler: args => discovery(args, true) },
-    { name: 'session_query', description: 'Query admitted sessions with creator, participant, status, repository, date and sort filters; actor filters accept GitHub login or ID, and me means the runtime actor.', parameters: { type: 'object', properties: { creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, repository: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, date: { type: 'string' }, dateField: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => discovery(args) },
-    { name: 'session_read', description: 'Read a bounded redacted session transcript and notes; defaults to the current session.', parameters: { type: 'object', properties: { sessionId: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('read', async () => {
+    { name: 'session_search', description: 'Search your own admitted sessions by text and optional filters; returns bounded redacted metadata.', parameters: { type: 'object', properties: { search: { type: 'string' }, query: { type: 'string' }, creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 } }, additionalProperties: false }, handler: args => discovery(args, true) },
+    { name: 'session_query', description: 'Query your own admitted sessions with creator, participant, status, repository, date and sort filters; actor filters accept GitHub login or ID, and me means the runtime actor.', parameters: { type: 'object', properties: { creator: { type: 'string' }, participant: { type: 'string' }, status: { type: 'string' }, repository: { type: 'string' }, sort: { type: 'string' }, direction: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' }, date: { type: 'string' }, dateField: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 1000 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => discovery(args) },
+    { name: 'session_read', description: 'Read your bounded redacted transcript and notes in the current session, or another session you created.', parameters: { type: 'object', properties: { sessionId: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 100 }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('read', async () => {
       argumentsFor(args, ['sessionId', 'limit', 'offset']);
-      await scoped();
+      const current = await scoped();
       const target = args.sessionId ?? sessionId;
       if (!validId(target)) throw error(400, 'Invalid session ID.');
       const limit = bounded(args.limit, 20, 100); const offset = bounded(args.offset, 0, 1000000);
+      if (sessions.shared && target !== sessionId && !(await sessions.agentQuery({ search: target, limit: 1 }, current)).some(item => item.id === target)) throw error(404, 'Session not found.');
       const value = await sessions.load(target);
-      const runs = value.runs || [];
+      if (sessions.shared && target !== sessionId && value.creator?.id !== current?.id) throw error(404, 'Session not found.');
+      const runs = sessions.shared ? (value.runs || []).filter(run => run.author?.id === current?.id) : value.runs || [];
       const events = runs.flatMap(run => (run.events || []).map(event => ({ runId: run.id, ...event })));
-      const notes = value.notes || [];
-      return { id: value.id, createdAt: value.createdAt, ...(value.creator ? { creator: value.creator } : {}), participants: value.participants || [], runs: runs.slice(offset, offset + limit).map(run => ({ id: run.id, task: run.task, state: run.state, ...(run.author ? { author: run.author } : {}), ...(run.reason ? { reason: run.reason } : {}) })), events: events.slice(offset, offset + limit), notes: notes.slice(offset, offset + limit).map(publicNote), totalRuns: runs.length, totalEvents: events.length, totalNotes: notes.length, hasMore: [runs.length, events.length, notes.length].some(total => offset + limit < total) };
+      const notes = sessions.shared ? (value.notes || []).filter(note => note.author?.id === current?.id) : value.notes || [];
+      const creator = !sessions.shared || value.creator?.id === current?.id ? value.creator : undefined;
+      const participants = sessions.shared ? (value.participants || []).filter(item => item.id === current?.id) : value.participants || [];
+      return { id: value.id, createdAt: value.createdAt, ...(creator ? { creator } : {}), participants, runs: runs.slice(offset, offset + limit).map(run => ({ id: run.id, task: run.task, state: run.state, ...(run.author ? { author: run.author } : {}), ...(run.reason ? { reason: run.reason } : {}) })), events: events.slice(offset, offset + limit), notes: notes.slice(offset, offset + limit).map(publicNote), totalRuns: runs.length, totalEvents: events.length, totalNotes: notes.length, hasMore: [runs.length, events.length, notes.length].some(total => offset + limit < total) };
     }) },
     { name: 'session_question', description: 'Ask the original author a question and wait for an explicit answer; identical requests replay. The run releases execution capacity while waiting.', parameters: { type: 'object', properties: { requestId: { type: 'string' }, text: { type: 'string' } }, required: ['requestId', 'text'], additionalProperties: false }, handler: args => operation('session_question', async () => {
       argumentsFor(args, ['requestId', 'text']);
@@ -120,19 +125,19 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
     const string = { type: 'string' };
     const limit = { type: 'integer', minimum: 1, maximum: 1000 };
     tools.push(
-      { name: 'memory_search', description: 'Search shared redacted Memory text and IDs; filters precede limits.', parameters: { type: 'object', properties: { search: string, query: string, author: string, from: string, to: string, limit }, additionalProperties: false }, handler: args => operation('memory_search', async () => {
+      { name: 'memory_search', description: 'Search your own redacted Memory text and IDs; filters precede limits.', parameters: { type: 'object', properties: { search: string, query: string, author: string, from: string, to: string, limit }, additionalProperties: false }, handler: args => operation('memory_search', async () => {
         argumentsFor(args, ['search', 'q', 'query', 'author', 'actor', 'creator', 'date', 'dateField', 'from', 'to', 'createdFrom', 'createdTo', 'updatedFrom', 'updatedTo', 'sort', 'direction', 'limit', 'offset']);
         const scope = await memoryScope();
         const search = field(args, ['search', 'q', 'query']);
         if (typeof search !== 'string' || !search.trim()) throw error(400, 'Search must contain text.');
         return memory.search(search, args, scope);
       }) },
-      { name: 'memory_query', description: 'Query shared Memory by author/date without requiring search; author accepts a GitHub login or ID, and me means the runtime actor.', parameters: { type: 'object', properties: { author: string, from: string, to: string, date: string, dateField: string, sort: string, direction: string, limit, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('memory_query', async () => {
+      { name: 'memory_query', description: 'Query your own Memory by author/date without requiring search; author accepts a GitHub login or ID, and me means the runtime actor.', parameters: { type: 'object', properties: { author: string, from: string, to: string, date: string, dateField: string, sort: string, direction: string, limit, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false }, handler: args => operation('memory_query', async () => {
         argumentsFor(args, ['author', 'actor', 'creator', 'date', 'dateField', 'from', 'to', 'createdFrom', 'createdTo', 'updatedFrom', 'updatedTo', 'sort', 'direction', 'limit', 'offset']);
         return memory.query(args, await memoryScope());
       }) },
-      { name: 'memory_read', description: 'Read a shared redacted Memory entry by ID.', parameters: { type: 'object', properties: { id: string }, required: ['id'], additionalProperties: false }, handler: args => operation('memory_read', async () => {
-        argumentsFor(args, ['id', 'entryId']); await memoryScope(); return memory.read(field(args, ['id', 'entryId']));
+      { name: 'memory_read', description: 'Read your own redacted Memory entry by ID.', parameters: { type: 'object', properties: { id: string }, required: ['id'], additionalProperties: false }, handler: args => operation('memory_read', async () => {
+        argumentsFor(args, ['id', 'entryId']); return memory.read(field(args, ['id', 'entryId']), await memoryScope());
       }) },
       ...['create', 'update'].map(name => ({ name: `memory_${name}`, description: `${name === 'create' ? 'Create' : 'Update'} shared redacted Memory; the runtime binds author and source run. Identical request retries replay.`, parameters: { type: 'object', properties: { id: string, requestId: string, text: string }, required: name === 'create' ? ['requestId', 'text'] : ['id', 'requestId', 'text'], additionalProperties: false }, handler: args => operation(`memory_${name}`, async () => memory.write(name, args, await memoryScope())) }))
     );

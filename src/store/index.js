@@ -293,13 +293,13 @@ export class Store {
       return structuredClone(value);
     });
   }
-  async list(options = {}, actor) {
+  async list(options = {}, actor, authorScope) {
     try {
       discoveryOptions(options, actor);
       await this.init();
       const files = (await this.io.readdir(this.directory)).filter(name => name.endsWith('.json'));
       const values = await Promise.all(files.map(name => this.raw(name.slice(0, -5))));
-      return discover(values, options, actor);
+      return discover(values, options, actor, authorScope);
     } catch (error) { if (error.status) throw error; throw new ServiceError(503, 'Storage unavailable.'); }
   }
   async load(id) {

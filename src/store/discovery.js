@@ -101,10 +101,17 @@ function matching(value, search) {
     return { ...field, text: text.slice(start, start + 240) };
   });
 }
-export function discover(values, options = {}, current) {
+export function discover(values, options = {}, current, authorScope) {
   const query = discoveryOptions(options, current);
   const records = [];
-  for (const value of values) {
+  for (let value of values) {
+    if (authorScope && value.creator?.id !== authorScope) continue;
+    if (authorScope) {
+      const runs = (value.runs || []).filter(run => run.author?.id === authorScope);
+      const notes = (value.notes || []).filter(note => note.author?.id === authorScope);
+      const participants = (value.participants || []).filter(actor => actor.id === authorScope);
+      value = { ...value, runs, notes, participants };
+    }
     const row = sessionMetadata(value);
     if (query.creator !== undefined && (query.creator ? !actorMatches(row.creator, query.creator) : !!row.creator)) continue;
     if (query.participant !== undefined && (query.participant ? !row.participants.some(actor => actorMatches(actor, query.participant)) : row.participants.length > 0)) continue;

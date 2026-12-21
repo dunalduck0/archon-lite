@@ -56,6 +56,7 @@ export class Memory {
     const rows = [];
     for (const value of values) {
       const entry = await protectMemory(value, this.redactor);
+      if (scope?.actor?.id && entry.author?.id !== scope.actor.id) continue;
       if (query.author !== undefined && (query.author ? entry.author?.id !== query.author && entry.author?.login?.toLowerCase() !== query.author.toLowerCase() : !!entry.author)) continue;
       const created = Date.parse(entry.createdAt); const updated = Date.parse(entry.updatedAt);
       if (query.createdFrom !== undefined && created < query.createdFrom || query.createdTo !== undefined && created > query.createdTo || query.updatedFrom !== undefined && updated < query.updatedFrom || query.updatedTo !== undefined && updated > query.updatedTo) continue;
@@ -71,12 +72,14 @@ export class Memory {
     });
     return rows.slice(query.offset, query.offset + query.limit).map(publicMemory);
   }
-  async read(id) {
+  async read(id, scope) {
     this.ensure();
     if (!validId(id)) throw failure(400, 'Invalid Memory ID.');
     const value = await this.store.memoryRead(id);
     if (!value) throw failure(404, 'Memory entry not found.');
-    return publicMemory(await protectMemory(value, this.redactor));
+    const entry = await protectMemory(value, this.redactor);
+    if (scope?.actor?.id && entry.author?.id !== scope.actor.id) throw failure(404, 'Memory entry not found.');
+    return publicMemory(entry);
   }
   async write(operation, input, scope) {
     this.ensure();

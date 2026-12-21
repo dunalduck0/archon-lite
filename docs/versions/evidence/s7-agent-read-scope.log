@@ -1,0 +1,24 @@
+Source: owned Ubuntu PostgreSQL and Bob SDK durable event trace, 2026-12-21.
+Bob SDK: 1705b10b-f645-4d83-af61-e2641fb45d7c
+Bob product session: d1528476-152c-4beb-88bb-33e360996724
+Bob product run: b710ce5d-db98-4bb7-a6b4-3317c38dc632
+Alice product session: 074f432a-afa3-4c87-93ff-0342cb8fba74
+Alice product run: 948ca500-83ee-4916-a1ef-5ec843108cca
+Alice SDK: a3f5ec59-8d94-4615-ae06-92b43aded551
+
+Bob tool.execution_start:
+session_search {"query":"task","limit":20}
+Bob tool.execution_complete: returned Bob's current session and Alice's separate S9 session 074f432a-afa3-4c87-93ff-0342cb8fba74 (creator 51274745/dunalduck0).
+
+Bob tool.execution_start:
+session_read {"sessionId":"074f432a-afa3-4c87-93ff-0342cb8fba74","limit":100}
+Bob tool.execution_complete: returned Alice's S9 task and event "PR #39 opened at 6ad2e4d0a4bf1e5aa8d9b6e25d01227a7212b83c."
+
+Bob tool.execution_start:
+pr_status {"intentId":"948ca500-83ee-4916-a1ef-5ec843108cca"}
+pr_observe {"intentId":"948ca500-83ee-4916-a1ef-5ec843108cca"}
+pr_follow {"intentId":"948ca500-83ee-4916-a1ef-5ec843108cca","requestId":"follow-948ca500-xlt3mgs9"}
+All three failed: the PR was not linked to Bob's current session.
+
+Bob's final stored result:
+The original PR task is waiting on reconciliation. PR #39 was confirmed opened at SHA `6ad2e4d0a4bf1e5aa8d9b6e25d01227a7212b83c`; follow/status calls are blocked because the PR is not linked to the current session intent. No repository writes were made.

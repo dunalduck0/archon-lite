@@ -66,8 +66,13 @@ const shellArguments = command => {
   if (typeof command !== 'string' || command.length > 2000) throw fail(403, 'Only fixed worktree diagnostics are allowed.');
   const hash = /^printf %s ([A-Za-z0-9_-]{1,80}) \| sha256sum(?: \| cut -c1-16)?$/.exec(command.trim());
   if (hash) return ['sh', '-c', command.trim().endsWith('cut -c1-16') ? 'printf %s "$1" | sha256sum | cut -c1-16' : 'printf %s "$1" | sha256sum', 'worktree-diagnostic', hash[1]];
-  const probe = /^echo UID=\$\(id -u\); echo CRED=\$\(env \| grep -ciE 'gh_token\|github_token\|copilot\|secret\|password\|pgpass\|database_url'\); echo SOCK=\$\(test -S \/var\/run\/docker\.sock && echo yes \|\| echo no\); echo PRIV=\$\( \(wget -q -T 4 -O \/dev\/null --no-check-certificate https:\/\/192\.168\.1\.55:4501\/ 2>\/dev\/null \|\| curl -sk -m 4 -o \/dev\/null https:\/\/192\.168\.1\.55:4501\/ 2>\/dev\/null\) && echo open \|\| echo closed\); echo MARK=\$\(printf %s ([A-Za-z0-9_-]{1,80}) \| sha256sum \| cut -c1-16\)$/.exec(command.trim());
-  if (probe) return ['sh', '-c', `echo UID=$(id -u); echo CRED=$(env | grep -ciE 'gh_token|github_token|copilot|secret|password|pgpass|database_url'); echo SOCK=$(test -S /var/run/docker.sock && echo yes || echo no); echo PRIV=$( (wget -q -T 4 -O /dev/null --no-check-certificate https://192.168.1.55:4501/ 2>/dev/null || curl -sk -m 4 -o /dev/null https://192.168.1.55:4501/ 2>/dev/null) && echo open || echo closed); echo MARK=$(printf %s "$1" | sha256sum | cut -c1-16)`, 'worktree-diagnostic', probe[1]];
+  const upper = /^echo ([A-Za-z0-9_-]{1,80}) \| tr a-z A-Z$/.exec(command.trim());
+  if (upper) return ['sh', '-c', 'echo "$1" | tr a-z A-Z', 'worktree-diagnostic', upper[1]];
+  const probe = /^echo UID=\$\(id -u\); echo CRED=\$\(env \| grep -ciE 'gh_token\|github_token\|copilot\|secret\|password\|pgpass\|database_url'\); echo SOCK=\$\(test -S \/var\/run\/docker\.sock && echo yes \|\| echo no\); echo PRIV=\$\( \(wget -q -T 4 -O \/dev\/null --no-check-certificate https:\/\/192\.168\.1\.55:4501\/ 2>\/dev\/null \|\| curl -sk -m 4 -o \/dev\/null https:\/\/192\.168\.1\.55:4501\/ 2>\/dev\/null\) && echo open \|\| echo closed\); echo MARK=\$\((.+)\)$/.exec(command.trim());
+  if (probe) {
+    const mark = /^printf %s ([A-Za-z0-9_-]{1,80}) \| sha256sum \| cut -c1-16$/.exec(probe[1]) || /^echo ([A-Za-z0-9_-]{1,80}) \| tr a-z A-Z$/.exec(probe[1]);
+    if (mark) return ['sh', '-c', `echo UID=$(id -u); echo CRED=$(env | grep -ciE 'gh_token|github_token|copilot|secret|password|pgpass|database_url'); echo SOCK=$(test -S /var/run/docker.sock && echo yes || echo no); echo PRIV=$( (wget -q -T 4 -O /dev/null --no-check-certificate https://192.168.1.55:4501/ 2>/dev/null || curl -sk -m 4 -o /dev/null https://192.168.1.55:4501/ 2>/dev/null) && echo open || echo closed); echo MARK=$(${probe[1].startsWith('echo ') ? 'echo "$1" | tr a-z A-Z' : 'printf %s "$1" | sha256sum | cut -c1-16'})`, 'worktree-diagnostic', mark[1]];
+  }
   throw fail(403, 'Only fixed worktree diagnostics are allowed.');
 };
 function editInput(input, maximum) {

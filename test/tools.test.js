@@ -188,7 +188,7 @@ test('A-01 A-02 A-08 A-09 A-10 T-09 shared attribution, concurrent retries and s
   assert.deepEqual(retries[0].author, alice);
   const bobRun = await sessions.submit(b, 'Bob reads', 'b', bob);
   const bobTools = handlers(adapter.calls[1].tools);
-  assert.equal((await bobTools.session_read({ sessionId: a })).notes[0].text, 'safe decision');
+  await assert.rejects(bobTools.session_read({ sessionId: a }), error => error.status === 404);
   await assert.rejects(bobTools.session_note({ sessionId: a, requestId: 'cross', text: 'bad' }), error => error.status === 403);
   await sessions.stop(a, run.id, alice);
   await assert.rejects(first.session_note({ requestId: 'stale', text: 'bad' }), error => error.status === 409);
@@ -201,6 +201,35 @@ test('A-01 A-02 A-08 A-09 A-10 T-09 shared attribution, concurrent retries and s
   await assert.rejects(bobTools.session_search({ search: 'Alice' }), error => error.status === 403);
   await assert.rejects(bobTools.session_note({ requestId: 'revoked', text: 'bad' }), error => error.status === 403);
   assert.equal(bobRun.author.id, 'bob');
+});
+
+test('S7 agent session searches and reads cannot expose another author’s records', async t => {
+  const store = new Store(await temporary(t));
+  const adapter = controlled();
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { admitted: async () => true } });
+  const aliceSession = (await sessions.create(alice)).id;
+  await sessions.submit(aliceSession, 'private Alice decision', 'alice', alice);
+  const aliceTools = handlers(adapter.calls[0].tools);
+  await aliceTools.session_note({ requestId: 'alice-note', text: 'private Alice note' });
+  const bobSession = (await sessions.create(bob)).id;
+  await sessions.submit(bobSession, 'Bob own decision', 'bob', bob);
+  const bobTools = handlers(adapter.calls[1].tools);
+  assert.deepEqual((await bobTools.session_search({ search: 'private Alice' })).map(item => item.id), []);
+  assert.deepEqual((await bobTools.session_search({ search: 'decision' })).map(item => item.id), [bobSession]);
+  assert.deepEqual((await bobTools.session_query({ creator: 'Alice' })), []);
+  await assert.rejects(bobTools.session_read({ sessionId: aliceSession }), error => error.status === 404);
+  assert.deepEqual((await bobTools.session_read({})).runs.map(run => run.task), ['Bob own decision']);
+  assert.equal((await sessions.list({ search: 'private Alice' }, bob)).some(item => item.id === aliceSession), true);
+  assert.equal((await sessions.load(aliceSession)).notes[0].text, 'private Alice note');
+  await sessions.claim(aliceSession, bob);
+  await sessions.stop(aliceSession, (await sessions.load(aliceSession)).runs[0].id, alice);
+  await sessions.submit(aliceSession, 'Bob shared task', 'bob-shared', bob);
+  const shared = handlers(adapter.calls[2].tools);
+  const transcript = await shared.session_read({});
+  assert.deepEqual(transcript.runs.map(run => run.task), ['Bob shared task']);
+  assert.deepEqual(transcript.notes, []);
+  assert.deepEqual(transcript.participants, [bob]);
+  assert.equal(transcript.creator, undefined);
 });
 
 test('A-08 A-09 A-10 T-09 legacy notes redact, failures close and restarts replay without mutation', async t => {

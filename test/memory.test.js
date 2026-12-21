@@ -94,7 +94,7 @@ test('A-08 A-09 A-10 T-10 Memory filters before limits, runtime attribution and 
   const updated = await bobTools.memory_update({ id: 'decision', requestId: 'update', text: 'Bob update' });
   assert.deepEqual(updated.author, bob); assert.equal(updated.sourceRunId, bobRun.id);
   assert.equal((await bobTools.memory_read({ id: 'decision' })).text, 'Bob update');
-  assert.equal((await bobTools.memory_query({ author: 'alice' })).length, 3);
+  assert.equal((await bobTools.memory_query({ author: 'alice' })).length, 0);
   admitted = false;
   await assert.rejects(bobTools.memory_read({ id: 'decision' }), error => error.status === 403);
   await assert.rejects(bobTools.memory_update({ id: 'decision', requestId: 'revoked', text: 'bad' }), error => error.status === 403);
@@ -140,6 +140,23 @@ test('S5 Memory author-only query matches a GitHub login independently of numeri
     assert.deepEqual((await tools.memory_query({ author })).map(entry => entry.id), [created.id]);
   }
   assert.deepEqual(await tools.memory_query({ author: 'different' }), []);
+});
+
+test('S7 agent Memory searches and direct reads cannot expose another author’s entry', async t => {
+  const store = fakeStore(await temporary(t));
+  const adapter = controlled();
+  const sessions = new Sessions(store, adapter, { shared: true, identity: { admitted: async () => true } });
+  const aliceSession = (await sessions.create(alice)).id;
+  await sessions.submit(aliceSession, 'Alice', 'a', alice);
+  const aliceTools = handlers(adapter.calls[0].tools);
+  const entry = await aliceTools.memory_create({ id: 'private', requestId: 'alice', text: 'private Alice decision' });
+  const bobSession = (await sessions.create(bob)).id;
+  await sessions.submit(bobSession, 'Bob', 'b', bob);
+  const bobTools = handlers(adapter.calls[1].tools);
+  assert.deepEqual(await bobTools.memory_search({ search: 'private Alice' }), []);
+  assert.deepEqual(await bobTools.memory_query({ author: 'Alice' }), []);
+  await assert.rejects(bobTools.memory_read({ id: entry.id }), error => error.status === 404);
+  assert.equal((await aliceTools.memory_read({ id: entry.id })).text, 'private Alice decision');
 });
 
 test('A-10 T-10 PostgreSQL Memory write independently fails closed at the Store boundary', async () => {

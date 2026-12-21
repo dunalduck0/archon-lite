@@ -601,13 +601,13 @@ export class PostgresStore {
     }
     await client.query('DELETE FROM c5_session_replay WHERE session_id=$1 AND seq <= $2', [id, value.replay.head - replayLimit]);
   }
-  async list(options = {}, actor) {
+  async list(options = {}, actor, authorScope) {
     discoveryOptions(options, actor);
     return this.transaction(async client => {
       const result = await client.query('SELECT id FROM c5_sessions');
       const values = [];
       for (const row of result.rows) values.push(await this.read(client, row.id));
-      return discover(values, options, actor);
+      return discover(values, options, actor, authorScope);
     }, true);
   }
   async create({ id, createdAt = new Date().toISOString(), actor }) {

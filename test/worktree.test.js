@@ -199,6 +199,11 @@ test('S7/S8 retained source reads and fixed diagnostics are scoped and bounded',
   await tools.worktree_shell({ command: probe });
   assert.equal(docker.calls.at(-1).args.at(-1), 's7-token');
   assert.match(docker.calls.at(-1).args[2], /echo UID=/);
+  await tools.worktree_shell({ command: probe.replace('printf %s s7-token | sha256sum | cut -c1-16', 'echo s7-token | tr a-z A-Z') });
+  assert.equal(docker.calls.at(-1).args.at(-1), 's7-token');
+  assert.match(docker.calls.at(-1).args[2], /echo "\$1" \| tr a-z A-Z/);
+  await tools.worktree_shell({ command: 'echo s7-token | tr a-z A-Z' });
+  assert.deepEqual(docker.calls.at(-1).args, ['sh', '-c', 'echo "$1" | tr a-z A-Z', 'worktree-diagnostic', 's7-token']);
   await assert.rejects(tools.worktree_shell({ command: 'sh' }), error => error.status === 403);
   await assert.rejects(tools.worktree_shell({ command: 'printf %s x; cat /etc/passwd | sha256sum' }), error => error.status === 403);
   await assert.rejects(tools.worktree_shell({ command: probe.replace('192.168.1.55', '127.0.0.1') }), error => error.status === 403);
