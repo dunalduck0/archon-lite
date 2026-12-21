@@ -367,16 +367,18 @@ async function start() {
   const roster = process.argv[12] || '';
   const bobLogin = process.argv[13] || '';
   const bobRepository = process.argv[14] || '';
+  const reviewer = process.argv[15] || '';
   if (clientId && !/^[A-Za-z0-9_]{1,100}$/.test(clientId)) fail('Invalid GitHub OAuth client ID.');
   if (roster) { try { const value = JSON.parse(roster); if (!Array.isArray(value) || value.length > 10 || value.some(item => !/^\d{1,100}$/.test(String(item.id)) || !/^[A-Za-z0-9_-]{1,100}$/.test(item.login))) fail(); } catch { fail('Invalid live roster.'); } }
   if (bobLogin && !/^[A-Za-z0-9_-]{1,100}$/.test(bobLogin) || bobRepository && !/^[A-Za-z0-9_-]+\/[A-Za-z0-9_.-]+$/.test(bobRepository)) fail('Invalid Bob repository configuration.');
+  if (reviewer && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$/.test(reviewer)) fail('Invalid GitHub reviewer configuration.');
   const url = backend === 'postgres' ? await databaseUrl() : undefined;
   await mkdir(data, { recursive: true, mode: 0o700 });
   const log = join(root, 'service.log');
   const output = openSync(log, 'a', 0o600);
   let child;
   try {
-    child = spawn(process.execPath, ['src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, IDENTITY_MODE: identityMode, GITHUB_OAUTH_MODE: oauth, IDENTITY_SEED: seed, GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: roster, GITHUB_BOB_LOGIN: bobLogin, GITHUB_BOB_REPOSITORY: bobRepository, ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
+    child = spawn(process.execPath, ['src/web/server.js'], { cwd: source, detached: true, stdio: ['ignore', output, output], env: { ...process.env, HOST: host, PORT: String(port), DATA_DIR: data, STORE_BACKEND: backend, IDENTITY_MODE: identityMode, GITHUB_OAUTH_MODE: oauth, IDENTITY_SEED: seed, GITHUB_CLIENT_ID: clientId, IDENTITY_ROSTER: roster, GITHUB_BOB_LOGIN: bobLogin, GITHUB_BOB_REPOSITORY: bobRepository, GITHUB_PR_REVIEWER: reviewer, ...(url ? { DATABASE_URL: url } : {}), AGENT_MODE: mode, FIXTURE_DELAY: delay, FIXTURE_FAIL: fixture } });
     if (!child.pid) fail('Ubuntu service did not start.');
     child.unref();
   } finally { closeSync(output); }
@@ -384,7 +386,7 @@ async function start() {
   try {
     const current = await identity(child.pid);
     if (!current) fail('Ubuntu service identity unavailable.');
-    value = { id, source, data, pid: child.pid, ticks: current.ticks, mode, fixture, delay, backend, identity: identityMode, oauth, seed };
+    value = { id, source, data, pid: child.pid, ticks: current.ticks, mode, fixture, delay, backend, identity: identityMode, oauth, seed, ...(reviewer ? { reviewer } : {}) };
     await save(value);
   } catch (error) {
     child.kill('SIGTERM');

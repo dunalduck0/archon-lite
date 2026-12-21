@@ -9,6 +9,7 @@ Archon-Lite is a compact, local-first coding-agent harness with a browser UI; v0
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work; unchanged arena publication exception, distinct from product scratch PR evidence.
+- [Target conformance](docs/versions/conformance.md): requirement-by-requirement real, stand-in and missing grades, evidence and human gates.
 - [README](README.md): repository starting point and versioning context.
 - [Target index](docs/target/README.md): read-only destination and references for all versions.
 - [Target design](docs/target/design-v1.0.md): read-only long-term behavior, component contracts and invariants; v0.9 adds opt-in PR observation/waiting and Alice auto-merge; independent v1 proposals address dev containers and SDK files, not arbitrary repair. v1 requires independent reviewer confirmation of the entire target design/UI, conformance rows later.

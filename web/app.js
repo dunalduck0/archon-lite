@@ -1,5 +1,5 @@
 import { renderArtifact } from './assets/artifacts.js';
-import { renderFiles, renderFile, fileAPI, fileRoute } from './assets/files.js';
+import { renderFiles, renderFile, fileAPI, fileRoute, highlightCode } from './assets/files.js';
 
 const content = document.querySelector('#content');
 const error = document.querySelector('#error');
@@ -114,6 +114,14 @@ function mode(run) {
   const label = node('small', run.mode === 'fixture' ? `Fixture mode — ${run.reason}` : `SDK mode — ${run.reason}`, 'muted');
   return label;
 }
+function conversation(text, result = false) {
+  const value = String(text ?? '');
+  if (!/(?:^|\n)\s*(?:#{1,6}\s|[-*+]\s|>\s|`{3,}|~{3,})|`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\[[^\]\n]+\]\([^\)\n]*\)/m.test(value)) return node(result ? 'pre' : 'p', value);
+  const area = renderArtifact(document, { type: 'markdown', content: value });
+  for (const link of area.querySelectorAll('a')) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+  for (const code of area.querySelectorAll('pre')) code.replaceWith(highlightCode(document, code.textContent));
+  return area;
+}
 function renderRun(run, id) {
   const article = node('article');
   const state = node('p', stateLabel(run.state), 'run-state'); state.dataset.runState = run.state;
@@ -142,7 +150,7 @@ function renderRun(run, id) {
     }
     article.append(entry);
   }
-  for (const event of run.events) article.append(node(event.type === 'result' ? 'pre' : 'p', event.text));
+  for (const event of run.events) article.append(conversation(event.text, event.type === 'result'));
   if ((run.state === 'active' || run.state === 'waiting' && (run.following || run.blocker === 'author_answer')) && (!shared || run.author?.id === identity.actor.id)) article.append(button('Stop', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/stop`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'stop'));
   if (run.state === 'stopped' && (!shared || run.author?.id === identity.actor.id)) article.append(button('Resume', async () => { try { await api(`/api/sessions/${id}/runs/${run.id}/resume`, 'POST', {}); await refresh(); } catch (e) { showError(e.message); } }, 'resume'));
   return article;
@@ -295,7 +303,7 @@ async function refreshFiles(id) {
     panel.dataset.snapshot = snapshot;
     const area = renderFiles(document, data.files || [], id);
     for (const link of area.querySelectorAll('a')) safeLink(link);
-    panel.replaceChildren(ordinaryLink('All files', `/sessions/${id}/files`), area);
+    panel.replaceChildren(area);
   } catch (e) { if (current === id && panel.isConnected) { if (e.status === 401 || e.status === 403) throw e; panel.replaceChildren(node('p', e.message, 'muted')); } }
   finally { filesPending = false; lastFiles = Date.now(); }
 }

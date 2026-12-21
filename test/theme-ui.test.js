@@ -67,6 +67,9 @@ test('M-26 sign-in and protected HTML load the parser-blocking theme before styl
       assert.match(value, /data-theme-choice="light"/);
       assert.match(value, /data-theme-choice="dark"/);
     }
+    assert.match(value, /id="rail"/);
+    assert.match(value, /id="rail-toggle"/);
+    assert.match(value, /aria-controls="rail"/);
   }
   const css = await readFile('web/assets/style.css', 'utf8');
   assert.match(css, /:root\[data-theme=light\]/);

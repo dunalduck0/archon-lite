@@ -171,3 +171,11 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 
 - Added case-insensitive exact repository filters across any stored run, combined before pagination, in home URL and scoped `session_query`; malformed values fail safely and legacy/empty sessions do not infer a repository.
 - Real owned Ubuntu PostgreSQL passed; offline 151 passed/1 local Docker skip; disposable Edge, typecheck and whitespace passed. No live GitHub writes or sign-in. M-21 Bob and M-22 Alice remain human-gated.
+
+## Conformance and morning operators
+
+- Baseline `cb43d39ef170d79e1f57119ac22df148f0e6d7c4`; added [151-row target conformance](conformance.md): 108 real, 20 stand-in and 23 missing, including explicit human gates and non-goals.
+- Closed non-human UI gaps: native nested collapsible Files directories, hover/accessible actor and timestamp, light/dark syntax colors and safe conversation Markdown; public sign-in/denied/DEVICE pages now have the responsive rail. Legacy explicit artifacts remain separate and redacted.
+- Added one-action morning operators for Bob/Alice sign-in, read-only preflight, M-14 original-run reviewer request plus explicit author wait, M-15 same-run explicit merge, M-21/M-22 durable follow and the separate Alice operator review workflow. They retain the existing database/grant key, use distinct persistent morning browser profiles and capture only sanitized evidence; DEVICE codes are printed, never logged.
+- Verification: 153 offline tests passed/1 local Docker skip, typecheck and whitespace passed, disposable Edge passed, and real owned disposable Ubuntu PostgreSQL `--store-only` passed. No live GitHub write, new DEVICE code or operator approval was invoked.
+- Remaining live steps: Bob sign-in queued for the operator; Alice steps assume a fresh grant after the shared OAuth limit reset. M-14/M-15/M-21/M-22 live evidence and full-target independent review remain unclaimed.

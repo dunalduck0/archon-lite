@@ -113,7 +113,7 @@ test('M-24 direct opens reject traversal, symlinks and unsupported executable co
 });
 
 test('M-25 standalone browser rendering isolates HTML, separates links and keeps source unredacted', async () => {
-  const { renderFiles, renderFile, filePreviewDocument, fileUrl, fileRoute } = await import('../web/assets/files.js');
+  const { renderFiles, renderFile, filePreviewDocument, fileUrl, fileRoute, highlightCode } = await import('../web/assets/files.js');
   const document = { createTextNode(text) { return text; }, createElement(tag) { return { tag, children: [], attrs: {}, setAttribute(key, value) { this.attrs[key] = value; }, append(...items) { this.children.push(...items); }, get textContent() { return (this.text || '') + this.children.map(item => typeof item === 'string' ? item : item.textContent).join(''); }, set textContent(value) { this.text = value; } }; } };
   const hostile = '<script>alert(1)</script><form action="https://evil.test"><input></form><img src="https://evil.test/x"><a href="https://safe.test">safe</a><a href="javascript:evil()">bad</a><style>@import "https://evil.test"</style><p onclick="evil()">hello</p>';
   const preview = filePreviewDocument(hostile);
@@ -135,6 +135,19 @@ test('M-25 standalone browser rendering isolates HTML, separates links and keeps
   assert.equal(fileRoute('session', { id: 'file', path: 'reports/report.md', displayName: 'report (alice).md' }), '/sessions/session/files/reports%2Freport%20(alice).md');
   const list = renderFiles(document, [{ id: 'file', name: 'index.html', displayName: 'index.html', path: 'index.html', kind: 'html', actor: alice }], 'session');
   assert.ok(all(list).some(item => item.tag === 'a' && item.attrs.href === '/sessions/session/files/index.html' && item.attrs.target === '_blank' && item.attrs.rel === 'noopener noreferrer'));
+  const tree = renderFiles(document, [{ id: 'file', name: 'report.md', displayName: 'report.md', path: 'reports/nested/report.md', kind: 'markdown', actor: alice, modifiedAt: '2026-01-01' }], 'session');
+  const directories = all(tree).filter(item => item.tag === 'details');
+  assert.deepEqual(directories.map(item => item.attrs['data-file-directory']), ['reports', 'reports/nested']);
+  assert.ok(directories.every(item => Object.hasOwn(item.attrs, 'open')));
+  const file = all(tree).find(item => item.tag === 'a');
+  assert.equal(file.textContent, 'report.md'); assert.match(file.attrs.title, /reports\/nested\/report.md · Alice · 2026-01-01/);
+  assert.equal(file.attrs['aria-description'], file.attrs.title);
+  const code = highlightCode(document, 'const value = "safe"; // comment\n42');
+  assert.equal(code.textContent, 'const value = "safe"; // comment\n42');
+  assert.ok(all(code).some(item => item.attrs.class === 'code-keyword' && item.textContent === 'const'));
+  assert.ok(all(code).some(item => item.attrs.class === 'code-string' && item.textContent === '"safe"'));
+  assert.ok(all(code).some(item => item.attrs.class === 'code-comment'));
+  assert.ok(all(code).some(item => item.attrs.class === 'code-number' && item.textContent === '42'));
 });
 
 test('M-23 PostgreSQL registry fences ownership and admission and rolls back without false registration', async () => {

@@ -74,18 +74,53 @@ export function fileAPI(sessionId, file, mode) { return `/api/sessions/${encodeU
 export function renderFiles(document, files, sessionId) {
   const area = node(document, 'section'); attribute(area, 'id', 'files');
   const list = node(document, 'ul');
+  const state = new Map();
+  for (const item of document.getElementById?.('files')?.querySelectorAll('details[data-file-directory]') || []) state.set(item.dataset.fileDirectory, item.open);
+  const root = { children: new Map(), files: [] };
   for (const file of files) {
-    const row = node(document, 'li');
-    if (file.kind === 'unsupported') row.append(node(document, 'span', file.displayName || file.name));
-    else {
-      const value = ordinary(document, file.displayName || file.name, fileRoute(sessionId, file));
-      attribute(value, 'target', '_blank'); attribute(value, 'rel', 'noopener noreferrer'); row.append(value);
+    const parts = (file.path || file.name || '').split('/').filter(Boolean);
+    const parent = parts.slice(0, -1);
+    let branch = root;
+    for (const part of parent) {
+      if (!branch.children.has(part)) branch.children.set(part, { children: new Map(), files: [] });
+      branch = branch.children.get(part);
     }
-    row.append(node(document, 'p', `${file.path} · ${file.actor?.login || file.actor?.id || 'unknown'} · ${file.modifiedAt || ''}`));
-    list.append(row);
+    branch.files.push(file);
   }
+  const fileRow = file => {
+    const row = node(document, 'li');
+    const label = file.displayName || file.name;
+    const value = file.kind === 'unsupported' ? node(document, 'span', label) : ordinary(document, label, fileRoute(sessionId, file));
+    if (file.kind !== 'unsupported') { attribute(value, 'target', '_blank'); attribute(value, 'rel', 'noopener noreferrer'); }
+    const metadata = `${file.path} · ${file.actor?.login || file.actor?.id || 'unknown'} · ${file.modifiedAt || ''}`;
+    attribute(value, 'title', metadata); attribute(value, 'aria-description', metadata);
+    row.append(value); return row;
+  };
+  const branchRows = (branch, parent, prefix = '') => {
+    for (const [name, directory] of [...branch.children].sort(([a], [b]) => a.localeCompare(b))) {
+      const path = prefix ? `${prefix}/${name}` : name;
+      const row = node(document, 'li'); const details = node(document, 'details');
+      attribute(details, 'data-file-directory', path); if (state.get(path) !== false) attribute(details, 'open', '');
+      const summary = node(document, 'summary', name); details.append(summary);
+      const children = node(document, 'ul'); branchRows(directory, children, path); details.append(children); row.append(details); parent.append(row);
+    }
+    for (const file of branch.files) parent.append(fileRow(file));
+  };
+  branchRows(root, list);
   if (!files.length) list.append(node(document, 'li', 'No SDK files.'));
   area.append(list); return area;
+}
+export function highlightCode(document, value) {
+  const pre = node(document, 'pre');
+  const tokens = /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|(?<!:)\/\/[^\n]*|(?<![\w/])#[^\n]*|\/\*[\s\S]*?\*\/|\b(?:async|await|const|let|var|function|return|if|else|for|while|class|import|from|export|def|print|true|false|null|None|True|False|new|throw|try|catch|finally|switch|case|break|continue|public|private|static|interface|type)\b|\b\d+(?:\.\d+)?\b)/g;
+  let start = 0;
+  for (const match of String(value ?? '').matchAll(tokens)) {
+    if (match.index > start) pre.append(document.createTextNode(String(value).slice(start, match.index)));
+    const text = match[0]; const kind = /^["'`]/.test(text) ? 'string' : /^(?:\/\/|#|\/\*)/.test(text) ? 'comment' : /^\d/.test(text) ? 'number' : 'keyword';
+    const token = node(document, 'span', text); attribute(token, 'class', `code-${kind}`); pre.append(token); start = match.index + text.length;
+  }
+  if (start < String(value ?? '').length) pre.append(document.createTextNode(String(value).slice(start)));
+  return pre;
 }
 function markdownLinks(value) {
   if (value.tag === 'a' && value.attrs?.href) { attribute(value, 'target', '_blank'); attribute(value, 'rel', 'noopener noreferrer'); }
@@ -102,7 +137,7 @@ export function renderFile(document, file, sourceUrl) {
     const value = renderArtifact(document, { type: 'markdown', content: file.content }); markdownLinks(value); area.append(value);
   } else if (file.kind === 'image') {
     const image = node(document, 'img'); attribute(image, 'alt', file.name); attribute(image, 'referrerpolicy', 'no-referrer'); attribute(image, 'src', sourceUrl || fileAPI(file.sessionId, file)); area.append(image);
-  } else area.append(node(document, 'pre', file.content));
+  } else area.append(highlightCode(document, file.content));
   if (sourceUrl) area.append(link(document, 'Source', sourceUrl));
   return area;
 }

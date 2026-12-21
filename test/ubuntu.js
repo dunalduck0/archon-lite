@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { edgeContext, temporary, waitFor } from './helpers.js';
 import * as ubuntu from '../scripts/ubuntu.js';
+import { morningOptions, morningProfile, morningTask } from '../scripts/morning.js';
 const { cleanup, databaseAbsent, databaseCleanup, databaseRestart, databaseSql, databaseStart, databaseStatus, databaseStore, fresh, observe, observeArtifacts, observeMemory, observePostgres, observePostgresArtifacts, origin, ready, remoteExists, restart, start, status, stop, stopWeb } = ubuntu;
 
 const forced = process.argv.includes('--force-failure');
@@ -19,7 +20,11 @@ const sdkFlag = process.argv.includes('--sdk');
 const liveStatusFlag = process.argv.includes('--live-status');
 const followPreflightFlag = process.argv.includes('--follow-preflight');
 const liveFollowFlag = process.argv.includes('--live-follow-bob') || process.argv.includes('--live-follow-alice');
-const backend = databaseOnly || storeOnly || selectionCheck || followPreflightFlag || liveFollowFlag ? 'postgres' : ubuntu.backendSelection();
+const morningSigninFlag = process.argv.includes('--morning-signin');
+const liveRequestFlag = process.argv.includes('--live-request');
+const liveMergeFlag = process.argv.includes('--live-merge');
+const morningMode = morningSigninFlag || liveRequestFlag || liveMergeFlag;
+const backend = databaseOnly || storeOnly || selectionCheck || followPreflightFlag || liveFollowFlag || morningMode ? 'postgres' : ubuntu.backendSelection();
 const identity = process.env.IDENTITY_MODE || 'shared';
 const shared = identity === 'shared';
 const options = { backend, identity, ...(shared ? { oauth: 'standin', seed: 'synthetic' } : {}) };
@@ -41,6 +46,13 @@ let liveStartAttempted = false;
 const close = async () => { if (context) await context.close().catch(() => {}); context = undefined; };
 async function open() { context = await edgeContext(join(profileRoot, shared ? 'c5-edge-alice' : 'c5-edge')); return context.pages()[0] || await context.newPage(); }
 async function openBob() { bobContext = await edgeContext(join(profileRoot, 'c5-edge-bob')); return bobContext.pages()[0] || await bobContext.newPage(); }
+async function liveProfile() {
+  if (process.env.C5_MORNING_PROFILE !== '1') return temporary();
+  const { mkdir } = await import('node:fs/promises');
+  const path = morningProfile();
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  return path;
+}
 async function request(path, method = 'GET', body) {
   const result = await fetch(`${origin}${path}`, { method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10000) });
   return { status: result.status, body: await result.json() };
@@ -1083,7 +1095,7 @@ async function liveFollow() {
     assert.equal(deployment.live, true); assert.equal(deployment.health, true); assert.equal(deployment.mode, 'sdk'); assert.equal(deployment.oauth, 'github');
     main = deployment;
   }
-  profileRoot = await temporary();
+  profileRoot = await liveProfile();
   const page = input.account === 'alice' ? await open() : await openBob();
   await page.goto(origin);
   if (await page.getByRole('button', { name: 'Sign in with GitHub' }).count()) {
@@ -1110,6 +1122,138 @@ async function liveFollow() {
   });
   console.log(`PASS: live follow ${JSON.stringify(result)}`);
 }
+function morningArguments() {
+  const mode = morningSigninFlag ? 'signin' : liveRequestFlag ? 'request' : 'merge';
+  const args = process.argv.slice(2).filter(value => !['--morning-signin', '--live-request', '--live-merge'].includes(value));
+  const flags = { action: mode, id: 'c5-78dc4bdcc6094e38b08bc9308f4ac5b0', browserTimeout: 180000 };
+  if (mode === 'signin') flags.account = 'alice';
+  const known = new Set(['--id', '--account', '--head', '--sha', '--session', '--number', '--reviewer', '--browser-timeout', '--refresh', '--restart']);
+  for (let index = 0; index < args.length; index++) {
+    const flag = args[index];
+    if (!known.has(flag)) throw new Error(`Unsupported morning live flag: ${flag}`);
+    if (flag === '--refresh' || flag === '--restart') { flags[flag.slice(2)] = true; continue; }
+    const value = args[++index];
+    if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}.`);
+    if (flag === '--browser-timeout') { if (!/^\d+$/.test(value) || Number(value) < 1000 || Number(value) > 900000) throw new Error('Invalid browser timeout.'); flags.browserTimeout = Number(value); }
+    else if (flag === '--number') { if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)) || Number(value) < 1) throw new Error('Invalid PR number.'); flags.number = Number(value); }
+    else flags[flag.slice(2)] = value;
+  }
+  if (mode === 'signin' && !['alice', 'bob'].includes(flags.account)) throw new Error('Morning sign-in account must be alice or bob.');
+  if (mode !== 'signin' && flags.account) throw new Error('Morning request and merge are Alice only.');
+  if (mode === 'request' && (!flags.head || !flags.sha)) throw new Error('Morning request requires an unused --head and exact --sha.');
+  if (mode === 'merge' && !flags.session) throw new Error('Morning merge requires --session from request.');
+  if (flags.reviewer && !/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$/.test(flags.reviewer)) throw new Error('Invalid GitHub reviewer.');
+  const validation = morningOptions([mode, ...(mode === 'signin' ? [flags.account] : []), ...(flags.head ? ['--head', flags.head] : []), ...(flags.sha ? ['--sha', flags.sha] : []), ...(flags.session ? ['--session', flags.session] : []), ...(flags.number ? ['--number', String(flags.number)] : [])]);
+  if (validation.action !== mode) throw new Error('Invalid morning mode.');
+  return flags;
+}
+async function liveMorning() {
+  const input = morningArguments();
+  liveStatusOptions = input;
+  if (selectionCheck || databaseOnly || storeOnly || sdkFlag || forced || liveStatusFlag || followPreflightFlag || identity !== 'shared') throw new Error('Morning live operations require shared PostgreSQL and cannot combine offline modes.');
+  if (!await remoteExists(input.id)) throw new Error('Morning live operation requires an existing owned PostgreSQL/grant deployment.');
+  const deployment = await status(input.id);
+  if (deployment.backend !== 'postgres' || !deployment.database.ready) throw new Error('Morning live operation requires ready owned PostgreSQL.');
+  if (input.refresh) {
+    if (deployment.pid || deployment.listener) throw new Error('Stop the owned Web service before --refresh.');
+    await ubuntu.liveRefresh(input.id);
+  }
+  if (input.action !== 'signin') {
+    const preflight = await ubuntu.liveFollowPreflight(input.id, { id: input.id, account: 'alice', ...(input.action === 'request' ? { alice: { head: input.head, sha: input.sha } } : {}) });
+    if (!preflight.ok && !(input.action === 'merge' && preflight.failure === 'no_candidate')) throw new Error(`Morning live preflight refused: ${preflight.failure || 'unavailable'}.`);
+    if (input.action === 'request' && !preflight.candidates.some(item => item.account === liveAccounts[0].login && item.head === input.head && item.sha.toLowerCase() === input.sha.toLowerCase())) throw new Error('Morning request preflight did not confirm the exact disposable head.');
+  }
+  if (!deployment.pid || input.restart) {
+    if (deployment.pid) await stopWeb(input.id);
+    assert.equal(await ready(), false, 'Port 4501 is occupied without owned Web metadata.');
+    liveStartAttempted = true;
+    main = await start({ id: input.id, mode: 'sdk', reuse: true, track: false, backend: 'postgres', identity: 'shared', oauth: 'github', clientId: process.env.GITHUB_CLIENT_ID || 'Ov23lir7EqEd0valI9UY', roster: JSON.stringify(liveAccounts), bobLogin: liveAccounts[1].login, bobRepository: 'dunalduck2/archon-lite-arena-bob', ...(input.reviewer || input.action === 'request' ? { reviewer: input.reviewer || process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER || 'github-actions[bot]' } : {}) });
+    liveOwnedWeb = true;
+  } else {
+    assert.equal(deployment.live, true); assert.equal(deployment.health, true); assert.equal(deployment.mode, 'sdk'); assert.equal(deployment.oauth, 'github');
+    const reviewer = input.reviewer || process.env.GITHUB_PR_REVIEWER || process.env.GITHUB_REVIEWER || 'github-actions[bot]';
+    if (input.action === 'request' && deployment.reviewer !== reviewer) throw new Error('Reviewer is set when Web starts; use --restart to apply it.');
+    main = deployment;
+  }
+  profileRoot = await liveProfile();
+  const page = input.action === 'signin' && input.account === 'bob' ? await openBob() : await open();
+  await page.goto(origin);
+  if (input.action === 'signin') {
+    const value = await browserRequest(page, '/api/identity');
+    const expected = liveAccounts[input.account === 'alice' ? 0 : 1];
+    if (value.status === 200 && value.body.actor.id === expected.id && value.body.actor.login.toLowerCase() === expected.login) console.log(`SIGNIN_REUSED ${expected.login}`);
+    else if (value.status === 200) throw new Error(`Morning browser profile is signed in as ${value.body.actor.login}; use the matching account profile.`);
+    else if (value.status === 401) await liveSignIn(page, expected);
+    else throw new Error(`Morning browser identity unavailable (${value.status}).`);
+    const verified = await browserRequest(page, '/api/identity');
+    assert.equal(verified.status, 200); assert.equal(verified.body.actor.id, expected.id);
+    assert.equal(verified.body.actor.login.toLowerCase(), expected.login);
+    const preflight = await ubuntu.liveFollowPreflight(input.id, { id: input.id, account: input.account });
+    const grant = preflight.accounts.find(item => item.id === expected.id);
+    if (grant?.grant?.state !== 'valid' || grant.login !== expected.login) throw new Error(`Morning GitHub GET /user did not verify ${expected.login}.`);
+    console.log(`SIGNIN_VERIFIED ${expected.login}`);
+    return;
+  }
+  const actor = await browserRequest(page, '/api/identity');
+  if (actor.status === 401) throw new Error('Morning browser needs an authorized sign-in; run morning signin alice first.');
+  assert.equal(actor.status, 200); assert.equal(actor.body.actor.id, liveAccounts[0].id);
+  if (input.action === 'request') {
+    const session = await liveBrowserSession(page);
+    const task = morningTask(input, nonce);
+    const run = await submit(page, task.task);
+    assert.equal(run.mode, 'sdk');
+    const current = await waitFor(async () => {
+      const result = await browserRequest(page, `/api/sessions/${session}`);
+      if (result.status !== 200) throw new Error('Morning Edge session unavailable.');
+      const value = result.body.runs.find(item => item.id === run.id);
+      if (value?.state === 'failed') throw new Error(`Morning request SDK failed: ${value.reason || 'unknown'}`);
+      return value?.state === 'waiting' && value.blocker === 'author_answer' && value.questions?.some(item => item.requestId === task.question.requestId && item.state === 'pending') && value;
+    }, 180000);
+    const linked = liveLinked(await livePRs(page, session));
+    assert.equal(linked.runId, run.id); assert.equal(linked.head, input.head); assert.equal(linked.headSha.toLowerCase(), input.sha.toLowerCase());
+    const sql = await ubuntu.observePostgresPullRequests(input.id, session);
+    const review = sql.find(item => item.operation === 'pr_review_request' && item.intentId === linked.id && item.runId === run.id && item.requestId === task.review.requestId);
+    assert.ok(review, 'Original SDK run must durably record the reviewer request.');
+    const correlation = await liveCorrelation(session, [current], linked, 'alice', true);
+    console.log(`PASS: morning request ${JSON.stringify({ session, run: run.id, intent: linked.id, pr: linked.pr.number, head: linked.head, headSha: linked.headSha, question: task.question.requestId, review: review.state, reviewer: review.reviewer || null, independent: { edge: true, http: true, sql: true, github: correlation.independent.url } })}`);
+    return;
+  }
+  const items = await livePRs(page, input.session);
+  const linked = liveLinked(items, input.number);
+  const linkedId = linked.id;
+  const data = await browserRequest(page, `/api/sessions/${input.session}`);
+  assert.equal(data.status, 200);
+  const run = data.body.runs.find(item => item.id === linked.runId);
+  assert.ok(run); assert.equal(run.author.id, liveAccounts[0].id);
+  if (linked.mergedSha) {
+    const correlation = await liveCorrelation(input.session, [run], linked, 'alice', true);
+    assert.equal(correlation.independent.lifecycle.state, 'merged');
+    console.log(`PASS: morning merge already ${JSON.stringify({ session: input.session, run: run.id, intent: linked.id, pr: linked.pr.number, headSha: linked.headSha, mergedSha: linked.mergedSha })}`);
+    return;
+  }
+  assert.equal(run.state, 'waiting', 'Explicit merge requires the same original run to remain waiting for an author answer.');
+  assert.equal(run.blocker, 'author_answer');
+  const question = run.questions?.find(item => item.state === 'pending');
+  assert.ok(question);
+  const answerId = randomUUID();
+  const answer = `Call pr_merge exactly once on this original run with ${JSON.stringify({ intentId: linked.id, requestId: randomUUID(), headSha: linked.headSha })}. Return only the confirmed merged SHA. Do not open another PR or use pr_follow.`;
+  const value = await browserRequest(page, `/api/sessions/${input.session}/runs/${run.id}/answer`, 'POST', { requestId: answerId, text: answer });
+  assert.equal(value.status, 200);
+  const merged = await waitFor(async () => {
+    const current = await browserRequest(page, `/api/sessions/${input.session}`);
+    if (current.status !== 200) throw new Error('Morning merge Edge session unavailable.');
+    const latest = current.body.runs.find(item => item.id === run.id);
+    if (latest?.state === 'failed') throw new Error(`Morning merge SDK failed: ${latest.reason || 'unknown'}`);
+    const linked = (await livePRs(page, input.session)).find(item => item.id === linkedId && item.mergedSha);
+    if (latest?.state === 'completed' && !linked) throw new Error('Morning merge SDK completed without a durable confirmed merge.');
+    return linked;
+  }, 180000);
+  const correlation = await liveCorrelation(input.session, [run], merged, 'alice', true);
+  assert.equal(correlation.independent.lifecycle.state, 'merged');
+  const operation = correlation.sql.find(item => item.operation === 'pr_merge' && item.intentId === linked.id && item.runId === run.id && item.state === 'confirmed');
+  assert.equal(operation?.mergedSha, merged.mergedSha);
+  console.log(`PASS: morning merge ${JSON.stringify({ session: input.session, run: run.id, intent: linked.id, pr: linked.pr.number, headSha: linked.headSha, mergedSha: merged.mergedSha, independent: { edge: true, http: true, sql: true, github: correlation.independent.url } })}`);
+}
 function selectionChecks() {
   assert.equal(ubuntu.backendSelection(''), 'postgres');
   assert.equal(ubuntu.backendSelection('postgres'), 'postgres');
@@ -1128,6 +1272,9 @@ function selectionChecks() {
 try {
   if (followPreflightFlag) {
     try { await followPreflight(); } catch (error) { console.error(error.message.replace(/(?:token|credential|password)[^\n]*/gi, '[redacted]')); process.exitCode = 1; }
+  } else if (morningMode) {
+    await liveMorning();
+    completed = true;
   } else if (liveFollowFlag) {
     await liveFollow();
     completed = true;
@@ -1291,7 +1438,7 @@ try {
   await close();
   if (bobContext) await bobContext.close().catch(() => {});
   if (anonymousContext) await anonymousContext.close().catch(() => {});
-  if ((liveStatusFlag || liveFollowFlag) && (liveOwnedWeb || liveStartAttempted)) {
+  if ((liveStatusFlag || liveFollowFlag || morningMode) && (liveOwnedWeb || liveStartAttempted)) {
     try {
       const id = main?.id || liveStatusOptions?.id;
       if (id && (await status(id)).pid) await stopWeb(id);
@@ -1305,8 +1452,8 @@ try {
       else await assertClean(id);
     } catch (error) { console.error(`Cleanup failed for ${id}: ${error.message}`); process.exitCode = 1; }
   }
-  if (profileRoot) await rm(profileRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
-  if (profileRoot && existsSync(profileRoot)) { console.error('Disposable Edge profile cleanup failed.'); process.exitCode = 1; }
+  if (profileRoot && process.env.C5_MORNING_PROFILE !== '1') await rm(profileRoot, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  if (profileRoot && process.env.C5_MORNING_PROFILE !== '1' && existsSync(profileRoot)) { console.error('Disposable Edge profile cleanup failed.'); process.exitCode = 1; }
   if (main && (ids.has(main.id) || liveOwnedWeb) && await ready()) { console.error('Ubuntu listener remains after cleanup.'); process.exitCode = 1; }
   if (forced && profileRoot && !existsSync(profileRoot)) console.log('Cleanup: disposable Edge profiles=false');
   if (forced && completed) { console.error('Forced failure did not occur.'); process.exitCode = 1; }

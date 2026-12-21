@@ -201,6 +201,14 @@ try {
   await page.getByRole('link', { name: 'Artifacts', exact: true }).click();
   await page.getByRole('link', { name: 'Edge Markdown', exact: true }).waitFor();
   assert.equal(await page.getByRole('link', { name: 'Edge Markdown', exact: true }).count(), 1);
+  await page.goto(app.origin);
+  await page.getByRole('button', { name: 'New session' }).click();
+  await page.waitForURL('**/sessions/*');
+  await page.getByLabel('Task').fill('\n# Conversation heading\n\n**safe** [public](https://example.test/conversation)');
+  await page.getByRole('button', { name: 'Submit task' }).click();
+  await page.locator('article h1').getByText('Conversation heading', { exact: true }).waitFor();
+  assert.equal(await page.locator('article strong').textContent(), 'safe');
+  assert.equal(await page.locator('article a').getAttribute('target'), '_blank');
   await close();
   console.log('PASS: disposable Edge / real HTTP / navigation / polling / stop / restart / failure / inert artifacts and operator replay');
   const roster = [{ id: 'alice', login: 'Alice' }, { id: 'bob', login: 'Bob' }];
@@ -223,6 +231,9 @@ try {
   await alicePage.goto(sharedOrigin);
   await alicePage.getByRole('button', { name: 'Sign in with GitHub', exact: true }).waitFor();
   assert.equal(await theme(alicePage), 'light');
+  await alicePage.getByRole('button', { name: 'Collapse navigation', exact: true }).click();
+  assert.equal(await alicePage.locator('#rail').isHidden(), true);
+  await alicePage.getByRole('button', { name: 'Expand navigation', exact: true }).click();
   await choice(alicePage, 'Dark').click();
   await alicePage.reload();
   assert.equal(await theme(alicePage), 'dark');
@@ -266,6 +277,12 @@ try {
   await writeFile(join(filesRoot, 'pixel.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64'));
   await writeFile(join(filesRoot, 'unsafe.exe'), 'MZ');
   await alicePage.getByRole('button', { name: 'Files', exact: true }).click();
+  await alicePage.getByRole('link', { name: 'report.md', exact: true }).waitFor();
+  assert.equal(await alicePage.locator('#files details[data-file-directory="reports"]').getAttribute('open'), '');
+  assert.match(await alicePage.getByRole('link', { name: 'report.md', exact: true }).getAttribute('title'), /reports\/report.md · Alice/);
+  await alicePage.locator('#files summary').filter({ hasText: 'reports' }).click();
+  assert.equal(await alicePage.getByRole('link', { name: 'report.md', exact: true }).count(), 0);
+  await alicePage.locator('#files summary').filter({ hasText: 'reports' }).click();
   await alicePage.getByRole('link', { name: 'report.md', exact: true }).waitFor();
   const fileLink = alicePage.getByRole('link', { name: 'report.md', exact: true });
   assert.equal(await fileLink.getAttribute('target'), '_blank');
@@ -594,6 +611,7 @@ try {
   bobAdmitted = false;
   await bobPage.reload();
   await bobPage.getByText('Not admitted.', { exact: true }).waitFor();
+  assert.equal(await bobPage.locator('#rail').isVisible(), true);
   assert.equal(await bobPage.locator('#pull-requests').count(), 0);
   bobAdmitted = true;
   await bobPage.goto(sharedUrl);

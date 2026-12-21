@@ -113,3 +113,27 @@ npm run test:ubuntu -- --live-follow-alice --id <owned-deployment-id> --head c5/
 ```
 
 Worktree execution is opt-in through `WORKTREE_SOURCES` (JSON mapping each allowed repository to an operator-owned checkout). It never runs builds or tests on the host; fixed commands use the disposable `node:24-bookworm` container, UID `1000:1000`, no network, no credentials or Docker socket. Real owned Ubuntu proof can run `node scripts/worktree-proof.js /home/copilot-dev/arena/c5/<owned-deployment-id>` from transferred source; it verifies separate Alice/Bob Git fixtures, retained Bob edits across restart, fixed status/diff/test/build/typecheck, and owned cleanup without contacting GitHub.
+
+## Morning live operators
+
+Run these from Windows against the preserved owned deployment; the ID defaults to `c5-78dc4bdcc6094e38b08bc9308f4ac5b0`. These actions are not invoked by offline tests. `signin bob` is queued for the operator; Alice steps assume a fresh grant after the shared OAuth limit is reset. The actions use separate persistent Edge profiles for morning only; no cookies, grants or tokens are transferred or logged. `signin` reuses an authenticated browser if present; otherwise it prints a public DEVICE URL/code and verifies the product's `GET /user` identity. No second code is issued implicitly by follow/request/merge.
+
+```sh
+npm run morning -- signin bob
+npm run morning -- signin alice
+npm run morning -- preflight
+npm run morning -- preflight bob
+npm run morning -- request --head c5/unused-alice --sha <40-hex-sha> --restart
+npm run morning -- review --number <pr> --event APPROVE --body "c5 morning proof"
+npm run morning -- merge --session <session-from-request>
+npm run morning -- bob --head c5/unused-bob --sha <40-hex-sha>
+npm run morning -- alice --head c5/unused-alice --sha <40-hex-sha>
+npm run morning -- bob --session <follow-session> --stop
+npm run morning -- alice --session <follow-session>
+npm run morning -- refresh
+npm run morning -- cleanup
+```
+
+`request` opens a fresh disposable Alice PR via the real SDK and asks the configured reviewer (default `github-actions[bot]`); it then leaves that original run waiting for an explicit author answer. `--reviewer dunalduck2` overrides the default, but GitHub previously returned 422 for that reviewer; the operator's separate workflow approval does not establish configured reviewer eligibility. `review` is operator-only and dispatches the Alice scratch workflow; it is not an agent publication operation. Run `merge` only after the operator has confirmed a passing exact-head test, approval and up-to-date branch; it answers the original waiting run and invokes explicit `pr_merge` on that same run. It fails closed when no original waiting run exists; it never opens another PR or bypasses the product gate. `alice`/`bob` are M-22/M-21 durable follow actions; Alice's `pr_follow` can auto-merge, Bob never merges. `--session` observes an existing follow; Bob's `--stop` stops only his original run. `preflight` is read-only and never starts Web, opens Edge or writes GitHub. `refresh` transfers this checkpoint to the owned Ubuntu source only while Web is stopped; `--restart` on a live action restarts owned Web and preserves the database/volume/grants. `cleanup` removes only the morning browser profile after all live steps; it refuses while owned Web is running. Stop owned Web separately if needed; never remove the preserved database/grant key.
+
+Sanitized `PASS`, sign-in verification and preflight lines are appended to the printed `c5-morning-*-evidence.log` path under the Windows temp directory. DEVICE codes and raw stderr are never recorded; the live action still prints the code for the operator. The log is not committed.
