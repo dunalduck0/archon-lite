@@ -6,15 +6,97 @@ import { runInNewContext } from 'node:vm';
 import { selectHostedMode } from '../src/server/hosted-config.ts';
 import { listenConversation } from '../src/server/http.ts';
 import { oauthAdmission, oauthCookies } from '../src/server/oauth-admission.ts';
-import { decodeArtifactRead, decodeSessionHolder } from '../src/server/oauth-http.ts';
+import { decodeArtifactRead, decodePRNumber, decodeSessionHolder } from '../src/server/oauth-http.ts';
 import { githubOAuth } from '../src/server/oauth-provider.ts';
 import { checkRepositoryMetadata } from '../src/server/oauth-repository-metadata.ts';
+import { observePullRequest } from '../src/server/oauth-pr-observation.ts';
 
 const signal = new AbortController().signal;
 const alice = 51274745;
 const bob = 371530974;
 const device = { userCode: 'TEST-CODE', deviceCode: 'fixture-only', interval: 1000, lifetime: 60_000 };
 const synthetic = 'synthetic_oauth_response';
+
+test('PR observation accepts a single bounded literal positive safe integer and is absent on loopback', async () => {
+  for (const number of [1, Number.MAX_SAFE_INTEGER])
+    assert.equal(decodePRNumber(Buffer.from(`{ "number": ${number} }`.padEnd(64))), number);
+  for (const input of ['{"number":0}', '{"number":-1}', '{"number":1.0}', '{"number":1e1}', '{"number":"1"}',
+    '{"number":9007199254740992}', '{"number":1,"number":2}', '{"number":1,"url":"https://example.invalid"}',
+    '{"number":1,"repository":"x/y"}', '{"number":1,"account":1}', '{"number":1,"token":"synthetic"}',
+    '{"number":1}'.padEnd(65), '{"number":1}\n!', '\ufeff{"number":1}', '[]', '{}', Buffer.from([0xc3, 0x28])])
+    assert.equal(decodePRNumber(Buffer.from(input)), undefined);
+  const app = await listenConversation();
+  try {
+    assert.doesNotMatch(await (await fetch(app.origin)).text(), /Check pull request status/);
+    const response = await fetch(`${app.origin}/api/sessions/${'a'.repeat(24)}/pr-observation`, {
+      method: 'POST', headers: { origin: app.origin, 'Content-Type': 'application/json' }, body: '{"number":1}',
+    });
+    assert.equal(response.status, 404);
+  } finally { await app.close(); }
+});
+
+test('PR observation performs exactly one authenticated GET and projects verified coordinates only', async () => {
+  const binding = { repositoryId: 123, repository: 'fixture/repo' };
+  const repo = { id: 123, full_name: 'fixture/repo' };
+  const matching = { number: 42, state: 'open', merged: false, base: { repo },
+    html_url: 'javascript:privateSentinel()', url: 'https://other.invalid/private', title: '<private sentinel>' };
+  const valid = [
+    [matching, 'Open'], [{ ...matching, state: 'closed' }, 'Closed'], [{ ...matching, state: 'closed', merged: true }, 'Merged'],
+  ];
+  const invalid = [
+    ...[undefined, 43, '42'].map(number => ({ ...matching, number })),
+    ...[undefined, 'draft', 'OPEN'].map(state => ({ ...matching, state })),
+    ...[undefined, 'false', true].map(merged => ({ ...matching, merged })),
+    ...[{}, { repo: { ...repo, id: 321 } }, { repo: { ...repo, id: '123' } },
+      { repo: { ...repo, full_name: 'Fixture/repo' } }, { repo: { id: 123 } }].map(base => ({ ...matching, base })),
+  ];
+  const cases = [
+    ...valid.map(([body, status]) => [() => Response.json(body), { status, url: 'https://github.com/fixture/repo/pull/42' }]),
+    ...[
+      ...invalid.map(body => () => Response.json(body)),
+      ...[404, 429].map(status => () => new Response('<private sentinel>', { status })),
+      () => Response.redirect('https://other.invalid/private'),
+      () => new Response(Buffer.from([0xc3, 0x28])),
+      () => new Response('{private sentinel'),
+      () => new Response(new ReadableStream({ pull: controller => controller.error(new Error('interrupted')) })),
+      () => { throw new Error('private sentinel'); },
+    ].map(reply => [reply, { status: 'Unavailable' }]),
+  ];
+  for (const [reply, expected] of cases) {
+    const calls = [];
+    const outcome = await observePullRequest(binding, 42, synthetic, signal, async (url, init) => {
+      calls.push([url, init.method, init.redirect, init.cache, init.body, new Headers(init.headers).get('authorization')]);
+      return reply();
+    });
+    assert.deepEqual(calls, [['https://api.github.com/repos/fixture/repo/pulls/42', 'GET', 'error', 'no-store',
+      undefined, `Bearer ${synthetic}`]]);
+    assert.deepEqual(outcome, expected);
+  }
+});
+
+test('PR observation caps and cancels body reads on oversize, caller abort and deadline', { timeout: 12_000 }, async () => {
+  const binding = { repositoryId: 123, repository: 'fixture/repo' };
+  const check = async kind => {
+    const request = new AbortController();
+    const started = Promise.withResolvers();
+    let cancelled = false;
+    const result = observePullRequest(binding, 42, synthetic, request.signal, async () =>
+      new Response(new ReadableStream({
+        start(controller) {
+          if (kind === 'oversized') controller.enqueue(new Uint8Array(64 * 1024 + 1));
+          started.resolve();
+        },
+        cancel() { cancelled = true; },
+      })));
+    await started.promise;
+    if (kind === 'caller') request.abort();
+    assert.deepEqual(await result, { status: 'Unavailable' });
+    assert.equal(cancelled, true);
+  };
+  const keepAlive = setTimeout(() => {}, 10_000);
+  try { await Promise.all(['oversized', 'caller', 'deadline'].map(check)); }
+  finally { clearTimeout(keepAlive); }
+});
 
 test('OAuth document offers a native theme control and a prepaint script separate from admission', async () => {
   const html = await readFile(new URL('../src/web/oauth.html', import.meta.url), 'utf8');
@@ -185,7 +267,7 @@ test('provider uses fixed HTTPS destinations and only the verified account ID, r
   assert.ok(calls.slice(3).every(([, options]) => options.headers.Authorization === `Bearer ${synthetic}`));
 });
 
-function harness(overrides = {}, access) {
+function harness(overrides = {}, access, metadata) {
   let time = 0;
   const waiting = [];
   const records = new Map(), generations = new Map();
@@ -225,7 +307,7 @@ function harness(overrides = {}, access) {
       waiting.push({ ms, resume: () => { time += ms; resolve(); } });
       abort.addEventListener('abort', () => reject(new Error('cancelled')), { once: true });
     }),
-  }, access);
+  }, access, metadata);
   return {
     create, observed, waiting, grants, advance: ms => { time += ms; },
     answer: value => { answer = value; }, revokeMember: () => { admitted = false; },
@@ -237,6 +319,70 @@ function harness(overrides = {}, access) {
     },
   };
 }
+
+test('PR admission requires the exact browser, Session membership, binding, grant and fresh numeric author', async () => {
+  let binding = { repositoryId: 123, repository: 'fixture/repo' };
+  let proof = { status: 'verified', id: alice };
+  let member = true, held, fetchStarted;
+  const calls = [];
+  const lab = harness({ async account() { calls.push('proof'); return proof; } }, undefined, {
+    binding: () => binding,
+    async request() {
+      calls.push('pr');
+      fetchStarted?.resolve();
+      if (held) await held.promise;
+      return Response.json({ number: 42, state: 'open', merged: false,
+        base: { repo: { id: 123, full_name: 'fixture/repo' } } });
+    },
+  });
+  const admission = lab.create();
+  try {
+    await admission.start('author');
+    await lab.tick(1000);
+    const signed = admission.status('author');
+    assert.equal(signed.status, 'signed_in');
+    calls.length = 0;
+    const check = ({ browser = 'author', session = signed.session, recovery = signed.recovery } = {}) =>
+      admission.pullRequestObservation(browser, session, recovery, 42, async actor => member && actor === `github-${alice}`, signal);
+    for (const bad of [{ browser: 'peer' }, { session: 'missing' }, { recovery: 'wrong' }])
+      assert.equal(await check(bad), undefined);
+    member = false;
+    assert.equal(await check(), undefined);
+    member = true;
+    const original = binding;
+    binding = undefined;
+    assert.equal(await check(), undefined);
+    binding = original;
+    assert.deepEqual(calls, []);
+    for (proof of [{ status: 'verified', id: bob }, { status: 'verified', id: String(alice) }, { status: 'unavailable' }])
+      assert.equal(await check(), undefined);
+    assert.deepEqual(calls.splice(0), ['proof', 'proof', 'proof']);
+    proof = { status: 'verified', id: alice };
+    lab.advance(5 * 60_000); // The explicit action gets its own fresh proof.
+    const observed = await check();
+    assert.deepEqual(observed.outcome, { status: 'Open', url: 'https://github.com/fixture/repo/pull/42' });
+    assert.equal(observed.current(), true);
+    assert.equal((await admission.authorizeSearch('author', signed.session, signed.recovery, signal)), undefined);
+    assert.deepEqual(calls.splice(0), ['proof', 'pr']);
+    for (const loseAuthority of [
+      () => { binding = { ...original, repositoryId: 321 }; },
+      () => { member = false; },
+      () => lab.advance(5 * 60_000),
+      () => lab.grants.disable(alice, `${alice}:0`),
+    ]) {
+      held = Promise.withResolvers();
+      fetchStarted = Promise.withResolvers();
+      const read = check();
+      await fetchStarted.promise;
+      await loseAuthority();
+      held.resolve();
+      assert.equal(await read, undefined);
+      assert.deepEqual(calls.splice(0), ['proof', 'pr']);
+      binding = original;
+      member = true;
+    }
+  } finally { held?.resolve(); await admission.close(); }
+});
 
 test('access proves the exact grant again and logout cancels the active attempt before returning', async () => {
   const proofs = [];
@@ -348,6 +494,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     });
     await setImmediate();
     return { button: field('copilot-access'), metadata: field('repository-metadata'),
+      prForm: field('pr-observation'), prNumber: field('pr-number'), prResult: field('pr-result'),
       search: field('session-search'), query: field('search-query'), results: field('search-results'),
       searchStatus: field('search-status'),
       sessionQueryOpen: field('open-session-query'), sessionQuery: field('session-query'),
@@ -372,11 +519,29 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     assert.equal(view.button.hidden, true);
     await view.button.click();
     assert.equal(view.metadata.hidden, true);
+    assert.equal(view.prForm.hidden, true);
     assert.equal(view.claimPanel.hidden, true);
     assert.equal(view.pendingPanel.hidden, true);
     assert.equal(view.calls.length, 1);
   }
   const view = await page(detail, true);
+  assert.equal(view.prForm.hidden, false, 'authorized Session detail must expose an explicit PR check');
+  assert.equal(view.calls.some(call => call.path.endsWith('/pr-observation')), false);
+  const observation = await page(detail, true);
+  observation.prNumber.value = '42';
+  const observing = observation.prForm.click({ preventDefault() {} });
+  await observation.prForm.click({ preventDefault() {} });
+  const prCalls = observation.calls.filter(call => call.path === `/api${detail}/pr-observation`);
+  assert.equal(prCalls.length, 1);
+  assert.equal(prCalls[0].options.method, 'POST');
+  assert.equal(prCalls[0].options.body, '{"number":42}');
+  const observationLogout = observation.signOut.click();
+  assert.equal(prCalls[0].options.signal.aborted, true);
+  observation.reply.resolve(Response.json({ status: 'Open', url: 'https://github.com/fixture/repo/pull/42' }));
+  await observing;
+  assert.equal(observation.prResult.textContent, '');
+  observation.logout.resolve(Response.json({ ok: true }));
+  await observationLogout;
   assert.equal(view.listArtifacts.hidden, false, 'authorized Session detail must expose an explicit List action');
   assert.equal(view.calls.some(call => call.path.includes('/artifacts/')), false);
   const artifacts = await page(detail, true);

@@ -4,6 +4,7 @@ import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import { oauthAccountActor } from '../conversation/workspace-store.ts';
 import { verificationUrl, type OAuthProvider } from './oauth-provider.ts';
 import { checkRepositoryMetadata, type RepositoryBinding } from './oauth-repository-metadata.ts';
+import { observePullRequest, positiveNumber, validPRBinding } from './oauth-pr-observation.ts';
 import { createOAuthPendingRequests, type PendingAction, type PendingBinding } from './oauth-pending-requests.ts';
 import type { createOAuthValidationSlot, OAuthValidationRuntimeStatus } from './oauth-validation-slot.ts';
 
@@ -166,6 +167,43 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
     return { accountId, generation, actor, fresh };
   }
 
+  async function readRepository<T>(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
+    request: AbortSignal, read: (binding: RepositoryBinding, token: string, signal: AbortSignal, transport: typeof fetch) => Promise<T>,
+    recoveryCookie?: string) {
+    const session = sessions.get(token);
+    if (!session || session.browser !== browser || !metadata ||
+        (recoveryCookie !== undefined && session.recovery !== recoveryCookie)) return;
+    const { accountId, generation, recovery } = session;
+    const selected = metadata.binding(accountId);
+    if (!selected || (recoveryCookie !== undefined && !validPRBinding(selected))) return;
+    const binding = { ...selected };
+    const signal = AbortSignal.any([request, shutdown.signal]);
+    const current = () => {
+      const bound = metadata.binding(accountId);
+      return !signal.aborted && ids.has(accountId) && sessions.get(token) === session && now() < session.expiresAt &&
+        bound?.repositoryId === binding.repositoryId && bound.repository === binding.repository;
+    };
+    const actor = oauthAccountActor(accountId);
+    async function recoverCurrent() {
+      if (!current() || !await isSessionMember(actor) || !current()) return;
+      const record = await grants.recover(recovery);
+      if (current() && record?.accountId === accountId && record.generation === generation) return record;
+    }
+    const record = await recoverCurrent();
+    if (!record || !current()) return;
+    const provedAt = now();
+    const fresh = () => {
+      const age = now() - provedAt;
+      return current() && age >= 0 && age < proofLifetime;
+    };
+    const proof = await provider.account(record.token, signal);
+    if (!fresh() || proof.status !== 'verified' || proof.id !== accountId ||
+        (await recoverCurrent())?.token !== record.token || !fresh()) return;
+    const outcome = await read(binding, record.token, signal, metadata.request);
+    if ((await recoverCurrent())?.token !== record.token || !fresh()) return;
+    return { status: 'checked', outcome, current: fresh } as const;
+  }
+
   return {
     async start(browser: string): Promise<Result> {
       sweep();
@@ -312,31 +350,14 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
     },
     async repositoryMetadata(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
       request: AbortSignal) {
-      const session = sessions.get(token);
-      if (!session || session.browser !== browser || !metadata) return { status: 'denied' } as const;
-      const { accountId, generation, recovery } = session;
-      const binding = metadata.binding(accountId);
-      const signal = AbortSignal.any([request, shutdown.signal]);
-      const current = () => !signal.aborted && ids.has(accountId) && sessions.get(token) === session &&
-        now() < session.expiresAt;
-      const actor = oauthAccountActor(accountId);
-      async function recoverCurrent() {
-        if (!current() || !await isSessionMember(actor) || !current()) return;
-        const record = await grants.recover(recovery);
-        if (current() && record?.accountId === accountId && record.generation === generation) return record;
-      }
-      if (!binding) return { status: 'denied' } as const;
-      const record = await recoverCurrent();
-      if (!record || !current()) return { status: 'denied' } as const;
-      const provedAt = now();
-      const fresh = () => current() && now() - provedAt < proofLifetime;
-      const proof = await provider.account(record.token, signal);
-      if (!fresh() || proof.status !== 'verified' || !Number.isSafeInteger(proof.id) || proof.id < 1 ||
-          proof.id !== accountId || (await recoverCurrent())?.token !== record.token || !fresh())
-        return { status: 'denied' } as const;
-      const outcome = await checkRepositoryMetadata(binding, record.token, signal, metadata.request);
-      if ((await recoverCurrent())?.token !== record.token || !fresh()) return { status: 'denied' } as const;
-      return { status: 'checked', outcome, current: fresh } as const;
+      return await readRepository(browser, token, isSessionMember, request, checkRepositoryMetadata) ??
+        { status: 'denied' } as const;
+    },
+    async pullRequestObservation(browser: string, token: string, recovery: string, number: number,
+      isSessionMember: (actor: string) => Promise<boolean>, request: AbortSignal) {
+      if (!positiveNumber(number)) return;
+      return readRepository(browser, token, isSessionMember, request,
+        (binding, bearer, signal, transport) => observePullRequest(binding, number, bearer, signal, transport), recovery);
     },
     async testAccess(browser: string, token: string, isSessionMember: (actor: string) => Promise<boolean>,
       request: AbortSignal): Promise<AccessOutcome> {

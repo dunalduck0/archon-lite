@@ -117,6 +117,13 @@
       </section>
       <button id="repository-metadata" type="button" hidden>Check repository metadata</button>
       <p id="metadata-result" role="status"></p>
+      <form id="pr-observation" hidden>
+        <label for="pr-number">Pull request number</label>
+        <input id="pr-number" type="text" inputmode="numeric" maxlength="16" autocomplete="off">
+        <button id="check-pr" type="submit">Check pull request status</button>
+      </form>
+      <p id="pr-result" role="status"></p>
+      <p id="pr-link"></p>
       <button id="copilot-access" type="button" hidden>Test Copilot access</button>
       <section id="pending-requests" aria-labelledby="pending-heading" hidden>
         <h3 id="pending-heading">Pending Session requests</h3>

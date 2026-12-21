@@ -9,6 +9,7 @@ import { type openOAuthWorkspaceReads, sessionIdPattern, type SessionHolder } fr
 import { clearOAuthCookies, decodePendingControl, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
   oauthSessionCookies, type oauthAdmission, type PendingAction } from './oauth-admission.ts';
 import { fixedValidationContent, type createOAuthValidationStore } from './oauth-validation-store.ts';
+import { positiveNumber } from './oauth-pr-observation.ts';
 
 type Reads = Awaited<ReturnType<typeof openOAuthWorkspaceReads>>;
 type Store = ReturnType<typeof createOAuthValidationStore>;
@@ -20,6 +21,8 @@ const authority = new URL(oauthOrigin);
 const detail = /^\/(api\/)?sessions\/([A-Za-z0-9_-]{24})$/;
 const copilotAccess = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-access$/;
 const repositoryMetadata = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/repository-metadata$/;
+const prObservation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/pr-observation$/;
+const maxPRBytes = 64;
 const sessionClaim = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/(oauth-claim|oauth-holder)$/;
 const pendingRequests = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/pending-requests(?:\/(reconcile|stop|resume|status))?$/;
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
@@ -126,6 +129,14 @@ async function validationInput(req: IncomingMessage, length: number) {
   return { requestId, content };
 }
 
+export function decodePRNumber(body: Buffer) {
+  if (body.length > maxPRBytes) return;
+  const integer = /^[ \t\r\n]*\{[ \t\r\n]*"number"[ \t\r\n]*:[ \t\r\n]*([1-9]\d{0,15})[ \t\r\n]*\}[ \t\r\n]*$/
+    .exec(body.toString('utf8'))?.[1];
+  const number = Number(integer);
+  if (positiveNumber(number)) return number;
+}
+
 export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oauthAdmission>, cert: Buffer, key: Buffer,
   validation?: Validation) {
   const certificate = new X509Certificate(cert);
@@ -144,13 +155,14 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const method = req.method;
     const path = req.url ?? '';
     const metadataId = method === 'POST' ? repositoryMetadata.exec(path)?.[1] : undefined;
+    const prRoute = prObservation.exec(path.split('?', 1)[0]);
     const searchRoute = path.split('?', 1)[0] === searchPath;
     const sessionQueryRoute = path.split('?', 1)[0] === sessionQueryPath;
     const artifactRoute = artifactPath.exec(path.split('?', 1)[0]);
     const memoryRoute = memoryPath.exec(path.split('?', 1)[0]);
     const claimRoute = sessionClaim.exec(path.split('?', 1)[0]);
     const pendingRoute = pendingRequests.exec(path.split('?', 1)[0]);
-    if (metadataId || searchRoute || sessionQueryRoute || artifactRoute || memoryRoute || claimRoute || pendingRoute)
+    if (metadataId || prRoute || searchRoute || sessionQueryRoute || artifactRoute || memoryRoute || claimRoute || pendingRoute)
       res.setHeader('Cache-Control', 'private, no-store');
     const origins = request.origin ?? [];
     if (request.host?.length !== 1 || request.host[0] !== authority.host || origins.length > 1 ||
@@ -161,6 +173,29 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const queued = copilotValidation.exec(path);
     const queuedPost = queued && method === 'POST';
     const lengths = request['content-length'] ?? [];
+    if (prRoute) {
+      const [exact, id] = prRoute;
+      if (method !== 'POST' || exact !== path || !sessionIdPattern.test(id)) return fail(res, 404, 'invalid_request');
+      const length = Number(lengths[0]);
+      if (request['transfer-encoding'] || request['content-encoding'] || lengths.length !== 1 ||
+          !/^[1-9]\d?$/.test(lengths[0]) || length > maxPRBytes ||
+          request['content-type']?.length !== 1 || request['content-type'][0] !== 'application/json')
+        return fail(res, 400, 'invalid_request');
+      const state = oauthCookies(request.cookie ?? []);
+      if (!state?.browser || !state.session || !state.recovery) return fail(res, 401, 'unauthorized');
+      const { browser, session, recovery } = state;
+      const abort = new AbortController();
+      res.once('close', () => abort.abort());
+      const bytes = await readBody(req, length);
+      if (res.destroyed) return;
+      const number = bytes && decodePRNumber(bytes);
+      if (!number) return fail(res, 400, 'invalid_request');
+      const result = await identity.pullRequestObservation(browser, session, recovery, number,
+        async actor => !!await reads.read(actor, id), abort.signal);
+      if (res.destroyed) return;
+      if (!result?.current()) return fail(res, 403, 'observation_denied');
+      return json(res, 200, result.outcome);
+    }
     if (sessionQueryRoute || artifactRoute) {
       if (method !== 'POST' || path !== (artifactRoute?.[0] ?? sessionQueryPath)) return fail(res, 404, 'invalid_request');
       const length = Number(lengths[0]);

@@ -219,3 +219,10 @@
 - **Adds:** System, Light and Dark modes before and after sign-in, same-browser synchronization and prepaint application. The OAuth workspace gains a collapsible desktop rail and single-column phone layout without changing protected navigation.
 - **Verification:** Windows and Ubuntu package gates and actual pinned Edge passed on the 134-input candidate. Two tabs of one disposable profile proved synchronization; the first-paint check rejected an intentional late theme. Minimum measured text contrast was 6.64:1 at 1280 and 360 CSS px.
 - **Deferred:** Full target UI, including PR and file views, and independent review.
+
+## v0.30 — Read-only GitHub PR observation (controlled checkpoint)
+
+- **Artifacts:** [Design](../design-docs/design.md#30-observe-pull-request-delivery) and [M-30](../exec-plans/active/pr-observation.md#progress-log).
+- **Adds:** An explicit OAuth Session action checks one PR number in the requester's bound repository. After fresh numeric account proof it makes one bounded GET; verified results show only a known status and canonical link. No persistence, shared association, CI inference or repository mutation.
+- **Verification:** Both package gates and actual Ubuntu PostgreSQL/direct pinned Windows Edge passed on the 135-input candidate with synthetic upstream transport. Failed account proof made no PR request; logout and navigation withheld obsolete responses; database and write counters stayed unchanged.
+- **Deferred:** Live provider observation, run-to-PR binding, CI/review/merge lifecycle and independent review.

@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** [Choose a theme and navigate Sessions](../../design-docs/design.md#29-choose-a-theme-and-navigate-sessions) across hosted OAuth sign-in, list and detail on frozen controlled v0.28.
+**Goal:** [Observe pull request delivery](../../design-docs/design.md#30-observe-pull-request-delivery) privately from hosted OAuth Session detail on frozen controlled v0.29.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [shell and mode checks](oauth-shell.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [observation checks](pr-observation.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -103,6 +103,9 @@ flowchart TD
   subgraph Shell["Round 2 · hosted OAuth presentation"]
     M29["M-29 Choose a theme and navigate Sessions"]
   end
+  subgraph Observation["Round 2 · private OAuth observation"]
+    M30["M-30 Observe pull request delivery"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -151,7 +154,8 @@ flowchart TD
 - M-26 — [List and preview OAuth Session artifacts](oauth-artifacts.md#milestones), [controlled evidence only](oauth-artifacts.md#progress-log). No milestone prerequisites.
 - M-27 — [Qualify one app send and volatile runtime](runner.md#milestones), [offline evidence only](runner.md#progress-log). No milestone prerequisites.
 - M-28 — [Controlled dispatch evidence and outstanding author runtime blocker](pending-dispatch.md#progress-log). Partial; activation remains off.
-- M-29 — [Choose a theme and navigate Sessions](oauth-shell.md#milestones). Independent; no milestone prerequisites.
+- M-29 — [Controlled shell evidence](oauth-shell.md#progress-log); simplification review blocked. No milestone prerequisites.
+- M-30 — [Observe pull request delivery](pr-observation.md#milestones). Independent; no milestone prerequisites.
 
 ## Progress log
 
@@ -204,3 +208,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. M-27 [preflight revision](runner.md#progress-log) indexed; no qualification or dispatch approval.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-27 offline results and independent M-28 after saved v0.28 design approval. Implementation and live activation not approved.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed partial M-28 evidence and independent M-29 after proxy approval of flow 29 including its proposal. No implementation approval or change to earlier holds.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed controlled M-29 evidence and independent M-30 after proxy approval of flow 30 including its proposal. Prior holds unchanged.

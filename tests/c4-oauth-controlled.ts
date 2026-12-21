@@ -83,6 +83,7 @@ async function main() {
   const stopping = new AbortController();
   const proofs = new Map<number, number>();
   const repositoryCalls = new Map<number, number>();
+  const observationCalls = new Map<number, number>();
   const expectedRepositories = [
     { id: 1504639944, full_name: 'dunalduck0/archon-lite-arena' },
     { id: 1504658988, full_name: 'dunalduck2/archon-lite-arena-bob' },
@@ -114,10 +115,40 @@ async function main() {
         const count = (proofs.get(account) ?? 0) + 1;
         proofs.set(account, count);
         console.log(`Controlled OAuth identity ${account} ${count}.`);
+        if (phase === 'before' && account === accounts[0]) {
+          if (marked('pr-wrong-proof') && !marked('pr-wrong-proof-used')) {
+            await mark('pr-wrong-proof-used');
+            return Response.json({ id: accounts[1], login: login(accounts[1]) });
+          }
+          if (marked('pr-failed-proof') && !marked('pr-failed-proof-used')) {
+            await mark('pr-failed-proof-used');
+            return new Response('private account sentinel', { status: 429 });
+          }
+        }
         return Response.json({ id: account, login: login(account) });
       }
       if (account && metadataEnabled) {
         const repository = expectedRepositories[accounts.indexOf(account)];
+        const pr = [41, 42, 43, 44, 45, 46].find(number =>
+          url === `https://api.github.com/repos/${repository.full_name}/pulls/${number}`);
+        if (phase === 'before' && pr !== undefined && ([42, 46].includes(pr) ? account === accounts[1] : account === accounts[0])) {
+          assert.equal(init.body, undefined);
+          assert.equal(init.cache, 'no-store');
+          const count = (observationCalls.get(account) ?? 0) + 1;
+          observationCalls.set(account, count);
+          console.log(`Controlled OAuth PR ${account} ${count} ${pr}.`);
+          if (pr === 44) return new Response('private PR sentinel', { status: 429 });
+          if (pr === 46) {
+            await mark('pr-sending');
+            const signal = AbortSignal.any([stopping.signal, AbortSignal.timeout(7_500),
+              ...(init.signal ? [init.signal] : [])]);
+            while (!marked('release-pr')) await delay(50, undefined, { signal });
+            signal.throwIfAborted();
+            await mark('pr-released');
+          }
+          return Response.json({ number: pr, state: [42, 43].includes(pr) ? 'closed' : 'open', merged: pr === 43,
+            base: { repo: repository }, html_url: 'https://other.invalid/private', url: 'javascript:privateSentinel()' });
+        }
         if (url === `https://api.github.com/repos/${repository.full_name}`) {
           const count = (repositoryCalls.get(account) ?? 0) + 1;
           repositoryCalls.set(account, count);

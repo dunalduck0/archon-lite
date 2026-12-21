@@ -242,6 +242,12 @@ try {
     assert.ok(login.code === 200 && login.text.includes('Sign in with GitHub'));
     assert.equal((await call(`/api/sessions/${sessionId}`)).code, 401);
     assert.equal((await call(`/api/sessions/${sessionId}/copilot-access`, { method: 'POST' })).code, 401);
+    const pr = `/api/sessions/${sessionId}/pr-observation`;
+    const anonymous = await call(pr, { method: 'POST', body: '{"number":41}' });
+    assert.equal(anonymous.code, 401);
+    assert.equal(anonymous.headers['cache-control'], 'private, no-store');
+    assert.equal(anonymous.text, '{"error":{"code":"unauthorized"}}');
+    assert.equal((await call(pr)).code, 404);
   }
 
   stage = 'direct HTTPS readiness';
@@ -351,8 +357,10 @@ try {
     const accounts = [String(aliceID), String(bobID)];
     const sdkLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled SDK '));
     const repositoryLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled OAuth repository '));
+    const prLines = (lines: string[]) => lines.filter(line => line.startsWith('Controlled OAuth PR '));
     const onlyExpectedCalls = (lines: string[]) => assert.ok(lines.every(line =>
       /^Controlled (?:OAuth (?:identity|repository) (?:51274745|371530974) [1-9]\d*|SDK (?:queue|probe) (?:started|sent|disposed|retired) \d+)\.$/.test(line) ||
+      /^Controlled OAuth PR (?:51274745|371530974) [1-4] 4[1-6]\.$/.test(line) ||
       /^Controlled fixed (?:queue select|queue slot|probe slot)\.$/.test(line) ||
       ['account-verified', 'runtime-completed', 'runtime-credential-source-unproven'].some(state => line === accessStage(state))));
     const verifyMetadata = (lines: string[]) => {
@@ -552,6 +560,35 @@ try {
     await put('dispatch-readback-checked');
     const dispatchPhase = () => sql(fixture.settings, async connection => (await connection.query<{ phase: string }>(
       'SELECT phase FROM c4_oauth_dispatch.attempt WHERE attempt_id = $1', [attemptId])).rows.map(row => row.phase));
+    stage = 'explicit PR observations isolated from metadata, grant changes and fixed sends';
+    const prState = async () => {
+      const store = await sql(fixture.settings, async connection => (await connection.query(
+        `SELECT 'grant' AS kind, to_jsonb(g) AS row FROM public.c4_oauth_grant g
+         UNION ALL SELECT 'recovery', to_jsonb(r) FROM public.c4_oauth_recovery r
+         UNION ALL SELECT 'dispatch', to_jsonb(d) FROM c4_oauth_dispatch.attempt d ORDER BY 1, 2`)).rows);
+      return JSON.stringify([await snapshot(), await memoryState(), await artifactState(),
+        await pending(), await validations(), store]);
+    };
+    const writes = () => sql(fixture.settings, async connection => JSON.stringify((await connection.query(
+      `SELECT schemaname, relname, n_tup_ins, n_tup_upd, n_tup_del FROM pg_stat_user_tables ORDER BY 1, 2`)).rows));
+    await delay(1100, undefined, { signal });
+    const [beforePR, beforePRWrites] = await Promise.all([prState(), writes()]);
+    await put('pr-ready');
+    await waitFor('pr-checked');
+    await delay(1100, undefined, { signal });
+    assert.ok(await prState() === beforePR, 'Observation changed product rows');
+    assert.ok(await writes() === beforePRWrites, 'Observation changed write counters');
+    const expectedPR = [[aliceID, 1, 41], [bobID, 1, 42], [aliceID, 2, 43], [aliceID, 3, 44], [aliceID, 4, 45],
+      [bobID, 2, 46]].map(([account, count, number]) => `Controlled OAuth PR ${account} ${count} ${number}.`);
+    const observation = app.lines().slice(admissionCalls.length);
+    const identity = (account: number, count: number) => `Controlled OAuth identity ${account} ${count}.`;
+    assert.deepEqual(observation, [
+      identity(aliceID, 2), expectedPR[0], identity(bobID, 2), expectedPR[1], identity(aliceID, 3), expectedPR[2],
+      identity(aliceID, 4), expectedPR[3], identity(aliceID, 5), expectedPR[4], identity(aliceID, 6), identity(aliceID, 7),
+    ]);
+    assert.ok(await exists(join(control, 'pr-wrong-proof-used')) && await exists(join(control, 'pr-failed-proof-used')));
+    console.log('PR observation: five admitted reads, two rejected account proofs, zero changes to product rows or write counters.');
+    await put('pr-verified');
     stage = 'both accepted bindings, probe exclusion and confirmed retirement';
     await waitFor('validations-complete');
     const expected = [[aliceID, 1504639944, 'dunalduck0/archon-lite-arena'],
@@ -566,6 +603,11 @@ try {
     assert.deepEqual(sdkLines(app.lines()), calls);
     assert.ok(app.lines().includes('Controlled fixed queue slot.') && app.lines().includes('Controlled fixed probe slot.'));
     assert.ok(await exists(join(control, 'metadata-released')), 'Held metadata did not reach provider release');
+    assert.ok(await exists(join(control, 'pr-released')), 'Held PR did not reach provider release');
+    assert.deepEqual(prLines(app.lines()), expectedPR);
+    const trace = app.lines();
+    const heldPRIndex = trace.indexOf(expectedPR.at(-1)!);
+    assert.match(trace[heldPRIndex - 1], /^Controlled OAuth identity 371530974 [1-9]\d*\.$/);
     onlyExpectedCalls(app.lines());
     verifyMetadata(app.lines());
     assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));

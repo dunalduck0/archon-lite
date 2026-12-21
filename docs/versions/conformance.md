@@ -1,6 +1,6 @@
 # v1.0 target conformance — interim matrix
 
-**2026-12-21 · Evidence baseline: v0.29 controlled checkpoint · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-28][C28] adds controlled worker, acknowledgment-loss and browser projection evidence but no hosted-to-isolated CAPI proof; production activation is refused. [M-29][C29] qualifies the OAuth theme and responsive shell.
+**2026-12-21 · Evidence baseline: v0.30 controlled checkpoint · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-28][C28] adds controlled worker, acknowledgment-loss and browser projection evidence but no hosted-to-isolated CAPI proof; production activation is refused. [M-29][C29] qualifies the OAuth theme and responsive shell. [M-30][C30] adds requester-only PR observation with controlled transport, not run association or live delivery.
 
 - **Real** — the exact, bounded requirement in the row is implemented and supported by evidence of the actual mechanism. Controlled runs with real PostgreSQL, HTTPS, Edge or Docker can prove local behavior, not a live-provider claim.
 - **Stand-in** — the behavior exists only on a fixed, synthetic, legacy or operator-only path that substitutes for the target capability. A fixed prompt is still a stand-in for a general task even if the provider is real.
@@ -264,6 +264,7 @@ On a new published checkpoint, record the exact commit, release/checkpoint statu
 [C27]: report.md#v027--single-application-send-and-volatile-runtime-controlled-checkpoint
 [C28]: ../exec-plans/active/pending-dispatch.md#progress-log
 [C29]: ../exec-plans/active/oauth-shell.md#progress-log
+[C30]: ../exec-plans/active/pr-observation.md#progress-log
 [Ubuntu]: ../exec-plans/active/queue.md#progress-log
 [App]: ../../src/server/start-oauth.ts
 [Identity]: ../../src/server/oauth-admission.ts

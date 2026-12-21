@@ -50,7 +50,8 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
   'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped' |
   'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved' | 'memory-query-checked' |
-  'artifacts-empty' | 'artifacts-checked' | 'dispatch-claimed-read' | 'dispatch-ambiguous-read',
+  'artifacts-empty' | 'artifacts-checked' | 'dispatch-claimed-read' | 'dispatch-ambiguous-read' |
+  'pr-checked' | 'pr-wrong-proof' | 'pr-failed-proof' | 'release-pr',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -64,7 +65,7 @@ async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'acces
   'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked' |
   'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked' |
   'memory-query-durable' | 'artifacts-seeded' | 'dispatch-claimed' | 'dispatch-ambiguous' |
-  'dispatch-readback-checked', timeout: number) {
+  'dispatch-readback-checked' | 'pr-ready' | 'pr-verified' | 'pr-sending', timeout: number) {
   const deadline = AbortSignal.timeout(timeout);
   const bounded = AbortSignal.any([signal, deadline]);
   try {
@@ -418,6 +419,17 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   const api = `/api${detail}/copilot-validation`;
   const probe = `${origin}/api${detail}/copilot-access`;
   const metadata = `${origin}/api${detail}/repository-metadata`;
+  const observationPath = `/api${detail}/pr-observation`;
+  const prUrl = `${origin}${observationPath}`;
+  const prButton = (page: Page) => page.getByRole('button', { name: 'Check pull request status', exact: true });
+  const prStatus = (page: Page) => page.locator('#pr-result');
+  const prLabel = (page: Page, status: string) => prStatus(page).and(page.getByText(status, { exact: true }));
+  const prLink = (page: Page) => page.locator('#pr-link a');
+  const enterPR = (page: Page, number: number) => page.getByLabel('Pull request number').fill(String(number));
+  const prCounts = [0, 0];
+  for (const [i, { page }] of people.entries()) page.on('request', request => {
+    if (request.url() === prUrl && request.method() === 'POST') prCounts[i]++;
+  });
   const validation = (page: Page, body?: string, lookup = false) => page.evaluate(async ({ path, body }) => {
     const response = await fetch(path, {
       cache: 'no-store', signal: AbortSignal.timeout(4_000), ...(body === undefined ? {} : {
@@ -1197,6 +1209,89 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   }
   await waitFor('dispatch-readback-checked', 8_000);
 
+  stage = 'explicit requester-only PR observation and exact denial';
+  await waitFor('pr-ready', 8_000);
+  const storage = () => Promise.all(people.map(({ context }) => context.storageState({ indexedDB: true })));
+  const beforeObservation = await storage();
+  const prResponse = (page: Page) => page.waitForResponse(item =>
+    item.url() === prUrl && item.request().method() === 'POST', { timeout: 8_000 });
+  const verifyPR = async (page: Page, number: number, status: string, repository?: string) => {
+    await enterPR(page, number);
+    const [response] = await Promise.all([prResponse(page), page.getByLabel('Pull request number').press('Enter')]);
+    const url = repository && `https://github.com/${repository}/pull/${number}`;
+    assert.equal(response.status(), 200);
+    assert.equal(response.request().postData(), JSON.stringify({ number }));
+    assert.equal(response.headers()['cache-control'], 'private, no-store');
+    assert.ok(await response.text() === JSON.stringify(url ? { status, url } : { status }));
+    await prLabel(page, status).waitFor();
+    assert.equal(await prLink(page).count(), url ? 1 : 0);
+    if (url) {
+      assert.equal(await prLink(page).getAttribute('href'), url);
+      assert.equal(await prLink(page).getAttribute('rel'), 'noopener noreferrer');
+      assert.equal(await prLink(page).getAttribute('referrerpolicy'), 'no-referrer');
+      assert.equal(await prLink(page).getAttribute('target'), '_blank');
+    }
+  };
+  await verifyPR(a, 41, 'Open', 'dunalduck0/archon-lite-arena');
+  assert.equal(await prStatus(b).textContent(), '');
+  assert.equal(await prLink(b).count(), 0);
+  await verifyPR(b, 42, 'Closed', 'dunalduck2/archon-lite-arena-bob');
+  assert.equal(await prStatus(a).textContent(), 'Open');
+  await verifyPR(a, 43, 'Merged', 'dunalduck0/archon-lite-arena');
+  await verifyPR(a, 44, 'Unavailable');
+  assert.equal(await prStatus(b).textContent(), 'Closed');
+  const postPR = (page: Page, body: string, path = observationPath) => page.evaluate(async ({ path, body }) => {
+    const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body, signal: AbortSignal.timeout(4_000) });
+    return { status: response.status, cache: response.headers.get('cache-control'), text: await response.text() };
+  }, { path, body });
+  assert.deepEqual(await postPR(a, '{"number":41,"repository":"elsewhere/private"}'), {
+    status: 400, cache: 'private, no-store', text: '{"error":{"code":"invalid_request"}}',
+  });
+  assert.deepEqual(await postPR(a, '{"number":41}', '/api/sessions/absentFixtureSession0001/pr-observation'), {
+    status: 403, cache: 'private, no-store', text: '{"error":{"code":"observation_denied"}}',
+  });
+  const aCookies = await currentCookies(aContext);
+  const bCookies = await currentCookies(bContext);
+  await aContext.addCookies([bCookies.find(cookie => cookie.name === authCookies[1])!]);
+  try {
+    assert.deepEqual(await postPR(a, '{"number":41}'), {
+      status: 403, cache: 'private, no-store', text: '{"error":{"code":"observation_denied"}}',
+    });
+  } finally { await aContext.addCookies(aCookies); }
+
+  stage = 'held PR response discarded across navigation and history';
+  const prCDP = await aContext.newCDPSession(a);
+  const prHeld = Promise.withResolvers<string>();
+  prCDP.on('Fetch.requestPaused', event => { prHeld.resolve(event.requestId); });
+  try {
+    await prCDP.send('Fetch.enable', { patterns: [{ urlPattern: prUrl, requestStage: 'Response' }] });
+    await enterPR(a, 45);
+    await prButton(a).click();
+    const paused = await Promise.race([prHeld.promise, delay(4_000, undefined, { ref: false })
+      .then(() => assert.fail('PR response was not held'))]);
+    await visit(a, '/');
+    await prCDP.send('Fetch.continueRequest', { requestId: paused }).catch(() => undefined);
+    assert.equal(await prButton(a).count(), 0);
+    await a.goBack({ waitUntil: 'domcontentloaded' });
+    await prButton(a).waitFor();
+    assert.equal(await prStatus(a).textContent(), '');
+    assert.equal(await prLink(a).count(), 0);
+  } finally { await prCDP.detach(); }
+  for (const checkpoint of ['pr-wrong-proof', 'pr-failed-proof'] as const) {
+    await send(checkpoint);
+    await enterPR(a, 41);
+    const [response] = await Promise.all([prResponse(a), prButton(a).click()]);
+    assert.ok(response.status() === 403 && await response.text() === '{"error":{"code":"observation_denied"}}');
+    await prLabel(a, 'Unavailable').waitFor();
+    assert.equal(await prLink(a).count(), 0);
+    await visit(a, detail);
+  }
+  assert.deepEqual(await storage(), beforeObservation);
+  assert.deepEqual(prCounts, [8, 1]);
+  await send('pr-checked');
+  await waitFor('pr-verified', 8_000);
+
   stage = 'explicit requester-only metadata, reload and independent failure';
   const checkMetadata = async (requester: Page, peer: Page, expected: string) => {
     const [response] = await Promise.all([
@@ -1296,11 +1391,20 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     const saved = await currentCookies(bContext);
     const late = b.waitForResponse(item => item.url() === metadata, { timeout: 10_000 });
     void late.catch(() => undefined);
+    const latePR = prResponse(b);
+    void latePR.catch(() => undefined);
     try {
+      await enterPR(b, 46);
+      await Promise.all([waitFor('pr-sending', 5_000), prButton(b).click()]);
       stage = 'held repository result: await the controlled provider barrier';
       await Promise.all([waitFor('metadata-sending', 5_000), metadataButton(b).click()]);
       stage = 'held repository result: confirm second-tab revocation before release';
       await revoke(other);
+      await send('release-pr');
+      const refusedPR = await latePR;
+      assert.ok(refusedPR.status() === 403 && await refusedPR.text() === '{"error":{"code":"observation_denied"}}');
+      await prLabel(b, 'Unavailable').waitFor();
+      assert.equal(await prLink(b).count(), 0);
       await send('release-metadata');
       stage = 'held repository result: verify redacted denial and stale-cookie rejection';
       const refused = await late;
@@ -1423,6 +1527,7 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
     '1:status', '1:stop', '0:stop', '0:status', '0:status', '1:status']);
   assert.deepEqual(counts, [{ starts: 0, submits: 1, recovers: 6, external: 0, metadata: 2, searches: 2 },
     { starts: 0, submits: 1, recovers: 5, external: 0, metadata: 2, searches: 2 }]);
+  assert.deepEqual(prCounts, [8, 2]);
 }
 
 async function profileReopen(fixture: Parameters<Parameters<typeof withBrowser>[1]>[0], freshContext: BrowserContext) {

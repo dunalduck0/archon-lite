@@ -1,11 +1,12 @@
-# Archon-Lite arena c4 design — v0.29
+# Archon-Lite arena c4 design — v0.30
 
 ## Scope and assumptions
 
-When execution is explicitly enabled, Alice can submit a new Session request for one attempt under her own GitHub authority. If the send might have happened but its outcome is unknown, she sees a redacted status and the app never sends that request again. Old pending requests stay record-only.
+Alice can explicitly check a pull request from a hosted OAuth Session. Only she sees the observed state and, when verified, a safe GitHub link. If the check cannot verify the result, she sees Unavailable.
 
 ### Decisions
 
+- **v0.30 is observation only.** No permission, Session association or CI claims; no writes or execution. [Existing metadata code](../../src/server/oauth-repository-metadata.ts) demonstrates a separate repository read, not PR observation.
 - **v0.29 is presentation only:** theme and responsive shell for hosted OAuth sign-in, Sessions list and detail. The [immutable target UI](../target/ui-v1.0.md#2-visual-reference) is visual guidance only; no copied assets or broader target features. [Current markup](../../src/web/oauth.html) demonstrates existing controls, not shell conformance.
 - **Start v0.28 from supplied `b0df558e3b9d5a43b8d737d1d157cb686c951dd5`.** Preserve flows 1–27 except for the explicit extension in flow 28; fixed sources, bindings, pins and separate legacy dispatch stay unchanged. [One-shot live evidence](../versions/report.md#v014--live-per-author-copilot-access) is separate from [controlled queue evidence](../exec-plans/active/oauth-validation.md#progress-log); the [queue live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) remains deferred.
 - **Keep v0.27 BYOK offline-only.** [M-27 evidence](../exec-plans/active/runner.md#progress-log) demonstrated one app send, correlation, volatility and retirement in the offline setup, not CAPI or durable integration. Its approved equivalent device check applies only at the volatile boundary, never to the [fixed resolver](../../src/model/copilot-access-linux.ts).
@@ -62,8 +63,8 @@ Same-origin browser edge. Fixtures are injected, never imported from `tests/` by
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
-| C-01 | chat-ui | `src/web/` | Browser | Existing OAuth controls; owns theme and responsive shell. Proposal: explicit Session artifact list and inert, transient preview. |
-| C-02 | local-web | `src/server/` | chat-ui | Existing protected OAuth routes. Proposal: validate artifact selectors and reauthorize before private, no-store disclosure. |
+| C-01 | chat-ui | `src/web/` | Browser | Existing OAuth controls, theme and responsive shell; explicit, transient PR observation. Proposal: explicit Session artifact list and inert, transient preview. |
+| C-02 | local-web | `src/server/` | chat-ui | Protected OAuth routes and private, no-store PR observation. Proposal: validate artifact selectors and reauthorize before private, no-store disclosure. |
 | C-03 | conversation | `src/conversation/` | local-web | Released queue and controls, unchanged. |
 | C-04 | model-adapter | `src/model/` | conversation | Released restricted execution, unchanged. |
 | C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web, oauth-admission, oauth-provision | Existing workspace, search, query and Memory; no fixture persistence. Proposal: verify isolated artifact storage and project bounded rows in a protected read-only snapshot. |
@@ -207,16 +208,24 @@ Preserve the [install, protected read and display contract](../exec-plans/active
 
 ### 28. Execute a newly eligible OAuth Session request
 
-1. Default off. Require explicit operator opt-in and a fresh verified install marker, not a startup migration or an old marker. With both present, normal holder-only submission may record eligibility with the server-resolved exact original author, grant generation, numeric GitHub account and repository binding. Preserve Session, ID and exact accepted bytes. Never promote old or ineligible rows, including on Resume, installation, enablement or restart. Claim handoff never transfers authorship.
-2. Verify opt-in and the install marker at execution admission too. Use the same slot and durable marker clearance as both fixed paths in [flow 21](#21-fence-the-fixed-one-shot-and-fixed-queue). Confirm the conditional claim before execution; Stop/Resume ends at claim. Confirm durable send intent for that exact attempt before send. Noncurrent authority, unconfirmed claim or intent, or incomplete marker proof refuses send. Keep transactions short.
-3. Before send, independently reverify the exact current original authority and binding (including GitHub account proof) and the runtime's [explicit-only credential source](../versions/design-v0.14.md#14-test-copilot-access-for-this-author). Use only that author's exact recorded grant generation; no ambient login, substitute grant or BYOK fallback. The distinct CAPI profile retains flow 27's strict volatile runtime, pinned SDK/CLI/protocol and single-send boundary. Tools, MCP, repository context, hooks, skills and memory stay disabled. `createVolatileRunner` in [the runner source](../../src/model/runner/index.ts) is offline-only today; its fixture configuration is not production authentication.
-4. After a possible send, never replay, even after restart. Missing correlation, lost acknowledgment or timeout is ambiguous; ignore late events. Release shared ownership only after positive retirement and confirmed settlement of the same attempt. Uncertainty, including late intent, keeps the fence. Return only authorized redacted statuses; never expose or persist a raw reply outside volatile runtime state. A new request must be explicitly authored after safe release, not generated from the old attempt.
+The [full M-28 pending-dispatch milestone](../exec-plans/active/pending-dispatch.md#m-28--execute-a-newly-eligible-oauth-session-request) governs this lane. **Production opt-in is currently refused** by [hosted startup](../../src/server/start-oauth.ts), not merely off by default. [Controlled evidence is partial](../exec-plans/active/pending-dispatch.md#progress-log); qualified author runtime and approved transport remain unproven.
+
+1. Opt-in and a fresh verified install marker gate new holder submissions only. Preserve exact request and original authority; no promotion or authorship transfer.
+2. Recheck both gates at admission. Use flow 21's shared slot and durable clearance; confirm claim and exact-attempt intent. Stop/Resume ends at claim.
+3. Before one send, reprove original authority, binding and explicit-only credential source. Use the distinct restricted, volatile CAPI profile with no fallback.
+4. Never replay a possible send. Keep uncertainty fenced until positive retirement and confirmed same-attempt settlement. Disclose only authorized redacted status.
 
 ### 29. Choose a theme and navigate Sessions
 
 System (default), Light and Dark are available before and after sign-in. Remember the choice per browser, synchronize tabs, and follow OS changes in System without reload or wrong-theme flash.
 
 **Proposal:** Use a collapsible desktop rail and single-column phone layout with a keyboard-accessible toggle. Keep native links and existing controls reachable; unavailable preferences fall back to System.
+
+### 30. Observe pull request delivery
+
+From Session detail, the requester explicitly checks a PR number in the server-bound repository. Verify current requester and Session authority before the read and before disclosure. Return only **Open**, **Closed**, **Merged**, or **Unavailable** to that requester. Clear stale results on authority loss or navigation.
+
+**Proposal:** Use one bounded GitHub PR GET with the requester's authority, no redirects or retries. Verify repository and PR identity; construct the HTTPS GitHub link from verified coordinates, never from a returned URL. Failed or unverifiable checks show Unavailable with no link.
 
 ## Architecture invariants
 
@@ -239,6 +248,7 @@ Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) 
 - **A-28 — Local guarantee only.** Require exact-candidate proof; no CAPI delivery count, remote retention or cancellation guarantee.
 - **A-29 — Separate controlled proofs.** On the exact candidate demonstrate real product composition, durable fencing and GitHub transport with controlled responses; separately demonstrate the actual offline runner. Neither establishes live credential source, credit use or CAPI acceptance. See [Environments](../../AGENTS.md#environments).
 - **A-30 — Presentation is not authority.** Persist only theme; retain literal rendering and existing requests, authorization and dispatch restrictions. Text meets WCAG AA contrast in both themes.
+- **A-31 — Observation is not delivery authority.** No automatic fetch, persistence, dispatch, or repository writes. Status and link prove neither permission, association with a Session or request, nor CI or merge readiness.
 
 ## Open questions and risks
 

@@ -227,3 +227,10 @@
 |---|---|
 | Share theme through the server or browser? | Browser preference only. Initialize before paint from a same-origin asset; keep identity and workspace data out of theme storage and leave CSP unchanged. |
 | What does this UI slice claim? | Responsive OAuth workspace and verified theme behavior only, not renderers, PR menus, or release readiness. |
+
+## v0.30
+
+| Question | Arena proxy decision |
+|---|---|
+| Does observing a PR associate it with a run or prove write authority? | No. Verify exact author, repository and PR once and expose only a requester-local status and canonical link. No persistence, CI or permission inference, polling, or repository writes. |
+| What does the checkpoint prove? | Actual controlled app boundaries with synthetic GitHub transport. Live provider observation and the delivery lifecycle remain separate. |

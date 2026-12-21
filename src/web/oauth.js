@@ -68,6 +68,13 @@ const metadataLifetime = new AbortController();
 const metadataOutcomes = new Set([
   'Matching metadata visible', 'Matching metadata visible; GitHub reports pull permission', 'Not verified', 'Unavailable',
 ]);
+const prForm = field('pr-observation');
+const prNumber = field('pr-number');
+const prButton = field('check-pr');
+const prResult = field('pr-result');
+const prLink = field('pr-link');
+const prLifetime = new AbortController();
+const prStatuses = new Set(['Open', 'Closed', 'Merged']);
 const validationPath = detail && `/api/sessions/${detail[1]}/copilot-validation`;
 const validationLifetime = new AbortController();
 let submission;
@@ -158,6 +165,7 @@ async function load() {
     }
     accessButton.hidden = false;
     metadataButton.hidden = false;
+    if (!prLifetime.signal.aborted) prForm.hidden = false;
     field('validation').hidden = false;
   } else {
     searchForm.hidden = false;
@@ -487,6 +495,7 @@ function showHolder(claimant) {
 }
 
 function clearClaim() {
+  clearPR();
   claimLifetime.abort();
   clearPending();
   claimPanel.hidden = true;
@@ -840,6 +849,61 @@ metadataButton.addEventListener('click', async () => {
     if (!signal.aborted) message('Could not confirm the repository metadata check.');
   } finally {
     if (!signal.aborted) metadataButton.disabled = false;
+  }
+});
+
+function clearPR(notice = '') {
+  prLifetime.abort();
+  prForm.hidden = true;
+  prNumber.value = '';
+  prResult.textContent = notice;
+  prLink.textContent = '';
+}
+
+prForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const { signal } = prLifetime;
+  if (!detail || prForm.hidden || prButton.disabled || signal.aborted) return;
+  prResult.textContent = '';
+  prLink.textContent = '';
+  const number = Number(prNumber.value);
+  if (!/^[1-9]\d{0,15}$/.test(prNumber.value) || String(number) !== prNumber.value ||
+      !Number.isSafeInteger(number)) {
+    prResult.textContent = 'Unavailable';
+    return;
+  }
+  prButton.disabled = true;
+  prNumber.disabled = true;
+  try {
+    const { status, body } = await request(`/api/sessions/${detail[1]}/pr-observation`, {
+      ...post, signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ number }),
+    });
+    if (signal.aborted) return;
+    if (status === 401 || status === 403) {
+      clearPR('Unavailable');
+      return;
+    }
+    if (status !== 200 || !prStatuses.has(body?.status) || typeof body.url !== 'string' ||
+        !/^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}\/)[A-Za-z0-9_.-]+\/pull\/[1-9]\d*$/.test(body.url) ||
+        !body.url.endsWith(`/pull/${number}`)) {
+      prResult.textContent = 'Unavailable';
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = body.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.referrerPolicy = 'no-referrer';
+    link.textContent = 'View pull request on GitHub';
+    prLink.append(link);
+    prResult.textContent = body.status;
+  } catch {
+    if (!signal.aborted) prResult.textContent = 'Unavailable';
+  } finally {
+    if (!signal.aborted) {
+      prButton.disabled = false;
+      prNumber.disabled = false;
+    }
   }
 });
 
