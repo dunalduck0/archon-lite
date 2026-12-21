@@ -3604,9 +3604,218 @@ async function proveParentedPull() {
   }
 }
 
+async function proveFailedCheck() {
+  const { readFileSync } = await import('node:fs');
+  const { sessions, githubProduct } = await import('../src/sessions/index.js');
+  const { githubPolicy, scratchRepositories } = await import('../src/identity/index.js');
+  const { openStore } = await import('../src/store/index.js');
+  const { deviceDouble, mergeProtocol } = await import('./device.js');
+  const alice = '51274745';
+  const bob = '371530974';
+  const aliceRepo = scratchRepositories.dunalduck0;
+  const bobRepo = scratchRepositories.dunalduck2;
+  const head = 'cc04307d00ff51b0973c8a08786ac66c7e94b86e';
+  const branch = 'c2/v115-probe';
+  const priorHead = 'a51560c77551d02f0d93816a937599da1b2da8c9';
+  const oldHead = 'fd15aeb796cd86d3d15f318c400e66f5e8c3f569';
+  const checkPath = `/repos/${aliceRepo}/commits/${head}/check-runs`;
+  const aliceToken = `gho_${randomUUID()}`;
+  const bobToken = `gho_${randomUUID()}`;
+  const tokenHash = value => createHash('sha256').update(value).digest('hex');
+  const aliceHash = tokenHash(aliceToken);
+  assert.equal(docker('exec', id, 'cat', '/sys/fs/cgroup/memory.max'), '536870912');
+  assert.notEqual(dbPort, '4202');
+  assert.equal(readFileSync(new URL('../src/web/index.js', import.meta.url), 'utf8').includes('proveFailedCheck'), false);
+  assert.equal(readFileSync(new URL('../src/model/index.js', import.meta.url), 'utf8').includes('proveFailedCheck'), false);
+  let app;
+  const servers = [];
+  const originalFetch = globalThis.fetch;
+  const failure = [{
+    name: 'test', status: 'completed', conclusion: 'failure', head_sha: head,
+    output: { summary: aliceToken }, details_url: `http://127.0.0.1/${aliceToken}`
+  }];
+  try {
+    stage = 'failed check';
+    await (await connect()).end();
+    const seeded = await openStore(() => {}, githubPolicy());
+    await seeded.close();
+    const db = await connect();
+    try {
+      await db.query(`INSERT INTO members(id) VALUES($1),($2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_accounts(login, id) VALUES('dunalduck0',$1),('dunalduck2',$2)`, [alice, bob]);
+      await db.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours'),
+              ($4,'dunalduck2',$5,$6, clock_timestamp() + interval '8 hours')`,
+      [alice, aliceToken, randomUUID(), bob, bobToken, randomUUID()]);
+      await db.query(`INSERT INTO checkout_attempts(author, attempt, state) VALUES($1,'bare','stopped'),($1,'revised','stopped')`, [alice]);
+      await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+        VALUES($1,$2,$3,'accepted',8)`, [alice, aliceRepo, oldHead]);
+      await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state)
+        VALUES($1,$2,$3,'unresolved')`, [alice, aliceRepo, priorHead]);
+      await db.query(`INSERT INTO github_probe_attempts(author, repository, head, state, number)
+        VALUES($1,$2,$3,'accepted',25)`, [alice, aliceRepo, head]);
+      await db.query(`INSERT INTO push_attempts(author, state) VALUES($1,'accepted')`, [alice]);
+      await db.query(`INSERT INTO parented_attempts(author, state) VALUES($1,'accepted')`, [alice]);
+    } finally { await db.end(); }
+    async function counts(sql, args = []) {
+      const client = await connect();
+      try { return (await client.query(sql, args)).rows; }
+      finally { await client.end(); }
+    }
+    let httpCalls = 0;
+    globalThis.fetch = () => {
+      httpCalls += 1;
+      return Promise.reject(Error('must not call'));
+    };
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    async function denied(input) {
+      const mark = httpCalls;
+      const result = await app.proveFailedCheck(input);
+      assert.equal(result.denial, 'Repository denied');
+      assert.equal(result.calls, 0);
+      assert.equal(result.git, 0);
+      assert.equal(result.established, false);
+      assert.equal(result.evidence, null);
+      assert.equal(JSON.stringify(result).includes(aliceToken), false);
+      assert.equal(JSON.stringify(result).includes(bobToken), false);
+      assert.equal(httpCalls, mark);
+    }
+    await denied({ author: alice, login: 'dunalduck0', repository: bobRepo });
+    await denied({ author: alice, login: 'dunalduck2', repository: aliceRepo });
+    await denied({ author: bob, login: 'dunalduck2', repository: bobRepo });
+    await denied({ author: bob, login: 'dunalduck0', repository: aliceRepo });
+    await assert.rejects(() => app.proveFailedCheck({
+      author: alice, login: 'dunalduck0', repository: aliceRepo, api: 'http://127.0.0.1', fetch() {}, token: aliceToken, head: 'caller'
+    }), /Repository denied/);
+    assert.equal(httpCalls, 0);
+    const missing = await connect();
+    try { await missing.query('DELETE FROM github_grants WHERE author=$1', [alice]); }
+    finally { await missing.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const restoreGrant = await connect();
+    try {
+      await restoreGrant.query(`INSERT INTO github_grants(author, login, token, version, expires_at)
+        VALUES($1,'dunalduck0',$2,$3, clock_timestamp() + interval '8 hours')`, [alice, aliceToken, randomUUID()]);
+    } finally { await restoreGrant.end(); }
+    const revoked = await connect();
+    try { await revoked.query('UPDATE github_grants SET revoked=true WHERE author=$1', [alice]); }
+    finally { await revoked.end(); }
+    await denied({ author: alice, login: 'dunalduck0', repository: aliceRepo });
+    const restoreRevoke = await connect();
+    try { await restoreRevoke.query('UPDATE github_grants SET revoked=false WHERE author=$1', [alice]); }
+    finally { await restoreRevoke.end(); }
+    await app.close();
+    app = null;
+    globalThis.fetch = originalFetch;
+    const constructed = [];
+    const factory = await sessions(githubProduct({
+      env: process.env, exclusive: true, factory: () => { constructed.push('sdk'); throw Error('sdk'); }
+    }));
+    try {
+      await assert.rejects(() => factory.proveFailedCheck({
+        author: alice, login: 'dunalduck0', repository: aliceRepo
+      }), /Repository denied/);
+      assert.equal(constructed.length, 0);
+    } finally { await factory.close(); }
+    async function withGitHub(state, fn) {
+      const script = mergeProtocol({
+        repository: aliceRepo,
+        checks: state.checks ?? { [head]: failure },
+        forceStatus: state.forceStatus,
+        drop: state.drop
+      });
+      const doubled = deviceDouble(request => state.alter?.(request) ?? script(request));
+      servers.push(doubled);
+      const base = await doubled.listen();
+      globalThis.fetch = (url, init) => {
+        const parsed = new URL(url);
+        if (parsed.origin !== 'https://api.github.com') return Promise.reject(Error('origin'));
+        return originalFetch(`${base}${parsed.pathname}${parsed.search}`, init);
+      };
+      try { return await fn(doubled); }
+      finally { globalThis.fetch = originalFetch; }
+    }
+    app = await sessions(githubProduct({ env: process.env, exclusive: true }));
+    const stopped = await withGitHub({}, async doubled => ({
+      result: await app.proveFailedCheck({ author: alice, login: 'dunalduck0', repository: aliceRepo }),
+      doubled
+    }));
+    assert.equal(stopped.doubled.requests.length, 1);
+    assert.equal(stopped.doubled.requests[0].method, 'GET');
+    assert.equal(stopped.doubled.requests[0].url, checkPath);
+    assert.equal(stopped.doubled.requests.some(item => item.method !== 'GET'), false);
+    assert.equal(stopped.result.ok, false);
+    assert.equal(stopped.result.established, true);
+    assert.equal(stopped.result.waiting, false);
+    assert.equal(stopped.result.stopped, 'failed-check');
+    assert.equal(stopped.result.disposition, 'stopped');
+    assert.deepEqual(stopped.result.evidence, {
+      author: alice, repository: aliceRepo, number: 25, branch, head,
+      check: 'test', completion: 'completed', conclusion: 'failure', disposition: 'stopped'
+    });
+    assert.equal(stopped.result.actionable, false);
+    assert.equal(stopped.result.review, false);
+    assert.equal(stopped.result.updateBranch, false);
+    assert.equal(stopped.result.merge, false);
+    assert.equal(stopped.result.git, 0);
+    assert.equal(stopped.result.signIn, false);
+    assert.equal(JSON.stringify(stopped.result).includes(aliceToken), false);
+    assert.equal(JSON.stringify(stopped.result).includes(bobToken), false);
+    const waiting = await withGitHub({
+      checks: { [head]: [{ name: 'test', status: 'in_progress', conclusion: null, head_sha: head }] }
+    }, doubled => app.proveFailedCheck({ author: alice, login: 'dunalduck0', repository: aliceRepo }).then(result => ({ result, doubled })));
+    assert.equal(waiting.doubled.requests.length, 1);
+    assert.equal(waiting.result.waiting, true);
+    assert.equal(waiting.result.established, false);
+    assert.equal(waiting.result.disposition, 'waiting');
+    assert.equal(waiting.result.evidence, null);
+    assert.equal(waiting.result.ok, false);
+    const unauthorized = await withGitHub({ forceStatus: 401 }, doubled => app.proveFailedCheck({
+      author: alice, login: 'dunalduck0', repository: aliceRepo
+    }).then(result => ({ result, doubled })));
+    assert.equal(unauthorized.doubled.requests.length, 1);
+    assert.equal(unauthorized.result.signIn, true);
+    assert.equal(unauthorized.result.status, 401);
+    assert.equal(unauthorized.result.established, false);
+    assert.equal(unauthorized.result.evidence, null);
+    assert.equal(unauthorized.doubled.requests.some(item => item.url.includes('/login/')), false);
+    const forbidden = await withGitHub({ forceStatus: 403 }, doubled => app.proveFailedCheck({
+      author: alice, login: 'dunalduck0', repository: aliceRepo
+    }).then(result => ({ result, doubled })));
+    assert.equal(forbidden.result.status, 403);
+    assert.equal(forbidden.result.signIn, false);
+    assert.equal(forbidden.result.established, false);
+    const lost = await withGitHub({ drop: { method: 'GET' } }, doubled => app.proveFailedCheck({
+      author: alice, login: 'dunalduck0', repository: aliceRepo
+    }).then(result => ({ result, doubled })));
+    assert.equal(lost.doubled.requests.length, 1);
+    assert.equal(lost.result.stopped, 'response-lost');
+    assert.equal(lost.result.established, false);
+    assert.equal(lost.result.evidence, null);
+    assert.deepEqual(await counts(`SELECT attempt, state FROM checkout_attempts WHERE author=$1 ORDER BY attempt`, [alice]), [
+      { attempt: 'bare', state: 'stopped' },
+      { attempt: 'revised', state: 'stopped' }
+    ]);
+    assert.equal((await counts(`SELECT state FROM github_probe_attempts WHERE author=$1 AND head=$2`, [alice, priorHead]))[0].state, 'unresolved');
+    assert.equal((await counts(`SELECT number FROM github_probe_attempts WHERE author=$1 AND head=$2`, [alice, oldHead]))[0].number, 8);
+    assert.equal((await counts(`SELECT number, state FROM github_probe_attempts WHERE author=$1 AND head=$2`, [alice, head]))[0].number, 25);
+    assert.equal((await counts(`SELECT state FROM github_probe_attempts WHERE author=$1 AND head=$2`, [alice, head]))[0].state, 'accepted');
+    assert.equal((await counts(`SELECT state FROM push_attempts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    assert.equal((await counts(`SELECT state FROM parented_attempts WHERE author=$1`, [alice]))[0].state, 'accepted');
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_repairs'))[0].n, 0);
+    assert.equal((await counts('SELECT count(*)::int AS n FROM github_grants'))[0].n, 2);
+    assert.equal(tokenHash((await counts('SELECT token FROM github_grants WHERE author=$1', [alice]))[0].token), aliceHash);
+    console.error('failed check: pass');
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (app) await app.close().catch(() => {});
+    for (const server of servers) await server.close().catch(() => {});
+  }
+}
+
 try {
   assert.equal(process.platform, 'linux');
-  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test', 'stored-test', 'push-test', 'pull-test', 'parented-test', 'parented-pull-test'].includes(mode));
+  assert.ok(['test', 'edge', 'live', 'store', 'device', 'read-test', 'stored-test', 'push-test', 'pull-test', 'parented-test', 'parented-pull-test', 'failed-check-test'].includes(mode));
   if (mode === 'live') {
     assert.match(process.version, /^v24\./);
     const release = readFileSync('/etc/os-release', 'utf8');
@@ -3624,7 +3833,7 @@ try {
       if (!listening(port)) { dbPort = String(port); break; }
     }
     if (!dbPort) throw Error('No free arena port');
-  } else if (mode === 'read-test' || mode === 'stored-test' || mode === 'push-test' || mode === 'pull-test' || mode === 'parented-test' || mode === 'parented-pull-test') {
+  } else if (mode === 'read-test' || mode === 'stored-test' || mode === 'push-test' || mode === 'pull-test' || mode === 'parented-test' || mode === 'parented-pull-test' || mode === 'failed-check-test') {
     if (listening(4202)) grantsHeld = true;
     dbPort = '';
     for (let port = 4203; port <= 4299; port++) {
@@ -3741,6 +3950,24 @@ try {
     assert.match(`${failed.stderr}`, /forced parented-pull-test failure/);
     assert.match(`${failed.stderr}`, /Owned containers and volume removed/);
     await proveParentedPull();
+  } else if (mode === 'failed-check-test') {
+    delete process.env.C2_OAUTH;
+    delete process.env.C2_SDK;
+    delete process.env.C2_IDS;
+    delete process.env.C2_COPILOT_GRANTS;
+    delete process.env.C2_REPOSITORY_GRANTS;
+    await (await connect()).end();
+    if (process.env.C2_FAILED_CHECK_FAIL === '1') {
+      stage = 'forced failure';
+      throw Error('forced failed-check-test failure');
+    }
+    const failed = spawnSync(process.execPath, ['test/database.js', 'failed-check-test'], {
+      env: { ...process.env, C2_FAILED_CHECK_FAIL: '1' }, encoding: 'utf8', timeout: 180000
+    });
+    assert.notEqual(failed.status, 0);
+    assert.match(`${failed.stderr}`, /forced failed-check-test failure/);
+    assert.match(`${failed.stderr}`, /Owned containers and volume removed/);
+    await proveFailedCheck();
   } else if (mode === 'stored-test') {
     delete process.env.C2_OAUTH;
     delete process.env.C2_SDK;

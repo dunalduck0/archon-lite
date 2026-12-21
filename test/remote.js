@@ -23,7 +23,7 @@ const ssh = (cmd, input) => execFileSync('ssh', [...trust, host, cmd],
   { input, stdio: [input ? 'pipe' : 'ignore', 'inherit', 'inherit'] });
 
 export async function remote(mode, run) {
-  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list', 'parented-test', 'parented-once', 'parented-pull-test', 'parented-pull-once', 'parented-pull-list'].includes(mode));
+  assert.ok(['offline', 'edge', 'live', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list', 'parented-test', 'parented-once', 'parented-pull-test', 'parented-pull-once', 'parented-pull-list', 'failed-check-test'].includes(mode));
   const dir = `c2-${randomUUID()}`;
   const cd = 'cd ~/arena/c2 && ';
   const archive = execFileSync('tar', ['-cf', '-', 'src', 'test', 'package.json', 'package-lock.json'], { maxBuffer: 8 * 1024 * 1024 });
@@ -97,6 +97,7 @@ export async function remote(mode, run) {
     if (mode === 'parented-test') return ssh(root + 'node test/database.js parented-test');
     if (mode === 'pull-test') return ssh(root + 'node test/database.js pull-test');
     if (mode === 'parented-pull-test') return ssh(root + 'node test/database.js parented-pull-test');
+    if (mode === 'failed-check-test') return ssh(root + 'node test/database.js failed-check-test');
     const child = spawn('ssh', [...trust, host, root + `node test/database.js ${mode}`], { stdio: ['pipe', 'pipe', 'inherit'] });
     const done = once(child, 'exit');
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -125,6 +126,6 @@ export async function remote(mode, run) {
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2] ?? 'offline';
-  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list', 'parented-test', 'parented-once', 'parented-pull-test', 'parented-pull-once', 'parented-pull-list'].includes(mode));
+  assert.ok(['offline', 'postgres', 'store', 'isolation', 'restore', 'capacity', 'device', 'checkout', 'read-test', 'read', 'stored-test', 'stored', 'push-test', 'push', 'pull-test', 'pull-once', 'pull-list', 'parented-test', 'parented-once', 'parented-pull-test', 'parented-pull-once', 'parented-pull-list', 'failed-check-test'].includes(mode));
   await remote(mode);
 }

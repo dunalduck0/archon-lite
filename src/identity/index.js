@@ -818,6 +818,122 @@ export async function parentedPullVerified(load, author, options = {}) {
   return verifyBoundPull(load, author, options, parentedPullBinding);
 }
 
+export const failedCheckNumber = 25;
+export const failedCheckName = 'test';
+const failedCheckOrigin = 'https://api.github.com';
+
+function failedOutcome(fields) {
+  return {
+    ok: false, denial: null, stopped: null, status: null, calls: 0, signIn: false, git: 0,
+    waiting: false, established: false, actionable: false, review: false, updateBranch: false, merge: false,
+    author: null, repository: null, number: null, branch: null, head: null, check: null,
+    completion: null, conclusion: null, disposition: null, ...fields
+  };
+}
+
+function failedDenied() {
+  return failedOutcome({ denial: 'Repository denied' });
+}
+
+function failedAlice(row, repository) {
+  if (repository !== parentedPullRepository || !row || row.revoked === true) return false;
+  if (row.admitted !== true || row.bound !== true || row.login !== 'dunalduck0') return false;
+  if (String(row.author) !== '51274745') return false;
+  if (scratchAuthors['51274745'] !== 'dunalduck0' || scratchRepositories.dunalduck0 !== parentedPullRepository) return false;
+  if (typeof row.token !== 'string' || !row.token || /[\s\u0000]/.test(row.token)) return false;
+  return grantFailure({ login: 'dunalduck0', revoked: false }, 'repository', parentedPullRepository) === null;
+}
+
+function failedCoordinates(options) {
+  return !!(options?.token || options?.row || options?.grant || options?.head || options?.base ||
+    options?.url || options?.repository || options?.destination || options?.remote || options?.login ||
+    options?.spawn || options?.endpoint);
+}
+
+function classifyRuns(body, link) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !Array.isArray(body.check_runs)) return { stopped: 'malformed' };
+  if (body.check_runs.some(item => !item || typeof item !== 'object')) return { stopped: 'malformed' };
+  if (/rel="?next"?/.test(link ?? '') || body.check_runs.length >= 100) return { stopped: 'ambiguous' };
+  const named = body.check_runs.filter(item => item.name === failedCheckName);
+  if (named.length === 0) return { stopped: 'missing' };
+  if (named.length > 1) return { stopped: 'ambiguous' };
+  const run = named[0];
+  if (run.head_sha !== parentedPullHead) return { stopped: 'wrong-head' };
+  if (typeof run.status !== 'string' || !run.status) return { stopped: 'malformed' };
+  if (run.status !== 'completed') {
+    if (['queued', 'in_progress', 'waiting', 'pending', 'requested'].includes(run.status)) {
+      return { waiting: true, completion: run.status };
+    }
+    return { stopped: 'malformed' };
+  }
+  if (run.conclusion !== 'failure') return { stopped: 'withheld' };
+  return { failed: true, completion: 'completed', conclusion: 'failure' };
+}
+
+export async function classifyFailedCheck(row, repository, options = {}) {
+  if (!failedAlice(row, repository) || failedCoordinates(options)) return failedDenied();
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const api = (options.api ?? failedCheckOrigin).replace(/\/$/, '');
+  const pinned = extra => failedOutcome({
+    author: '51274745', repository: parentedPullRepository, number: failedCheckNumber,
+    branch: parentedPullBranch, head: parentedPullHead, calls: 1, ...extra
+  });
+  let response;
+  try {
+    response = await fetchImpl(`${api}/repos/${repository}/commits/${parentedPullHead}/check-runs`, {
+      redirect: 'manual',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${row.token}`,
+        'User-Agent': 'archon-lite'
+      }
+    });
+  } catch {
+    return pinned({ stopped: 'response-lost', disposition: 'stopped' });
+  }
+  if (!response || typeof response.status !== 'number') return pinned({ stopped: 'response-lost', disposition: 'stopped' });
+  const status = response.status;
+  if (status === 0 || (status >= 300 && status < 400) || status < 200 || status >= 300) {
+    return pinned({
+      stopped: 'http', status: status || 302, signIn: status === 401, disposition: 'stopped'
+    });
+  }
+  let text = '';
+  try { text = await response.text(); }
+  catch { return pinned({ stopped: 'response-lost', status, disposition: 'stopped' }); }
+  let body = null;
+  if (text) {
+    try { body = JSON.parse(text); }
+    catch { return pinned({ stopped: 'malformed', status, disposition: 'withheld' }); }
+  }
+  const link = response.headers?.get?.('link') ?? response.headers?.link ?? '';
+  const classified = classifyRuns(body, String(link));
+  if (classified.failed) {
+    return pinned({
+      stopped: 'failed-check', status, established: true, check: failedCheckName,
+      completion: 'completed', conclusion: 'failure', disposition: 'stopped'
+    });
+  }
+  if (classified.waiting) {
+    return pinned({
+      waiting: true, status, check: failedCheckName, completion: classified.completion, disposition: 'waiting'
+    });
+  }
+  return pinned({ stopped: classified.stopped, status, disposition: 'withheld' });
+}
+
+export async function failedCheckVerified(load, author, options = {}) {
+  if (typeof load !== 'function' || String(author) !== '51274745') return failedDenied();
+  if (failedCoordinates(options) || options?.api || options?.fetch) return failedDenied();
+  let row;
+  try { row = await load('51274745'); }
+  catch { return failedDenied(); }
+  if (!failedAlice(row ? { ...row, author: '51274745' } : null, parentedPullRepository)) return failedDenied();
+  return classifyFailedCheck({
+    author: '51274745', login: row.login, token: row.token, revoked: false, admitted: true, bound: true
+  }, parentedPullRepository, {});
+}
+
 function mergeOutcome(fields) {
   return {
     ok: false, denial: null, stopped: null, status: null, calls: 0, signIn: false,

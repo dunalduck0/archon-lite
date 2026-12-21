@@ -434,6 +434,22 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         return { ...denied, denial: null, stopped: 'unavailable' };
       }
     }),
+    dispatchFailedCheck: (author, repository, options, resolve) => serial(async () => {
+      const parentedPullRepository = 'dunalduck0/archon-lite-arena';
+      const denied = {
+        ok: false, denial: 'Repository denied', calls: 0, signIn: false, git: 0,
+        established: false, waiting: false, actionable: false, review: false, updateBranch: false, merge: false
+      };
+      if (typeof resolve !== 'function' || repository !== parentedPullRepository || String(author) !== '51274745') return denied;
+      if (options?.token || options?.row || options?.grant || options?.api || options?.fetch || options?.base ||
+          options?.head || options?.url || options?.destination || options?.spawn || options?.remote ||
+          options?.repository || options?.endpoint || options?.login !== 'dunalduck0') return denied;
+      try {
+        return await resolve(id => loadProbeGrant(one, id), author, {});
+      } catch {
+        return { ...denied, denial: null, stopped: 'unavailable' };
+      }
+    }),
     pushAuthor: (author, repository, options, resolve) => serial(async () => {
       if (typeof resolve !== 'function' || repository !== 'dunalduck0/archon-lite-arena' ||
           options?.token || options?.row || options?.grant || options?.destination || options?.url ||

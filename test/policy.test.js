@@ -2836,3 +2836,187 @@ test('parented push creates only the new ref through one askpass password', asyn
     else process.env.GITHUB_TOKEN = saved.GITHUB_TOKEN;
   }
 });
+
+test('failed check classifies only the pinned test run and does not enable action', async () => {
+  const identity = await import('../src/identity/index.js');
+  const { deviceDouble, mergeProtocol } = await import('./device.js');
+  const repo = 'dunalduck0/archon-lite-arena';
+  const bobRepo = 'dunalduck2/archon-lite-arena-bob';
+  const head = 'cc04307d00ff51b0973c8a08786ac66c7e94b86e';
+  const branch = 'c2/v115-probe';
+  const canary = 'gho_failedcheckcanary';
+  const path = `/repos/${repo}/commits/${head}/check-runs`;
+  assert.equal(identity.parentedPullRepository, repo);
+  assert.equal(identity.parentedPullBranch, branch);
+  assert.equal(identity.parentedPullHead, head);
+  assert.equal(identity.failedCheckNumber, 25);
+  assert.equal(identity.failedCheckName, 'test');
+  const alice = {
+    author: '51274745', login: 'dunalduck0', token: canary, revoked: false, admitted: true, bound: true
+  };
+  function runCheck(fields) {
+    return {
+      name: 'test', status: 'completed', conclusion: 'failure', head_sha: head,
+      output: { summary: canary }, details_url: `http://127.0.0.1/${canary}`, ...fields
+    };
+  }
+  async function classify(row, repository, state, alter) {
+    const script = mergeProtocol({ repository, checks: state.checks ?? { [head]: [runCheck()] } });
+    const doubled = deviceDouble(request => alter?.(request) ?? script(request));
+    const base = await doubled.listen();
+    try {
+      const result = await identity.classifyFailedCheck(row, repository, { api: base, ...(state.options ?? {}) });
+      return { doubled, result };
+    } finally { await doubled.close(); }
+  }
+  const denied = await classify(alice, bobRepo, {});
+  assert.equal(denied.result.denial, 'Repository denied');
+  assert.equal(denied.result.calls, 0);
+  assert.equal(denied.result.git, 0);
+  assert.equal(denied.result.established, false);
+  assert.equal(denied.result.actionable, false);
+  assert.equal(denied.doubled.requests.length, 0);
+  for (const row of [
+    { ...alice, revoked: true },
+    { ...alice, admitted: false },
+    { ...alice, bound: false },
+    { ...alice, login: 'dunalduck2' },
+    { ...alice, author: '371530974' },
+    { ...alice, token: '' },
+    null
+  ]) {
+    const stopped = await classify(row, repo, {});
+    assert.equal(stopped.result.calls, 0);
+    assert.equal(stopped.result.established, false);
+    assert.equal(stopped.doubled.requests.length, 0);
+  }
+  for (const options of [{ token: canary }, { head: 'a'.repeat(40) }, { repository: bobRepo }, { url: 'https://example.test' }]) {
+    const overridden = await classify(alice, repo, { options });
+    assert.equal(overridden.result.denial, 'Repository denied');
+    assert.equal(overridden.result.calls, 0);
+    assert.equal(overridden.doubled.requests.length, 0);
+  }
+  const failed = await classify(alice, repo, {});
+  assert.equal(failed.doubled.requests.length, 1);
+  assert.equal(failed.doubled.requests[0].method, 'GET');
+  assert.equal(failed.doubled.requests[0].url, path);
+  assert.equal(failed.doubled.requests[0].authorization, `Bearer ${canary}`);
+  assert.equal(failed.result.established, true);
+  assert.equal(failed.result.ok, false);
+  assert.equal(failed.result.stopped, 'failed-check');
+  assert.equal(failed.result.disposition, 'stopped');
+  assert.equal(failed.result.waiting, false);
+  assert.equal(failed.result.author, '51274745');
+  assert.equal(failed.result.repository, repo);
+  assert.equal(failed.result.number, 25);
+  assert.equal(failed.result.branch, branch);
+  assert.equal(failed.result.head, head);
+  assert.equal(failed.result.check, 'test');
+  assert.equal(failed.result.completion, 'completed');
+  assert.equal(failed.result.conclusion, 'failure');
+  assert.equal(failed.result.calls, 1);
+  assert.equal(failed.result.git, 0);
+  assert.equal(failed.result.signIn, false);
+  assert.equal(failed.result.actionable, false);
+  assert.equal(failed.result.review, false);
+  assert.equal(failed.result.updateBranch, false);
+  assert.equal(failed.result.merge, false);
+  assert.equal(JSON.stringify(failed.result).includes(canary), false);
+  for (const status of ['queued', 'in_progress', 'waiting', 'pending', 'requested']) {
+    const waiting = await classify(alice, repo, { checks: { [head]: [runCheck({ status, conclusion: null })] } });
+    assert.equal(waiting.doubled.requests.length, 1);
+    assert.equal(waiting.result.waiting, true);
+    assert.equal(waiting.result.established, false);
+    assert.equal(waiting.result.disposition, 'waiting');
+    assert.equal(waiting.result.completion, status);
+    assert.equal(waiting.result.conclusion, null);
+    assert.equal(waiting.result.actionable, false);
+    assert.equal(waiting.result.ok, false);
+  }
+  const missing = await classify(alice, repo, { checks: { [head]: [] } });
+  assert.equal(missing.result.established, false);
+  assert.equal(missing.result.stopped, 'missing');
+  assert.equal(missing.result.actionable, false);
+  assert.equal(missing.result.disposition, 'withheld');
+  const ambiguous = await classify(alice, repo, { checks: { [head]: [runCheck(), runCheck({ conclusion: 'success' })] } });
+  assert.equal(ambiguous.result.established, false);
+  assert.equal(ambiguous.result.stopped, 'ambiguous');
+  assert.equal(ambiguous.result.actionable, false);
+  const wrong = await classify(alice, repo, { checks: { [head]: [runCheck({ head_sha: 'a'.repeat(40) })] } });
+  assert.equal(wrong.result.established, false);
+  assert.equal(wrong.result.stopped, 'wrong-head');
+  assert.equal(wrong.result.actionable, false);
+  const other = await classify(alice, repo, { checks: { [head]: [runCheck({ conclusion: 'success' })] } });
+  assert.equal(other.result.established, false);
+  assert.equal(other.result.actionable, false);
+  assert.equal(other.result.review, false);
+  assert.equal(other.result.merge, false);
+  assert.equal(other.result.updateBranch, false);
+  const malformed = await classify(alice, repo, {}, () => ({ status: 200, body: '{', type: 'application/json' }));
+  assert.equal(malformed.result.established, false);
+  assert.equal(malformed.result.stopped, 'malformed');
+  assert.equal(malformed.doubled.requests.length, 1);
+  for (const status of [401, 403, 404, 500]) {
+    const http = await classify(alice, repo, {}, () => ({ status, body: '{}' }));
+    assert.equal(http.doubled.requests.length, 1);
+    assert.equal(http.result.established, false);
+    assert.equal(http.result.stopped, 'http');
+    assert.equal(http.result.status, status);
+    assert.equal(http.result.signIn, status === 401);
+    assert.equal(http.result.actionable, false);
+    assert.equal(http.doubled.requests.some(item => item.url.includes('/login/')), false);
+    assert.equal(JSON.stringify(http.result).includes(canary), false);
+  }
+  const redirect = await classify(alice, repo, {}, () => ({
+    status: 302, headers: { Location: `http://127.0.0.1/${canary}` }, body: ''
+  }));
+  assert.equal(redirect.doubled.requests.length, 1);
+  assert.equal(redirect.result.stopped, 'http');
+  assert.equal(redirect.result.status, 302);
+  assert.equal(redirect.result.signIn, false);
+  assert.equal(redirect.result.established, false);
+  assert.equal(JSON.stringify(redirect.result).includes(canary), false);
+  const lost = await classify(alice, repo, {}, () => ({ drop: true }));
+  assert.equal(lost.doubled.requests.length, 1);
+  assert.equal(lost.result.stopped, 'response-lost');
+  assert.equal(lost.result.established, false);
+  assert.equal(lost.result.signIn, false);
+  const paged = await classify(alice, repo, {}, request => {
+    const step = mergeProtocol({ repository: repo, checks: { [head]: [runCheck()] } })(request);
+    return { ...step, headers: { Link: `<http://127.0.0.1/${canary}?page=2>; rel="next"` } };
+  });
+  assert.equal(paged.doubled.requests.length, 1);
+  assert.equal(paged.result.established, false);
+  assert.equal(paged.result.stopped, 'ambiguous');
+  assert.equal(JSON.stringify(paged.result).includes(canary), false);
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = () => {
+    calls += 1;
+    throw Error(canary);
+  };
+  try {
+    const load = author => author === '51274745'
+      ? { author, login: 'dunalduck0', token: canary, revoked: false, admitted: true, bound: true }
+      : null;
+    for (const [author, extra] of [
+      ['371530974', {}],
+      ['51274745', { api: 'http://127.0.0.1:9' }],
+      ['51274745', { fetch() { throw Error(canary); } }],
+      ['51274745', { token: canary }]
+    ]) {
+      const result = await identity.failedCheckVerified(load, author, extra);
+      assert.equal(result.denial, 'Repository denied');
+      assert.equal(result.calls, 0);
+      assert.equal(JSON.stringify(result).includes(canary), false);
+    }
+    const absent = await identity.failedCheckVerified(() => null, '51274745', {});
+    assert.equal(absent.calls, 0);
+    assert.equal(absent.denial, 'Repository denied');
+    const revoked = await identity.failedCheckVerified(() => ({ ...alice, revoked: true }), '51274745', {});
+    assert.equal(revoked.calls, 0);
+    assert.equal(calls, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

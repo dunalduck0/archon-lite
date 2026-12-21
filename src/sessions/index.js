@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, openPullBranch, openPullHead, openPullRepository, openVerifiedPull, parentedBranch, parentedPullBranch, parentedPullHead, parentedPullRepository, parentedPullVerified, parentedVerifiedAuthor, presentStored, pushGate, pushRepository, pushVerifiedAuthor, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
+import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, failedCheckName, failedCheckNumber, failedCheckVerified, fixtureIdentity, githubBrowser, githubPolicy, isolation, openPullBranch, openPullHead, openPullRepository, openVerifiedPull, parentedBranch, parentedPullBranch, parentedPullHead, parentedPullRepository, parentedPullVerified, parentedVerifiedAuthor, presentStored, pushGate, pushRepository, pushVerifiedAuthor, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -668,6 +668,82 @@ export async function sessions(config, onLoss = () => {}) {
         return evidence(await store.dispatchParentedPull(author, input.repository, {
           login: input.login, listOnly: input.listOnly === true
         }, parentedPullVerified));
+      } catch (error) {
+        if (error?.message === 'Repository denied') throw error;
+        return evidence({ stopped: 'unavailable' });
+      }
+    },
+    async proveFailedCheck(input) {
+      if (!config.github || !config.exclusive || config.clientFactory) throw Error('Repository denied');
+      const author = admit(input?.author);
+      const allowed = ['author', 'login', 'repository'];
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !allowed.includes(key))) throw Error('Repository denied');
+      const running = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
+      const evidence = result => {
+        const checked = {
+          ok: false,
+          denial: result?.denial ?? null,
+          stopped: result?.stopped ?? null,
+          status: Number.isInteger(result?.status) ? result.status : null,
+          calls: Number.isInteger(result?.calls) ? result.calls : 0,
+          signIn: result?.signIn === true,
+          git: 0,
+          waiting: result?.waiting === true,
+          established: result?.established === true,
+          actionable: false,
+          review: false,
+          updateBranch: false,
+          merge: false,
+          author: result?.author === '51274745' ? '51274745' : null,
+          repository: result?.repository === parentedPullRepository ? parentedPullRepository : null,
+          number: result?.number === failedCheckNumber ? failedCheckNumber : null,
+          branch: result?.branch === parentedPullBranch ? parentedPullBranch : null,
+          head: result?.head === parentedPullHead ? parentedPullHead : null,
+          check: result?.check === failedCheckName ? failedCheckName : null,
+          completion: result?.completion === 'completed' || running.has(result?.completion) ? result.completion : null,
+          conclusion: result?.conclusion === 'failure' ? 'failure' : null,
+          disposition: result?.disposition === 'stopped' || result?.disposition === 'waiting' || result?.disposition === 'withheld'
+            ? result.disposition : null,
+          evidence: null
+        };
+        for (const key of ['denial', 'stopped', 'completion', 'conclusion', 'disposition', 'check']) {
+          if (checked[key] && check(checked[key]) !== checked[key]) checked[key] = null;
+        }
+        const recorded = checked.established && !checked.waiting && !checked.signIn && checked.stopped === 'failed-check' &&
+          checked.disposition === 'stopped' && checked.author === '51274745' && checked.repository === parentedPullRepository &&
+          checked.number === failedCheckNumber && checked.branch === parentedPullBranch && checked.head === parentedPullHead &&
+          checked.check === failedCheckName && checked.completion === 'completed' && checked.conclusion === 'failure' &&
+          checked.calls === 1 && checked.git === 0;
+        if (recorded) {
+          checked.evidence = {
+            author: checked.author, repository: checked.repository, number: checked.number, branch: checked.branch,
+            head: checked.head, check: checked.check, completion: checked.completion, conclusion: checked.conclusion,
+            disposition: 'stopped'
+          };
+          return checked;
+        }
+        const waiting = checked.waiting && !checked.established && !checked.signIn && checked.disposition === 'waiting' &&
+          checked.check === failedCheckName && running.has(checked.completion) && checked.conclusion === null &&
+          checked.author === '51274745' && checked.repository === parentedPullRepository && checked.number === failedCheckNumber &&
+          checked.branch === parentedPullBranch && checked.head === parentedPullHead && checked.calls === 1;
+        if (waiting) return { ...checked, stopped: null, established: false, evidence: null };
+        return {
+          ...checked, ok: false, established: false, waiting: false, evidence: null,
+          author: checked.denial ? null : checked.author,
+          number: null, check: null, completion: null, conclusion: null,
+          branch: checked.denial ? null : checked.branch,
+          head: checked.denial ? null : checked.head,
+          repository: checked.denial ? null : checked.repository
+        };
+      };
+      if (author !== '51274745' || input.login !== 'dunalduck0' || input.repository !== parentedPullRepository) {
+        return evidence({ denial: 'Repository denied', calls: 0, git: 0 });
+      }
+      if (await store.occupied()) throw Error('Repository denied');
+      try {
+        return evidence(await store.dispatchFailedCheck(author, input.repository, {
+          login: input.login
+        }, failedCheckVerified));
       } catch (error) {
         if (error?.message === 'Repository denied') throw error;
         return evidence({ stopped: 'unavailable' });

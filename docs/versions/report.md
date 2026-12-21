@@ -181,3 +181,13 @@ Continued from v1.15 at `fbf6937`. Identity opened one pull request from the exi
 Windows Node 24 `node test/remote.js offline` passed Ubuntu `npm test` 48/48. `node test/remote.js parented-pull-test` passed on Ubuntu. The one live create ran once: `npm exec --offline --package=node@24 -- node test/remote.js parented-pull-once`. Exit 0. Line: `51274745 dunalduck0/archon-lite-arena c2/v115-probe cc04307d00ff51b0973c8a08786ac66c7e94b86e created 25`. A public read of [dunalduck0/archon-lite-arena#25](https://github.com/dunalduck0/archon-lite-arena/pull/25) returned open, title `c2 v1.16 probe`, body `archon-lite c2 v1.16 probe`, the same head, and base `main`. No second create. No review, comment, or merge. No device flow. The grant was not copied. `c2-grants-db` stayed up.
 
 Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, review, CI, merge, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.17 | 08:21:42–08:46:24 | Failed required check | 2910 design / 17069 plan words
+
+Continued from v1.16 at `2e8302e`. Identity classifies the pinned required `test` check. Sessions records a sanitized stop. The parent recorded the already-observed public failure without another GitHub call. That observation is not a product pass.
+
+The required `test` check on `cc04307d00ff51b0973c8a08786ac66c7e94b86e` completed failure. `npm test` failed because `c5-live-15fba013.test.cjs`, already on the default branch, asserts `/^c5\//`. The checkout was `c2/v115-probe`. Compare showed the head one commit ahead of `main` and zero behind. No review, update-branch, merge, push, or edit of that file. [dunalduck0/archon-lite-arena#25](https://github.com/dunalduck0/archon-lite-arena/pull/25) stays open.
+
+Windows Node 24.24.0 `node test/remote.js offline` passed Ubuntu `npm test` 49/49. `node test/remote.js failed-check-test` passed, including disposable PostgreSQL cleanup. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, and the remaining target scenarios remain open. Merging #25 is blocked by the other contestant's branch assertion. This is not full conformance.

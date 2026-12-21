@@ -1,20 +1,20 @@
-# Archon-Lite v1.16 — Author-bound parented pull request
+# Archon-Lite v1.17 — Failed required check
 
-**Goal:** Record the number of Alice's one [§3 parented pull request](../../design-docs/design.md#author-bound-parented-pull-request) or its precise stop under [v1.16 approval](../../versions/decisions.md#v116) and the inherited [reconciliation rules](../../versions/design-v1.6.md#author-bound-probe-pull-request). Designed, not enforced.
+**Goal:** Record [§3’s failed required check](../../design-docs/design.md#failed-required-check) on Alice’s #25 and stop before review, update-branch or merge. [Design and plan approved](../../versions/decisions.md#v117). Offline proof passed. The parent records the already-observed public failure without another GitHub call. That observation is not a product pass.
 
 Retain [recorded scopes](../../versions/report.md) only: shared turns, memory, artifacts and isolated delivery (INV-1/2/4/5/6), home, tabs, recovery and redaction through M-15, M-16 anonymous denial and admission, M-17–M-25 author isolation and prior actions, M-26–M-28 offline checkout and live stops, M-29–M-31 completed read and M-32–M-34 stored tool (INV-3/7/8). Preserve tests, not live permissions. See [history](#progress-log) for proof and review limits. No conformance claim.
 
 ## Execution policy
 
-**Approved by the user proxy:** M-45–M-47 as written in [v1.16 decisions](../../versions/decisions.md#v116). Only M-45–M-47 are current, one review unit each in [Environments](../../../AGENTS.md#environments). Each owns its sanitized progress entry. **Parent alone owns the version commit and single live create. Implementer stops after synthetic rehearsal.** No implementer commit or live operation. No PR in `dunalduck0/archon-lite`. M-41–M-44's [recorded child](#progress-log) is input only: no git operation, new commit on the probe, push or history rewrite. No review request, comment, CI verdict, merge, repair, SDK call, device flow, minted session, `ask_user`, target or archive edit. Leave Edge and `runs` queued.
+Only M-48 and M-49 are current, one independently verified change each after explicit approval in [Environments](../../../AGENTS.md#environments). Each owns its sanitized log entry. M-01–M-47 and all earlier commands, including parent handoffs, are historical and non-executable. Preserve regressions. No git operations, PR, operator review request, comment, repair, push, update-branch, merge (#25 or #19), edits to `c5-live-15fba013.test.cjs`, settings, rules, workflows, targets or archives. Never repeat the v1.14 create, v1.15 push or v1.16 create. No Model, Bob operation, browser control, device flow or minted session. Edge and `runs` remain queued.
 
-M-35–M-37 demonstrated the v1.13 push; M-38–M-40 ended at HTTP 422, not sign-in. No historical command is authorization: never retry that create, either stopped clone, #19, the v1.13 push, v1.12 or v1.9 prompt, v1.11 read or any earlier live action. No amend, rebase, force-update or rewrite of any probe, including `a51560c77551d02f0d93816a937599da1b2da8c9` and `fd15aeb796cd86d3d15f318c400e66f5e8c3f569`. Never push `main` or `c2/v113-probe`.
+**Evidence boundary (§§3, 6–7):** The parent records the already-observed public result below without calling GitHub again. No live mode or second observation. This is neither a recorded live product demonstration nor a product pass. Only the offline checks demonstrate product behavior.
 
 Keep Ubuntu `c2-grants-db` on `127.0.0.1:4202` running and in place. Never export grants, including to Windows. No refresh, host login, anonymous fallback, second channel or retry. Record 401 by author and stage and stop that author. Failures retain only safe stage/status/counts, never redirect URLs, headers, protected values, raw errors, payloads or assertion diffs.
 
 ## Test approach
 
-Offline Node: retain import, policy, redaction and SDK regressions; exercise Identity's preflight against a test-only injected base URL and loopback GitHub REST double, the only new-path stand-in. Ubuntu integration adds real Sessions, Identity, disposable PostgreSQL, restart and operator rehearsal with the same fixture. No product fake-GitHub option. Only the parent's Ubuntu run establishes live evidence.
+Offline Node protocol checks for Identity; retain CI import, policy, redaction and SDK regressions. Ubuntu integration for real Sessions, Identity and disposable PostgreSQL. Only GitHub REST needs a stand-in for this path: inject the existing loopback double’s base URL in tests only. No product fake-GitHub option.
 
 Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `src`, `test` and package manifests under fresh `~/arena/c2/c2-UUID/` on `homeserver-dev` (Ubuntu 26, Node 24). Run `npm ci --no-audit --no-fund` there; synthetic mode runs CI's `npm test --if-present`. On every exit close owned clients, listeners, processes and connections; remove only owned temporary directories, stages, disposable containers and volumes. No browser launcher.
 
@@ -22,20 +22,38 @@ Launch trusted SSH from an isolated Windows Node 24 worktree root. Stage only `s
 
 ```mermaid
 flowchart TD
-  subgraph Inspect["Read-only eligibility"]
-    M-45["M-45 Verify head, base and prior pulls"]
+  subgraph Observe["Read-only observation"]
+    M-48["M-48 Classify the pinned check"]
   end
-  subgraph Dispatch["Durable creation"]
-    M-46["M-46 Open once and reconcile"]
+  subgraph Stop["Author-bound stop"]
+    M-49["M-49 Record the stop through Sessions"]
   end
-  subgraph Handoff["Ubuntu rehearsal"]
-    M-47["M-47 Rehearse and hand off"]
-  end
-  M-45 --> M-46
-  M-46 --> M-47
+  M-48 --> M-49
 ```
 
 ## Milestones
+
+### M-48 — Classify the pinned check
+
+**Depends on:** None.
+
+**Owns:** `src/identity/index.js`, `test/policy.test.js`, `test/device.js` (fixture only).
+
+**Work:** Identity → GitHub (§§2–3, INV-3/5/7/8). **Verified by inspection:** `parentedPullBinding` pins `dunalduck0/archon-lite-arena`, `c2/v115-probe` and `cc04307d00ff51b0973c8a08786ac66c7e94b86e`; the existing merge path reads check runs but continues to other endpoints. Reuse the binding, Alice validation and read machinery, not merge or repair dispatch. For admitted, bound `51274745` / `dunalduck0` only, classify `test` from one `GET /repos/dunalduck0/archon-lite-arena/commits/{head}/check-runs` at `https://api.github.com` for that full head. Supply only safe status and pinned evidence to M-49. Do not infer failure cause, current branch distance or a new merge verdict from this response.
+
+**Done when:** §6 failed-check stop, isolation, authorization and redaction (INV-3/5/7/8): `node test/remote.js offline` from Windows Node 24 worktree root passes Ubuntu `npm test --if-present`. The existing SHA-keyed loopback route sees exactly that GET for valid input. Completed failure stops; running waits. Missing, ambiguous, wrong-head, malformed or unexpected evidence cannot establish this failure or enable action. Redirect, lost response and HTTP errors stop without retry; 401 stops Alice, 403/404 do not request sign-in. Invalid author, login, repository (including Bob), missing binding or absent/revoked grant makes zero requests. No protected value in output or errors.
+
+### M-49 — Record the stop through Sessions
+
+**Depends on:** M-48.
+
+**Owns:** `src/sessions/index.js`, `src/store/index.js`, `src/identity/index.js` (stored-author boundary), `test/database.js`, `test/remote.js`.
+
+**Work:** Sessions → Identity → GitHub; Identity → PostgreSQL (§§2–3, INV-3/4/5/7/8). **Verified:** `proveParentedPull` filters inputs and results; `dispatchParentedPull` supplies `loadProbeGrant` and claim callbacks; `verifyBoundPull` loads inside Identity. Reuse the guards and loader only, never the create callbacks. Feed M-48 from the original author’s stored grant without exposing it to Sessions. Record the sanitized Alice, repository, #25, branch, full SHA, `test`, completion, conclusion and stopped disposition in Sessions’ result and synthetic evidence, not a new write to the grant or prior claims. Withhold inconsistent results. Keep this path separate from automatic delivery and repair.
+
+**Done when:** §6 stop without repeat, no Bob call, denial, 401 and withholding (INV-3/4/5/7/8): planned `node test/remote.js failed-check-test` from Windows Node 24 worktree root passes on `homeserver-dev`. Reuse `parented-pull-test` staging, `withGitHub` test-only routing and unique `c2-` rootless PostgreSQL ≤1 GB on free loopback 4203–4299. Wait for database and listener readiness. Verify release of port and owned resources on success and forced nonzero failure. Through real dispatch, missing/revoked grant, denied admission, wrong binding, Alice targeting Bob or caller endpoint/credential override yields zero HTTP. Valid failure records a stop, not success or waiting; running waits, 401 stops Alice and response loss ends the operation. At most the pinned GET; no review, update-branch, merge, git, SDK, device flow, repair spend, replay or changed prior claims. No canary leakage. Stop after synthetic proof.
+
+## Historical assignments — v1.16, not executable
 
 ### M-45 — Verify head, base and prior pulls
 
@@ -655,3 +673,13 @@ Historical scope against [v1.4](../../versions/design-v1.4.md); see [archived mi
 - 2026-12-21 M-46 DONE — gate: pass — verified: one create and reconcile — commands: Node 24 node test/remote.js parented-pull-test — notes: synthetic only; no live store; no commit; review retained by contestant
 - 2026-12-21 M-47 DONE — gate: pass — verified: rehearsal and handoff — commands: Node 24 node test/remote.js parented-pull-test — notes: synthetic only; parented-pull-once not run; no commit; review retained by contestant
 - Live once from Windows Node 24 `npm exec --offline --package=node@24 -- node test/remote.js parented-pull-once`. Exit 0. Line: `51274745 dunalduck0/archon-lite-arena c2/v115-probe cc04307d00ff51b0973c8a08786ac66c7e94b86e created 25`. A public read of [dunalduck0/archon-lite-arena#25](https://github.com/dunalduck0/archon-lite-arena/pull/25) returned open, title `c2 v1.16 probe`, body `archon-lite c2 v1.16 probe`, head `c2/v115-probe` at `cc04307d00ff51b0973c8a08786ac66c7e94b86e`, base `main`. No second create. No review, comment, or merge. No device flow. No grant copy. `c2-grants-db` still running.
+- 2026-12-21 PLAN UPDATED IN PLACE — v1.17 M-48 → M-49, designed, not enforced. Public evidence supplied in §3, not a product call: #25 `cc04307d00ff51b0973c8a08786ac66c7e94b86e` required `test` completed failure. `c5-live-15fba013.test.cjs` expects `/^c5\//`; checkout `c2/v115-probe`, one ahead of `main`, zero behind. Stop, not update-branch, review or merge. No new observation or implementation.
+- 2026-12-21 M-48 STARTED — arena/c2-astra — baseline 2e8302e021999c7c5790fdcd519d917e81be0aab. No GitHub call, no device flow, no grant copy.
+- 2026-12-21 M-49 STARTED — arena/c2-astra — same baseline, after M-48 in this assignment. Sessions asks Identity; Identity loads the grant. No Model, no repair spend, no new grant, no prior-claim write.
+- 2026-12-21 M-48/M-49 offline proof — Windows Node 24.24.0 `npm exec --offline --package=node@24 -- node test/remote.js offline` passed Ubuntu `npm test` 49/49, including the pinned check classification. `npm exec --offline --package=node@24 -- node test/remote.js failed-check-test` passed Ubuntu `npm test` 49/49, then disposable `failed-check-test`: forced failure exited nonzero and removed owned containers; `failed check: pass`; ports released. Valid input made one GET of `/repos/dunalduck0/archon-lite-arena/commits/cc04307d00ff51b0973c8a08786ac66c7e94b86e/check-runs` and recorded a stopped failure for Alice, `dunalduck0/archon-lite-arena`, #25, `c2/v115-probe`, that SHA, check `test`, completion `completed`, conclusion `failure`. Running waited. 401 stopped Alice without sign-in. 403 did not request sign-in. A lost response ended the operation. Bob, a missing or revoked grant, and caller endpoint or credential overrides made zero HTTP calls. Prior claims and the grant row were unchanged. No review, update-branch, merge, git, SDK, device flow, or repair spend. No token in the result. `c2-grants-db` untouched. This is not a live product observation and not a product pass.
+- DECISION: one check-runs GET does not follow a next link. A next link, a second `test` run, a wrong `head_sha`, or a non-failure conclusion cannot establish this failure or enable review, update-branch, or merge.
+- Simplification review is retained by the contestant. The author model family is unknown, so a different-family reviewer was not selected. This is not a product blocker.
+- The already-observed public failure stays with the parent. No additional GitHub call was made here.
+- 2026-12-21 M-48 DONE — gate: pass — verified: INV-3, INV-5, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js offline — notes: synthetic classification only; public observation not claimed; no commit; review retained by contestant
+- 2026-12-21 M-49 DONE — gate: pass — verified: INV-3, INV-4, INV-5, INV-7, INV-8 — commands: Node 24.24.0 npm exec --offline --package=node@24 -- node test/remote.js failed-check-test — notes: synthetic stop only; public observation not claimed; no commit; review retained by contestant
+- 2026-12-21 PARENT OBSERVATION — no GitHub call. Already-observed public result: dunalduck0/archon-lite-arena#25 head cc04307d00ff51b0973c8a08786ac66c7e94b86e required test completed failure because c5-live-15fba013.test.cjs asserts /^c5\// and the checkout was c2/v115-probe. Head is one ahead of main and zero behind. Not a product pass. No review, update-branch, or merge.
