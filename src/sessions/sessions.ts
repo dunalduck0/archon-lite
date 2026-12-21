@@ -608,6 +608,8 @@ export function createSessions(
       const target = r.runs.find((x) => x.id === runId);
       // Withdrawn while its start was waiting to be saved: it never starts (C-03).
       if (target?.state !== "queued") return;
+      // Saved only over the epoch it raises: a newer start or Stop saved elsewhere fences it (A-31).
+      const fence = { runId, epoch: target.epoch };
       target.state = "running";
       target.epoch = epoch;
       if (!resumed) {
@@ -619,6 +621,7 @@ export function createSessions(
       r.notice = null;
       r.eventSeq++;
       r.lastActivity = startedAt;
+      return fence;
     });
     record.starting = null;
     if (!saved || stopped) {

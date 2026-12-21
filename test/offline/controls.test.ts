@@ -351,6 +351,24 @@ test("a Stop by an instance behind a newer saved epoch is fenced: nothing is sav
   gate.release();
 });
 
+test("a start by an instance behind a newer saved epoch is fenced: a run withdrawn elsewhere never starts here (A-31, A-32)", async () => {
+  const gate = createGate();
+  const { sessions, agent, store } = setup(gated({ busy: gate }), { capacity: slots(1) });
+  const busy = await createRun(sessions, "busy", OWNER_ID);
+  await waitFor(() => sessions.get(busy.id)?.partial === "busy: first", "the slot to be taken");
+  const waiting = await createRun(sessions, "waiting", OWNER_ID);
+  const elsewhere = savedRun(store, waiting.id, waiting.runId);
+  assert.ok(elsewhere);
+  // Another instance withdrew it: saved stopped with a new epoch.
+  Object.assign(elsewhere, { state: "stopped", epoch: elsewhere.epoch + 1, endedAt: new Date().toISOString() });
+  gate.release();
+  await waitFor(() => statuses(sessions, busy.id)?.[0] === "done", "the slot to be freed");
+  await sleep(80);
+  assert.deepEqual(agent.sent.map((s) => s.prompt), ["busy"], "the withdrawn run was not started");
+  assert.deepEqual([savedRun(store, waiting.id, waiting.runId)?.state, savedRun(store, waiting.id, waiting.runId)?.epoch], ["stopped", elsewhere.epoch]);
+  await sessions.shutdown();
+});
+
 test("a stopped run survives a restart and can be resumed there; a Resume that cannot be saved leaves it stopped (Flow 5, Flow 7)", async () => {
   const gate = createGate();
   const store = createMemoryStore();
