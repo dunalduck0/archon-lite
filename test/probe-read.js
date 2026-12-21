@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 
 const author = '51274745';
 const login = 'dunalduck0';
-const repository = 'dunalduck0/archon-lite-arena';
+const repository = 'dunalduck0/archon-lite-arena-c2';
 const archiveName = 'c2-read.zip';
 const unsafe = /bearer|token|gho_|github_pat|password|secret|https?:|@/i;
 

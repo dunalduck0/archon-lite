@@ -83,8 +83,9 @@ export function selectedGithubClientId(env = process.env) {
 }
 export const githubScope = 'read:user repo';
 export const verificationUrl = 'https://github.com/login/device';
+export const historicalAliceRepository = 'dunalduck0/archon-lite-arena';
 export const scratchRepositories = Object.freeze({
-  dunalduck0: 'dunalduck0/archon-lite-arena',
+  dunalduck0: 'dunalduck0/archon-lite-arena-c2',
   dunalduck2: 'dunalduck2/archon-lite-arena-bob'
 });
 export const forbiddenScratch = 'meiyang_microsoft/archon-lite-arena-bob';
@@ -202,6 +203,13 @@ export function grantFailure(row, kind, repository) {
   return null;
 }
 
+function recordedRepositoryDenial(row, repository) {
+  const current = grantFailure(row, 'repository', repository);
+  if (!current && repository !== historicalAliceRepository) return null;
+  if (row?.revoked === true || row?.login !== 'dunalduck0' || repository !== historicalAliceRepository) return current ?? 'Repository denied';
+  return null;
+}
+
 export const probeBranch = 'c2/v15-probe';
 export const probePath = 'c2/v15-probe.txt';
 export const probeBody = 'archon-lite c2 v1.5 probe\n';
@@ -220,7 +228,7 @@ export const probeReviewBody = 'c2 v1.7 probe review';
 export const probeReviewWorkflow = '.github/workflows/review.yml';
 
 export async function authorProbe(row, repository, options = {}) {
-  const denial = grantFailure(row, 'repository', repository);
+  const denial = recordedRepositoryDenial(row, repository);
   if (denial) return { ok: false, denial, calls: 0, signIn: false };
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const api = (options.api ?? 'https://api.github.com').replace(/\/$/, '');
@@ -335,7 +343,7 @@ function classifyPulls(pulls, repository, expected) {
 }
 
 export async function authorPull(row, repository, options = {}) {
-  const denial = grantFailure(row, 'repository', repository);
+  const denial = recordedRepositoryDenial(row, repository);
   if (denial || !probeHeads[repository] || row?.admitted === false || row?.bound === false) {
     return pullOutcome({ denial: 'Repository denied', repository });
   }
@@ -536,9 +544,9 @@ function openAlice(row, repository, binding) {
   if (repository !== binding.repository || !row || row.revoked === true) return false;
   if (row.admitted !== true || row.bound !== true || row.login !== 'dunalduck0') return false;
   if (String(row.author) !== '51274745') return false;
-  if (scratchAuthors['51274745'] !== 'dunalduck0' || scratchRepositories.dunalduck0 !== binding.repository) return false;
+  if (scratchAuthors['51274745'] !== 'dunalduck0' || binding.repository !== historicalAliceRepository) return false;
   if (typeof row.token !== 'string' || !row.token || /[\s\u0000]/.test(row.token)) return false;
-  return grantFailure({ login: 'dunalduck0', revoked: false }, 'repository', binding.repository) === null;
+  return recordedRepositoryDenial({ login: 'dunalduck0', revoked: false }, binding.repository) === null;
 }
 
 function openCoordinates(options) {
@@ -845,9 +853,9 @@ function failedAlice(row, repository) {
   if (repository !== parentedPullRepository || !row || row.revoked === true) return false;
   if (row.admitted !== true || row.bound !== true || row.login !== 'dunalduck0') return false;
   if (String(row.author) !== '51274745') return false;
-  if (scratchAuthors['51274745'] !== 'dunalduck0' || scratchRepositories.dunalduck0 !== parentedPullRepository) return false;
+  if (scratchAuthors['51274745'] !== 'dunalduck0' || parentedPullRepository !== historicalAliceRepository) return false;
   if (typeof row.token !== 'string' || !row.token || /[\s\u0000]/.test(row.token)) return false;
-  return grantFailure({ login: 'dunalduck0', revoked: false }, 'repository', parentedPullRepository) === null;
+  return recordedRepositoryDenial({ login: 'dunalduck0', revoked: false }, parentedPullRepository) === null;
 }
 
 function failedCoordinates(options) {
@@ -960,7 +968,7 @@ function decodeProbe(content) {
 }
 
 export async function authorMerge(row, repository, options = {}) {
-  const denial = grantFailure(row, 'repository', repository);
+  const denial = recordedRepositoryDenial(row, repository);
   const original = probeHeads[repository];
   const number = probePullNumbers[repository];
   const alice = repository === 'dunalduck0/archon-lite-arena';

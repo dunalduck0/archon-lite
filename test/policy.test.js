@@ -1810,7 +1810,7 @@ test('author checkout compares one default tip and withholds the askpass secret'
   const sha = 'a'.repeat(40);
   const branch = 'release/2026';
   const row = { login: 'dunalduck0', token, revoked: false };
-  const repository = 'dunalduck0/archon-lite-arena';
+  const repository = 'dunalduck0/archon-lite-arena-c2';
   const saved = {
     GH_TOKEN: process.env.GH_TOKEN,
     GITHUB_TOKEN: process.env.GITHUB_TOKEN,
@@ -2015,7 +2015,7 @@ test('author checkout stops without another clone, read, or secret', async () =>
   const token = `gho_${randomUUID()}`;
   const sha = 'b'.repeat(40);
   const row = { login: 'dunalduck0', token, revoked: false };
-  const repository = 'dunalduck0/archon-lite-arena';
+  const repository = 'dunalduck0/archon-lite-arena-c2';
   function destination() {
     const dir = mkdtempSync(join(tmpdir(), 'c2-stage-'));
     const path = join(dir, `c2-v110-${randomUUID()}`);
@@ -2181,7 +2181,7 @@ test('author repository read accepts README by entry name and stops without retr
   const token = `gho_${randomUUID()}`;
   const sha = 'b'.repeat(40);
   const branch = 'release/2026';
-  const repository = 'dunalduck0/archon-lite-arena';
+  const repository = 'dunalduck0/archon-lite-arena-c2';
   const row = { login: 'dunalduck0', token, revoked: false };
   const before = new Set(readdirSync('.'));
   assert.equal(source.includes('writeFileSync'), false);

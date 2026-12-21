@@ -71,6 +71,10 @@ This repository has no secret, client ID, or grant.
 
 ## Product binding
 
-Future Alice scratch writes, checks, reviews, and live proofs use `dunalduck0/archon-lite-arena-c2`. Bob's author-bound denial remains `dunalduck2/archon-lite-arena-bob`. Product constants still name the shared repository until the in-progress v1.21 edit of `src/store/index.js` is released. Do not retarget those files underneath that edit.
+Current Alice scratch writes use `dunalduck0/archon-lite-arena-c2`. That is the product scratch, the push and repair targets, the store push and parented-push gates, and the live push, read, checkout, and parented-push scripts. Bob's author-bound denial remains `dunalduck2/archon-lite-arena-bob`. A new write to `dunalduck0/archon-lite-arena` is denied before HTTP or git.
+
+Completed probe, pull, merge, and failed-check objects stay recorded on the shared repository. Their functions may authorize only that frozen repository for those recorded operations. They must not be run live again, and that exception is not a new-write grant. This repository has no probe head and no pull-request number. Do not invent either.
+
+New checks, reviews, and later live proofs also use this repository. Do not add them to the shared repository.
 
 The device-flow client ID stays configurable through `C2_GITHUB_CLIENT_ID`. An empty value keeps the shared app `Ov23lir7EqEd0valI9UY`. Switching waits for the contestant's own client ID, then one batched Alice and Bob sign-in. Do not issue a device code before that ID arrives and the user is present.

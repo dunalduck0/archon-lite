@@ -4,7 +4,7 @@ export const repairTitle = 'c2 v1.8 repair';
 export const repairBody = 'archon-lite c2 v1.8 repair';
 export const repairMessage = 'c2 v1.8 repair';
 export const repairFixMessage = 'c2 v1.8 repair fix';
-export const repairRepository = 'dunalduck0/archon-lite-arena';
+export const repairRepository = 'dunalduck0/archon-lite-arena-c2';
 export const repairFailing = "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('c2 v1.8 repair', () => {\n  assert.equal(1, 0);\n});\n";
 export const repairPassing = "import test from 'node:test';\nimport assert from 'node:assert/strict';\ntest('c2 v1.8 repair', () => {\n  assert.equal(1, 1);\n});\n";
 

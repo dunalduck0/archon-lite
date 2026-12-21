@@ -408,7 +408,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       });
     }),
     pushGate: (author, repository, options, gate) => serial(async () => {
-      if (typeof gate !== 'function' || repository !== 'dunalduck0/archon-lite-arena' ||
+      if (typeof gate !== 'function' || repository !== 'dunalduck0/archon-lite-arena-c2' ||
           options?.token || options?.row || options?.grant || options?.destination || options?.url ||
           options?.remote || options?.spawn || options?.removeDirectory) {
         return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, git: 0, pushes: 0 };
@@ -476,7 +476,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       }
     }),
     pushAuthor: (author, repository, options, resolve) => serial(async () => {
-      if (typeof resolve !== 'function' || repository !== 'dunalduck0/archon-lite-arena' ||
+      if (typeof resolve !== 'function' || repository !== 'dunalduck0/archon-lite-arena-c2' ||
           options?.token || options?.row || options?.grant || options?.destination || options?.url ||
           options?.remote || options?.repository) {
         return { ok: false, denial: 'Repository denied', calls: 0, signIn: false, git: 0, pushes: 0, askpass: false };
@@ -501,7 +501,7 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
         WHERE author=$1 AND state='unresolved'`, [String(author), state]);
     }),
     parentedAuthor: (author, repository, options, resolve) => serial(async () => {
-      if (typeof resolve !== 'function' || repository !== 'dunalduck0/archon-lite-arena' ||
+      if (typeof resolve !== 'function' || repository !== 'dunalduck0/archon-lite-arena-c2' ||
           options?.token || options?.row || options?.grant || options?.destination || options?.url ||
           options?.remote || options?.repository || options?.api || options?.fetch || options?.base ||
           options?.endpoint) {

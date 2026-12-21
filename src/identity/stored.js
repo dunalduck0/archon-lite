@@ -1,4 +1,4 @@
-import { scratchAuthors, scratchRepositories } from './index.js';
+import { scratchAuthors } from './index.js';
 
 // One-time import of the already-recorded v1.11 result. Not a GitHub read and not a tool fallback.
 export const recordedRepositoryResult = Object.freeze({
@@ -36,7 +36,7 @@ function readmeEntry(name) {
 export function recordedImport() {
   const row = recordedRepositoryResult;
   if (scratchAuthors[row.author] !== row.login) throw Error('Repository denied');
-  if (scratchRepositories[row.login] !== row.repository) throw Error('Repository denied');
+  if (row.repository !== 'dunalduck0/archon-lite-arena') throw Error('Repository denied');
   return {
     author: row.author,
     login: row.login,

@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 
 const author = '51274745';
 const login = 'dunalduck0';
-const repository = 'dunalduck0/archon-lite-arena';
+const repository = 'dunalduck0/archon-lite-arena-c2';
 
 function emit(branch, sha) {
   if (!/^[A-Za-z0-9._/-]+$/.test(branch ?? '') || !/^[0-9a-f]{40}$/.test(sha ?? '')) return false;

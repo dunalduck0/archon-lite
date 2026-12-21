@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { bindAskpass, gitEnv, runGit } from './askpass.js';
 import { grantFailure, scratchAuthors, scratchRepositories } from './index.js';
 
-export const pushRepository = 'dunalduck0/archon-lite-arena';
-export const pushRemote = 'https://github.com/dunalduck0/archon-lite-arena.git';
+export const pushRepository = 'dunalduck0/archon-lite-arena-c2';
+export const pushRemote = 'https://github.com/dunalduck0/archon-lite-arena-c2.git';
 export const pushBranch = 'c2/v113-probe';
 export const pushFile = 'c2-v113-probe.txt';
 export const pushBody = 'archon-lite c2 v1.13 probe\n';
