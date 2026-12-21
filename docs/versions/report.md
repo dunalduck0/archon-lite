@@ -36,7 +36,7 @@ new inline path.
 M-26 source `80cce026d43db6b1170f1d5eff42274a4c4fb0a1` was deployed
 at `2026-12-21T21:05:18.511Z`. Alice and Bob retained their pre-restart
 cookies, all 104 previous browser sessions remained, and protected
-configuration and the database were preserved. Fresh live S8 capture is
+configuration and the database were preserved. Fresh live S8 capture then
 failed on this build after a real failed CI check and same-PR repair
 ([C3 PR 7](https://github.com/dunalduck0/archon-lite-arena-c3/pull/7)).
 GitHub legitimately returned a pending Copilot reviewer as `Bot`, while the
@@ -45,8 +45,20 @@ inline actions. The next correction explicitly queries and validates `Bot`
 logins; unknown reviewer shapes still fail closed. Its regression, all 174
 Windows offline tests (one additional Linux-only skip), all 175 Ubuntu tests,
 typechecks and all 12 disposable Edge journeys pass. The failed live attempt
-is preserved in `evidence/e2e-m26-attempt1/`; a successful fresh S8 is not yet
-claimed.
+is preserved in `evidence/e2e-m26-attempt1/`.
+
+The corrected `02d4fa3d015b6cb75dfa2f920cbd2fb7c371bda3` deployment passes
+the fresh real S8 capture on [C3 PR 8](https://github.com/dunalduck0/archon-lite-arena-c3/pull/8):
+actual failed CI, same-PR CI fix, Bob's inline change request, Alice's repair,
+three contextual answered/resolved conversations, green checks, Bob's genuine
+current-head approval, and agent merge of that exact head. All three primary
+authors/committers are Alice. The driver neither resolved nor merged.
+Evidence: `evidence/35-m26-real-s8.json` and `evidence/e2e-m26-attempt2/`.
+This task explicitly requested resolution. Historical PR 1 gained an answer
+but remained unresolved; the next guidance requires completion of addressed
+conversations before yielding, including after a repair push. The next fresh
+task and review omit tool-specific resolution instructions to test that
+product guidance rather than rely on user coaching.
 
 The independent Edge retest of the `19:07:56Z` deployment passed scenarios 1, 2, 3, 5, 6, 7 and 9; scenario 4 remains human-gated. S8/S8B failed: the SDK hid rejected merges behind generic errors, the agent blocked before yielding to the existing repair scheduler, and a container-created commit used Copilot rather than Alice as its primary author. PRs were present in PostgreSQL despite a stale browser count. A fresh Edge probe reproduced the HTTP/1.1 connection ceiling: five of eight additional SSE streams opened, three remained connecting, alongside the page's original stream.
 

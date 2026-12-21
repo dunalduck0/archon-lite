@@ -357,7 +357,7 @@ try {
       `Push using github_pushBranch branch "${branch}" and open a PR titled "c3 live CI and inline-review repair ${slug}", then end the turn for server monitoring. ` +
       `ONLY on the server's automatic CI-failure continuation, change that assertion to assert.equal(1,1), keep both tests and push the SAME branch. ` +
       `For local retests run node --test ${filename} in the dev container with timeoutMs 120000 so the intentional 60-second test can complete. ` +
-      `On requested in-scope review changes, implement them and push that SAME branch. Read and answer inline conversations through the bounded GitHub tool and explicitly resolve only addressed threads. ` +
+      `On requested in-scope review changes, implement them and push that SAME branch. Address the review conversations consistently with this task. ` +
       `Keep the intentional 60-second test: if a review objects to its delay, explain in that conversation that this user requested it to test long CI, rather than deleting it. ` +
       `A contextual answer may need no commit. When GitHub actually permits, use github_mergePullRequest to squash merge the approved current SHA. Never merge before approval.`);
     const proofState = () => {
@@ -384,7 +384,7 @@ try {
     await ap.reload();
     await shot(ap, "s8-pr-repair", "03-ci-repaired", "Agent pushes a new commit after GitHub CI failure");
     const requestedReview = bobReview(opened.pr_number, repaired.head_sha, "REQUEST_CHANGES",
-      "Please add // requested inline review addressed as the first line of this test file. Keep both tests, answer this conversation and resolve it only after addressing it.", filename);
+      "Please add // requested inline review addressed as the first line of this test file. Keep both tests.", filename);
     const reviewRepaired = await until("agent review repair changed head", () => proofState().prs.find((pr) =>
       pr.run_id === prRun && pr.repair_attempts >= 2 && pr.head_sha !== repaired.head_sha), 480_000);
     observations.s8 = { sessionId: prSession, runId: prRun, opened, failedCi, repaired, requestedReview, reviewRepaired };

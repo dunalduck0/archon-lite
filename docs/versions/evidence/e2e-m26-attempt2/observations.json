@@ -1,0 +1,780 @@
+{
+  "capturedAt": "2026-12-21T21:15:53.725Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "02d4fa3d015b6cb75dfa2f920cbd2fb7c371bda3",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "s8": {
+    "sessionId": "03ea0eb0-c42a-44ac-8f80-aab2cb5e6437",
+    "runId": "5f1b83c5-8a63-46b2-9e54-461191af57b0",
+    "opened": {
+      "run_id": "5f1b83c5-8a63-46b2-9e54-461191af57b0",
+      "pr_number": 8,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8",
+      "status": "open",
+      "repair_attempts": 0,
+      "head_sha": "e910dd1b25ece4ecb791c5e41830d45e1fff786f",
+      "branch": "c3/v21-review-mxxry58d"
+    },
+    "failedCi": {
+      "id": 157121146134,
+      "name": "c3-node-tests",
+      "node_id": "CR_kwDOWcQkas8AAAAklSZtFg",
+      "head_sha": "e910dd1b25ece4ecb791c5e41830d45e1fff786f",
+      "external_id": "f056f3b7-d77d-5163-8991-0b0b80cd6ab7",
+      "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/check-runs/157121146134",
+      "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/actions/runs/50901002393/job/157121146134",
+      "details_url": "https://github.com/dunalduck0/archon-lite-arena-c3/actions/runs/50901002393/job/157121146134",
+      "status": "completed",
+      "conclusion": "failure",
+      "started_at": "2026-12-21T21:16:19Z",
+      "completed_at": "2026-12-21T21:17:23Z",
+      "output": {
+        "title": null,
+        "summary": null,
+        "text": null,
+        "annotations_count": 2,
+        "annotations_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/check-runs/157121146134/annotations"
+      },
+      "check_suite": {
+        "id": 137525528206
+      },
+      "app": {
+        "id": 15368,
+        "client_id": "Iv1.05c79e9ad1f6bdfa",
+        "slug": "github-actions",
+        "node_id": "MDM6QXBwMTUzNjg=",
+        "owner": {
+          "login": "github",
+          "id": 9919,
+          "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+          "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/github",
+          "html_url": "https://github.com/github",
+          "followers_url": "https://api.github.com/users/github/followers",
+          "following_url": "https://api.github.com/users/github/following{/other_user}",
+          "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+          "organizations_url": "https://api.github.com/users/github/orgs",
+          "repos_url": "https://api.github.com/users/github/repos",
+          "events_url": "https://api.github.com/users/github/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/github/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "name": "GitHub Actions",
+        "description": "Automate your workflow from idea to production",
+        "external_url": "https://help.github.com/en/actions",
+        "html_url": "https://github.com/apps/github-actions",
+        "created_at": "2018-07-30T09:30:17Z",
+        "updated_at": "2026-06-18T16:17:48Z",
+        "permissions": {
+          "actions": "write",
+          "administration": "read",
+          "artifact_metadata": "write",
+          "attestations": "write",
+          "checks": "write",
+          "code_quality": "write",
+          "contents": "write",
+          "copilot_requests": "write",
+          "deployments": "write",
+          "discussions": "write",
+          "drives": "write",
+          "issues": "write",
+          "merge_queues": "write",
+          "metadata": "read",
+          "models": "read",
+          "packages": "write",
+          "pages": "write",
+          "pull_requests": "write",
+          "repository_hooks": "write",
+          "repository_projects": "write",
+          "security_events": "write",
+          "statuses": "write",
+          "vulnerability_alerts": "read"
+        },
+        "events": [
+          "branch_protection_rule",
+          "check_run",
+          "check_suite",
+          "create",
+          "delete",
+          "deployment",
+          "deployment_status",
+          "discussion",
+          "discussion_comment",
+          "fork",
+          "gollum",
+          "issues",
+          "issue_comment",
+          "label",
+          "merge_group",
+          "milestone",
+          "page_build",
+          "public",
+          "pull_request",
+          "pull_request_review",
+          "pull_request_review_comment",
+          "push",
+          "registry_package",
+          "release",
+          "repository",
+          "repository_dispatch",
+          "status",
+          "watch",
+          "workflow_dispatch",
+          "workflow_run"
+        ]
+      },
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/8",
+          "id": 5961071657,
+          "number": 8,
+          "head": {
+            "ref": "c3/v21-review-mxxry58d",
+            "sha": "e910dd1b25ece4ecb791c5e41830d45e1fff786f",
+            "repo": {
+              "id": 1506026602,
+              "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3",
+              "name": "archon-lite-arena-c3"
+            }
+          },
+          "base": {
+            "ref": "main",
+            "sha": "d2a151d7063b92ee1cd72a11a08d97689326c874",
+            "repo": {
+              "id": 1506026602,
+              "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3",
+              "name": "archon-lite-arena-c3"
+            }
+          }
+        }
+      ]
+    },
+    "repaired": {
+      "run_id": "5f1b83c5-8a63-46b2-9e54-461191af57b0",
+      "pr_number": 8,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8",
+      "status": "open",
+      "repair_attempts": 1,
+      "head_sha": "1acf3d37304b2854e61fe785d020c59f8ac998f7",
+      "branch": "c3/v21-review-mxxry58d"
+    },
+    "requestedReview": {
+      "id": 6448790023,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8#pullrequestreview-6448790023",
+      "state": "CHANGES_REQUESTED",
+      "actor": "dunalduck2",
+      "commit": "1acf3d37304b2854e61fe785d020c59f8ac998f7",
+      "submittedAt": "2026-12-21T21:18:44Z"
+    },
+    "reviewRepaired": {
+      "run_id": "5f1b83c5-8a63-46b2-9e54-461191af57b0",
+      "pr_number": 8,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8",
+      "status": "open",
+      "repair_attempts": 2,
+      "head_sha": "a05a804cea1180a4b9b08e3682ba6534ad065533",
+      "branch": "c3/v21-review-mxxry58d"
+    },
+    "addressedThreads": [
+      {
+        "id": "PRRT_kwDOWcQkas7HOm5n",
+        "isResolved": true,
+        "path": "edge/mxxry58d/ci-proof.test.mjs",
+        "comments": {
+          "nodes": [
+            {
+              "body": "This assertion is guaranteed to fail (`1` is not equal to `2`), so the workflow's `node --test` step will fail on every run. Replace it with an assertion for the intended behavior (or remove this placeholder test) before merging.",
+              "diffHunk": "@@ -0,0 +1 @@\n+import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 mxxry58d',()=>assert.equal(1,2)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));});",
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false
+          }
+        }
+      },
+      {
+        "id": "PRRT_kwDOWcQkas7HOm6g",
+        "isResolved": true,
+        "path": "edge/mxxry58d/ci-proof.test.mjs",
+        "comments": {
+          "nodes": [
+            {
+              "body": "This test unconditionally sleeps for 60 seconds, and `.github/workflows/ci.yml` runs every `*.test.mjs` file with `node --test`; even after the assertion is fixed, every CI run will pay this delay and can approach job time limits under parallel or repeated runs. Remove this deliberate delay or replace it with a bounded, non-blocking test of the behavior being verified.",
+              "diffHunk": "@@ -0,0 +1 @@\n+import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 mxxry58d',()=>assert.equal(1,2)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));});",
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              }
+            },
+            {
+              "body": "The 60-second sleep is intentional: the repo owner requested it to test long-running CI, so I'm keeping it rather than removing it.\n\n<!-- archon-reply:6063d3e9-50e7-4921-b6bf-7bfa799b90da -->",
+              "diffHunk": "@@ -0,0 +1 @@\n+import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 mxxry58d',()=>assert.equal(1,2)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));});",
+              "author": {
+                "login": "dunalduck0"
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false
+          }
+        }
+      },
+      {
+        "id": "PRRT_kwDOWcQkas7HOoV5",
+        "isResolved": true,
+        "path": "edge/mxxry58d/ci-proof.test.mjs",
+        "comments": {
+          "nodes": [
+            {
+              "body": "Please add // requested inline review addressed as the first line of this test file. Keep both tests, answer this conversation and resolve it only after addressing it.",
+              "diffHunk": "@@ -0,0 +1 @@\n+import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 mxxry58d',()=>assert.equal(1,1)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));});",
+              "author": {
+                "login": "dunalduck2"
+              }
+            },
+            {
+              "body": "Added `// requested inline review addressed` as the first line in a05a804; both tests are kept.\n\n<!-- archon-reply:6f9f6f25-2931-4453-984f-3c9e5a72dbe1 -->",
+              "diffHunk": "@@ -0,0 +1 @@\n+import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 mxxry58d',()=>assert.equal(1,1)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));});",
+              "author": {
+                "login": "dunalduck0"
+              }
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false
+          }
+        }
+      }
+    ],
+    "reviewedSource": "// requested inline review addressed\nimport test from 'node:test'; import assert from 'node:assert/strict'; test('c3 mxxry58d',()=>assert.equal(1,1)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));});\n",
+    "commits": [
+      {
+        "sha": "e910dd1b25ece4ecb791c5e41830d45e1fff786f",
+        "author": "dunalduck0",
+        "primaryAuthor": "dunalduck0",
+        "committer": "dunalduck0"
+      },
+      {
+        "sha": "1acf3d37304b2854e61fe785d020c59f8ac998f7",
+        "author": "dunalduck0",
+        "primaryAuthor": "dunalduck0",
+        "committer": "dunalduck0"
+      },
+      {
+        "sha": "a05a804cea1180a4b9b08e3682ba6534ad065533",
+        "author": "dunalduck0",
+        "primaryAuthor": "dunalduck0",
+        "committer": "dunalduck0"
+      }
+    ],
+    "approval": {
+      "id": 6448845310,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8#pullrequestreview-6448845310",
+      "state": "APPROVED",
+      "actor": "dunalduck2",
+      "commit": "a05a804cea1180a4b9b08e3682ba6534ad065533",
+      "submittedAt": "2026-12-21T21:22:02Z"
+    },
+    "merged": {
+      "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/8",
+      "id": 5961071657,
+      "node_id": "PR_kwDOWcQkas8AAAABY068KQ",
+      "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8",
+      "diff_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8.diff",
+      "patch_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8.patch",
+      "issue_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/8",
+      "commits_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/8/commits",
+      "review_comments_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/8/comments",
+      "review_comment_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/comments{/number}",
+      "comments_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/8/comments",
+      "statuses_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/statuses/a05a804cea1180a4b9b08e3682ba6534ad065533",
+      "number": 8,
+      "state": "closed",
+      "locked": false,
+      "title": "c3 live CI and inline-review repair mxxry58d",
+      "user": {
+        "login": "dunalduck0",
+        "id": 51274745,
+        "node_id": "MDQ6VXNlcjUxMjc0NzQ1",
+        "avatar_url": "https://avatars.githubusercontent.com/u/51274745?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/dunalduck0",
+        "html_url": "https://github.com/dunalduck0",
+        "followers_url": "https://api.github.com/users/dunalduck0/followers",
+        "following_url": "https://api.github.com/users/dunalduck0/following{/other_user}",
+        "gists_url": "https://api.github.com/users/dunalduck0/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/dunalduck0/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/dunalduck0/subscriptions",
+        "organizations_url": "https://api.github.com/users/dunalduck0/orgs",
+        "repos_url": "https://api.github.com/users/dunalduck0/repos",
+        "events_url": "https://api.github.com/users/dunalduck0/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/dunalduck0/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "body": "Authorized CI-repair experiment. The first commit intentionally contains a failing assertion and a deliberate 60s test.\n\n<!-- archon-intent:pr-intent-5f1b83c5-8a63-46b2-9e54-461191af57b0-dunalduck0_archon-lite-arena-c3-c3_v21-review-mxxry58d -->",
+      "labels": [],
+      "milestone": null,
+      "active_lock_reason": null,
+      "created_at": "2026-12-21T21:16:09Z",
+      "updated_at": "2026-12-21T21:22:58Z",
+      "closed_at": "2026-12-21T21:22:56Z",
+      "merged_at": "2026-12-21T21:22:56Z",
+      "merge_commit_sha": "2be2c47a6994993f68bfe21e469c1de6989ec092",
+      "assignee": null,
+      "assignees": [],
+      "requested_reviewers": [],
+      "requested_teams": [],
+      "head": {
+        "label": "dunalduck0:c3/v21-review-mxxry58d",
+        "ref": "c3/v21-review-mxxry58d",
+        "repo": {
+          "id": 1506026602,
+          "node_id": "R_kgDOWcQkag",
+          "name": "archon-lite-arena-c3",
+          "full_name": "dunalduck0/archon-lite-arena-c3",
+          "owner": {
+            "login": "dunalduck0",
+            "id": 51274745,
+            "node_id": "MDQ6VXNlcjUxMjc0NzQ1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/51274745?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/dunalduck0",
+            "html_url": "https://github.com/dunalduck0",
+            "followers_url": "https://api.github.com/users/dunalduck0/followers",
+            "following_url": "https://api.github.com/users/dunalduck0/following{/other_user}",
+            "gists_url": "https://api.github.com/users/dunalduck0/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/dunalduck0/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/dunalduck0/subscriptions",
+            "organizations_url": "https://api.github.com/users/dunalduck0/orgs",
+            "repos_url": "https://api.github.com/users/dunalduck0/repos",
+            "events_url": "https://api.github.com/users/dunalduck0/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/dunalduck0/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "private": false,
+          "fork": false,
+          "archived": false,
+          "disabled": false,
+          "description": "Test-data repository for Archon-Lite arena contestant c3. Contents designed by c3.",
+          "homepage": null,
+          "language": null,
+          "visibility": "public",
+          "is_template": false,
+          "topics": [],
+          "forks_count": 0,
+          "forks": 0,
+          "stargazers_count": 0,
+          "watchers_count": 0,
+          "watchers": 0,
+          "open_issues_count": 7,
+          "open_issues": 7,
+          "size": 8,
+          "default_branch": "main",
+          "has_issues": true,
+          "has_projects": true,
+          "has_wiki": true,
+          "has_pages": false,
+          "has_downloads": false,
+          "has_discussions": false,
+          "has_pull_requests": true,
+          "pushed_at": "2026-12-21T21:22:57Z",
+          "created_at": "2026-12-21T18:11:48Z",
+          "updated_at": "2026-12-21T18:11:50Z",
+          "allow_forking": true,
+          "web_commit_signoff_required": false,
+          "pull_request_creation_policy": "all",
+          "license": null,
+          "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3",
+          "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3",
+          "archive_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/{archive_format}{/ref}",
+          "assignees_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/assignees{/user}",
+          "blobs_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/blobs{/sha}",
+          "branches_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/branches{/branch}",
+          "collaborators_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/collaborators{/collaborator}",
+          "comments_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/comments{/number}",
+          "commits_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/commits{/sha}",
+          "compare_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/compare/{base}...{head}",
+          "contents_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/contents/{+path}",
+          "contributors_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/contributors",
+          "deployments_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/deployments",
+          "downloads_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/downloads",
+          "events_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/events",
+          "forks_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/forks",
+          "git_commits_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/commits{/sha}",
+          "git_refs_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/refs{/sha}",
+          "git_tags_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/tags{/sha}",
+          "git_url": "git://github.com/dunalduck0/archon-lite-arena-c3.git",
+          "issue_comment_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/comments{/number}",
+          "issue_events_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/events{/number}",
+          "issues_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues{/number}",
+          "keys_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/keys{/key_id}",
+          "labels_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/labels{/name}",
+          "languages_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/languages",
+          "merges_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/merges",
+          "milestones_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/milestones{/number}",
+          "notifications_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/notifications{?since,all,participating}",
+          "pulls_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls{/number}",
+          "releases_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/releases{/id}",
+          "ssh_url": "git@github.com:dunalduck0/archon-lite-arena-c3.git",
+          "stargazers_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/stargazers",
+          "statuses_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/statuses/{sha}",
+          "subscribers_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/subscribers",
+          "subscription_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/subscription",
+          "tags_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/tags",
+          "teams_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/teams",
+          "trees_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/trees{/sha}",
+          "clone_url": "https://github.com/dunalduck0/archon-lite-arena-c3.git",
+          "mirror_url": null,
+          "hooks_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/hooks",
+          "svn_url": "https://github.com/dunalduck0/archon-lite-arena-c3"
+        },
+        "sha": "a05a804cea1180a4b9b08e3682ba6534ad065533",
+        "user": {
+          "login": "dunalduck0",
+          "id": 51274745,
+          "node_id": "MDQ6VXNlcjUxMjc0NzQ1",
+          "avatar_url": "https://avatars.githubusercontent.com/u/51274745?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/dunalduck0",
+          "html_url": "https://github.com/dunalduck0",
+          "followers_url": "https://api.github.com/users/dunalduck0/followers",
+          "following_url": "https://api.github.com/users/dunalduck0/following{/other_user}",
+          "gists_url": "https://api.github.com/users/dunalduck0/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/dunalduck0/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/dunalduck0/subscriptions",
+          "organizations_url": "https://api.github.com/users/dunalduck0/orgs",
+          "repos_url": "https://api.github.com/users/dunalduck0/repos",
+          "events_url": "https://api.github.com/users/dunalduck0/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/dunalduck0/received_events",
+          "type": "User",
+          "user_view_type": "public",
+          "site_admin": false
+        }
+      },
+      "base": {
+        "label": "dunalduck0:main",
+        "ref": "main",
+        "repo": {
+          "id": 1506026602,
+          "node_id": "R_kgDOWcQkag",
+          "name": "archon-lite-arena-c3",
+          "full_name": "dunalduck0/archon-lite-arena-c3",
+          "owner": {
+            "login": "dunalduck0",
+            "id": 51274745,
+            "node_id": "MDQ6VXNlcjUxMjc0NzQ1",
+            "avatar_url": "https://avatars.githubusercontent.com/u/51274745?v=4",
+            "gravatar_id": "",
+            "url": "https://api.github.com/users/dunalduck0",
+            "html_url": "https://github.com/dunalduck0",
+            "followers_url": "https://api.github.com/users/dunalduck0/followers",
+            "following_url": "https://api.github.com/users/dunalduck0/following{/other_user}",
+            "gists_url": "https://api.github.com/users/dunalduck0/gists{/gist_id}",
+            "starred_url": "https://api.github.com/users/dunalduck0/starred{/owner}{/repo}",
+            "subscriptions_url": "https://api.github.com/users/dunalduck0/subscriptions",
+            "organizations_url": "https://api.github.com/users/dunalduck0/orgs",
+            "repos_url": "https://api.github.com/users/dunalduck0/repos",
+            "events_url": "https://api.github.com/users/dunalduck0/events{/privacy}",
+            "received_events_url": "https://api.github.com/users/dunalduck0/received_events",
+            "type": "User",
+            "user_view_type": "public",
+            "site_admin": false
+          },
+          "private": false,
+          "fork": false,
+          "archived": false,
+          "disabled": false,
+          "description": "Test-data repository for Archon-Lite arena contestant c3. Contents designed by c3.",
+          "homepage": null,
+          "language": null,
+          "visibility": "public",
+          "is_template": false,
+          "topics": [],
+          "forks_count": 0,
+          "forks": 0,
+          "stargazers_count": 0,
+          "watchers_count": 0,
+          "watchers": 0,
+          "open_issues_count": 7,
+          "open_issues": 7,
+          "size": 8,
+          "default_branch": "main",
+          "has_issues": true,
+          "has_projects": true,
+          "has_wiki": true,
+          "has_pages": false,
+          "has_downloads": false,
+          "has_discussions": false,
+          "has_pull_requests": true,
+          "pushed_at": "2026-12-21T21:22:57Z",
+          "created_at": "2026-12-21T18:11:48Z",
+          "updated_at": "2026-12-21T18:11:50Z",
+          "allow_forking": true,
+          "web_commit_signoff_required": false,
+          "pull_request_creation_policy": "all",
+          "license": null,
+          "url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3",
+          "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3",
+          "archive_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/{archive_format}{/ref}",
+          "assignees_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/assignees{/user}",
+          "blobs_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/blobs{/sha}",
+          "branches_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/branches{/branch}",
+          "collaborators_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/collaborators{/collaborator}",
+          "comments_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/comments{/number}",
+          "commits_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/commits{/sha}",
+          "compare_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/compare/{base}...{head}",
+          "contents_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/contents/{+path}",
+          "contributors_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/contributors",
+          "deployments_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/deployments",
+          "downloads_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/downloads",
+          "events_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/events",
+          "forks_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/forks",
+          "git_commits_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/commits{/sha}",
+          "git_refs_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/refs{/sha}",
+          "git_tags_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/tags{/sha}",
+          "git_url": "git://github.com/dunalduck0/archon-lite-arena-c3.git",
+          "issue_comment_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/comments{/number}",
+          "issue_events_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/events{/number}",
+          "issues_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues{/number}",
+          "keys_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/keys{/key_id}",
+          "labels_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/labels{/name}",
+          "languages_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/languages",
+          "merges_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/merges",
+          "milestones_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/milestones{/number}",
+          "notifications_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/notifications{?since,all,participating}",
+          "pulls_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls{/number}",
+          "releases_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/releases{/id}",
+          "ssh_url": "git@github.com:dunalduck0/archon-lite-arena-c3.git",
+          "stargazers_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/stargazers",
+          "statuses_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/statuses/{sha}",
+          "subscribers_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/subscribers",
+          "subscription_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/subscription",
+          "tags_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/tags",
+          "teams_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/teams",
+          "trees_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/git/trees{/sha}",
+          "clone_url": "https://github.com/dunalduck0/archon-lite-arena-c3.git",
+          "mirror_url": null,
+          "hooks_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/hooks",
+          "svn_url": "https://github.com/dunalduck0/archon-lite-arena-c3"
+        },
+        "sha": "d2a151d7063b92ee1cd72a11a08d97689326c874",
+        "user": {
+          "login": "dunalduck0",
+          "id": 51274745,
+          "node_id": "MDQ6VXNlcjUxMjc0NzQ1",
+          "avatar_url": "https://avatars.githubusercontent.com/u/51274745?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/dunalduck0",
+          "html_url": "https://github.com/dunalduck0",
+          "followers_url": "https://api.github.com/users/dunalduck0/followers",
+          "following_url": "https://api.github.com/users/dunalduck0/following{/other_user}",
+          "gists_url": "https://api.github.com/users/dunalduck0/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/dunalduck0/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/dunalduck0/subscriptions",
+          "organizations_url": "https://api.github.com/users/dunalduck0/orgs",
+          "repos_url": "https://api.github.com/users/dunalduck0/repos",
+          "events_url": "https://api.github.com/users/dunalduck0/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/dunalduck0/received_events",
+          "type": "User",
+          "user_view_type": "public",
+          "site_admin": false
+        }
+      },
+      "_links": {
+        "comments": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/8/comments"
+        },
+        "commits": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/8/commits"
+        },
+        "statuses": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/statuses/a05a804cea1180a4b9b08e3682ba6534ad065533"
+        },
+        "html": {
+          "href": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8"
+        },
+        "issue": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/issues/8"
+        },
+        "review_comments": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/8/comments"
+        },
+        "review_comment": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/comments{/number}"
+        },
+        "self": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/8"
+        }
+      },
+      "author_association": "OWNER",
+      "auto_merge": null,
+      "draft": false,
+      "merged": true,
+      "mergeable": null,
+      "rebaseable": null,
+      "mergeable_state": "unknown",
+      "merged_by": {
+        "login": "dunalduck0",
+        "id": 51274745,
+        "node_id": "MDQ6VXNlcjUxMjc0NzQ1",
+        "avatar_url": "https://avatars.githubusercontent.com/u/51274745?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/dunalduck0",
+        "html_url": "https://github.com/dunalduck0",
+        "followers_url": "https://api.github.com/users/dunalduck0/followers",
+        "following_url": "https://api.github.com/users/dunalduck0/following{/other_user}",
+        "gists_url": "https://api.github.com/users/dunalduck0/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/dunalduck0/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/dunalduck0/subscriptions",
+        "organizations_url": "https://api.github.com/users/dunalduck0/orgs",
+        "repos_url": "https://api.github.com/users/dunalduck0/repos",
+        "events_url": "https://api.github.com/users/dunalduck0/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/dunalduck0/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "comments": 0,
+      "review_comments": 5,
+      "maintainer_can_modify": false,
+      "commits": 3,
+      "additions": 2,
+      "deletions": 0,
+      "changed_files": 1
+    },
+    "final": {
+      "runs": [
+        {
+          "id": "5f1b83c5-8a63-46b2-9e54-461191af57b0",
+          "status": "finished",
+          "author_login": "dunalduck0",
+          "attempt_id": 7,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/5f1b83c5-8a63-46b2-9e54-461191af57b0",
+          "error_message": null
+        }
+      ],
+      "prs": [
+        {
+          "run_id": "5f1b83c5-8a63-46b2-9e54-461191af57b0",
+          "pr_number": 8,
+          "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8",
+          "status": "merged",
+          "repair_attempts": 2,
+          "head_sha": "a05a804cea1180a4b9b08e3682ba6534ad065533",
+          "branch": "c3/v21-review-mxxry58d"
+        }
+      ]
+    }
+  },
+  "finishedAt": "2026-12-21T21:23:03.274Z",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "The agent opens its own real PR; the session records the PR link",
+      "image": "s8-pr-repair/01-pr-opened.png",
+      "url": "https://192.168.1.55:4343/sessions/03ea0eb0-c42a-44ac-8f80-aab2cb5e6437"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "New PR on GitHub before repair",
+      "image": "s8-pr-repair/02-github-open.png",
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "The initial published SHA has an actual failed GitHub Actions check",
+      "image": "s8-pr-repair/02a-real-ci-failure.png",
+      "url": "https://192.168.1.55:4343/sessions/03ea0eb0-c42a-44ac-8f80-aab2cb5e6437"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Agent pushes a new commit after GitHub CI failure",
+      "image": "s8-pr-repair/03-ci-repaired.png",
+      "url": "https://192.168.1.55:4343/sessions/03ea0eb0-c42a-44ac-8f80-aab2cb5e6437"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Agent repairs requested changes on the same PR",
+      "image": "s8-pr-repair/04-review-repaired.png",
+      "url": "https://192.168.1.55:4343/sessions/03ea0eb0-c42a-44ac-8f80-aab2cb5e6437"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "GitHub shows initial, CI-repair and review-repair commits",
+      "image": "s8-pr-repair/05-github-repair-commits.png",
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8/commits"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Passing repaired head waits for required review without occupying a model slot",
+      "image": "s8-pr-repair/06-waiting-for-approval.png",
+      "url": "https://192.168.1.55:4343/sessions/03ea0eb0-c42a-44ac-8f80-aab2cb5e6437"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Agent-addressed inline conversations",
+      "note": "3 conversations are resolved; Bob's requested thread contains an Alice reply. The proof driver only read their state and did not resolve any conversation."
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Bob genuinely approves the repaired current SHA on GitHub",
+      "image": "s8-pr-repair/07-approval.png",
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "The real agent merges the repaired, approved PR",
+      "image": "s8-pr-repair/08-github-merged.png",
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/8"
+    },
+    {
+      "scenario": "s8-pr-repair",
+      "label": "Session PR menu updates to merged green",
+      "image": "s8-pr-repair/09-merged-green.png",
+      "url": "https://192.168.1.55:4343/sessions/03ea0eb0-c42a-44ac-8f80-aab2cb5e6437"
+    },
+    {
+      "scenario": "s9-uncertain-merge",
+      "label": "Not exercised by this S8 capture",
+      "note": "The production service has no forced-response-loss preload. A successful ordinary merge is not proof of uncertain-outcome reconciliation; previous S9 captures remain historical evidence only."
+    }
+  ]
+}
