@@ -82,7 +82,7 @@ Write a short **Test approach** section in the plan. List the selected level for
 
 ### 5. Leave review and delivery to the caller
 
-The `/design` skill or the owning session opens the saved plan's PR and reviews it with `review-design-docs`. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
+The `/design` skill or the owning session opens the saved plan's PR and runs its independent review. When review findings come back, you own the planning fixes and their verification. Report unresolved blockers; never infer approval to implement or merge.
 
 ### 6. Hand off for approval
 
