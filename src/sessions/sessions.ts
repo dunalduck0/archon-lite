@@ -726,7 +726,11 @@ export function createSessions(
     return tools.forSession(record.id, context, report).map((tool) => ({
       ...tool,
       run(args: unknown) {
-        const call = tool.run(args);
+        // A call made while a Stop of the run is being saved waits to learn whether it was (Flow 5).
+        const call = (async () => {
+          while (record.stopping?.runId === run.id) await record.stopping.done;
+          return tool.run(args);
+        })();
         execution.calls.add(call);
         const done = () => execution.calls.delete(call);
         call.then(done, done);

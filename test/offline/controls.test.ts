@@ -308,12 +308,16 @@ test("a Stop or Resume that cannot be saved is unavailable and changes nothing: 
   assert.equal(sessions.get(run.id)?.messages.at(-1)?.text, "long: final");
 });
 
-test("a Stop whose save fails keeps what the reply did meanwhile: its deltas and the finished call are kept once the save is refused (Flow 5)", async () => {
+test("a Stop whose save fails keeps what the reply did meanwhile: its deltas, the finished call and the next call go on once the save is refused (Flow 5)", async () => {
   const command = createGate();
   const runner = createFakeRunner([async () => (await command.promise, { exitCode: 0, output: "built", truncated: false })]);
   const workspaces: Workspaces = { ...inertWorkspaces(), prepare: async () => ({ worktree: "/data/worktrees/fixed" }) };
   const tools = createTools({ workspaces, container: runner, log: () => {} });
-  const { sessions, agent, store } = setup({ reply: () => ({ toolCalls: [{ name: "run_command", args: { command: "make" } }], deltas: ["one", " two"], delayMs: 20 }) }, { workspaces, tools });
+  const calls = [
+    { name: "run_command", args: { command: "make" } },
+    { name: "run_command", args: { command: "make check" } },
+  ];
+  const { sessions, agent, store } = setup({ reply: () => ({ toolCalls: calls, deltas: ["one", " two"], delayMs: 20 }) }, { workspaces, tools });
   const run = await createRun(sessions, "build", OWNER_ID, "c1-fixture/demo");
   const events: SessionEvent[] = [];
   sessions.subscribe({ id: run.id }, (event) => events.push(event));
@@ -331,10 +335,11 @@ test("a Stop whose save fails keeps what the reply did meanwhile: its deltas and
   await waitFor(() => statuses(sessions, run.id)?.[0] === "done", "the reply to finish");
   assert.deepEqual(
     events.filter((e) => e.type === "tool-finished" || e.type === "reply-delta").map((e) => e.type),
-    ["tool-finished", "reply-delta", "reply-delta"],
-    "the call's finish and every delta reached the page",
+    ["tool-finished", "tool-finished", "reply-delta", "reply-delta"],
+    "both calls' finishes and every delta reached the page",
   );
-  assert.deepEqual(sessions.get(run.id)?.messages.slice(1).map((m) => `${m.role}${"status" in m ? `:${m.status}` : ""}: ${m.text}`), ["tool:ok: Exit code 0\nbuilt", "assistant: one two"]);
+  assert.equal(runner.requests.length, 2, "the call made while the Stop was being saved ran once it was refused");
+  assert.deepEqual(sessions.get(run.id)?.messages.slice(1).map((m) => `${m.role}${"status" in m ? `:${m.status}` : ""}: ${m.text}`), ["tool:ok: Exit code 0\nbuilt", "tool:ok: Exit code 0\n", "assistant: one two"]);
 });
 
 test("a Stop by an instance behind a newer saved epoch is fenced: nothing is saved or cancelled (A-31)", async () => {
