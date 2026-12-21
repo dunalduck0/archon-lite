@@ -755,8 +755,9 @@ export function createSessions(
   /**
    * Saves a loaded running run for recovery before anything acts (A-31): its cut-off call recorded
    * `interrupted` and its partial reply kept in the history, its epoch raised and the recovery
-   * counted, or the run blocked with `no-progress` on the third in a row (C-03). Unsaved, the
-   * recovery stays pending; fenced, a newer process has the run and this one leaves it.
+   * counted, or the run blocked with `no-progress` on the third in a row (C-03); a run whose
+   * question was saved waits for its answer instead. Unsaved, the recovery stays pending; fenced,
+   * a newer process has the run and this one leaves it.
    */
   async function prepareRecovery(record: SessionRecord, recovery: Recovery): Promise<void> {
     const { runId } = recovery;
@@ -797,8 +798,9 @@ export function createSessions(
         r.partial = "";
         r.pendingTool = null;
         target.epoch += 1;
-        target.recoveries += 1;
-        if (target.recoveries >= NO_PROGRESS_LIMIT) block(r, target, "no-progress");
+        // Its question was saved, so its execution's end makes it wait for the answer (C-03, A-33).
+        if (target.question !== undefined) target.state = "waiting";
+        else if (++target.recoveries >= NO_PROGRESS_LIMIT) block(r, target, "no-progress");
         r.eventSeq++;
         return fence;
       },

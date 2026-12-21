@@ -518,6 +518,38 @@ test("Resume or an answer whose conversation cannot be resumed blocks with conte
   assert.ok(!agent.sent.some((s) => s.prompt === answerMessage("this one")));
 });
 
+test("a run cut off after its question was saved waits after the restart instead of recovering: the question and answer box stay, nothing runs, and the answer continues it (C-03, A-11, A-33)", async () => {
+  const askedRun = runningRun(1, { prompt: "ask me", question: "Which <b>one</b>?" });
+  const asked = savedRunning("70000000-0000-4000-8000-000000000001", askedRun, {
+    messages: [
+      { role: "user", text: "ask me", runId: askedRun.id },
+      { role: "question", text: "Which <b>one</b>?", runId: askedRun.id },
+    ],
+    partial: "asked",
+  });
+  for (const resumable of [false, true]) {
+    const store = createMemoryStore([structuredClone(asked)]);
+    const { sessions, agent } = setup({ store, agent: createScriptedAgent(resumable ? { saved: [CONVERSATION] } : {}) });
+    await sessions.load();
+    await sleep(30);
+    assert.equal(agent.opens, 0, "nothing executes");
+    const run = savedRun(store, asked.id, askedRun.id);
+    assert.equal(run?.state, "waiting");
+    assert.equal(run?.question, "Which <b>one</b>?", "the question is kept");
+    assert.equal(run?.epoch, 2, "a stale process is fenced");
+    assert.equal(run?.recoveries, 0, "not a recovery");
+    assert.deepEqual(store.saved.get(asked.id)?.messages.at(-1), { role: "assistant", text: "asked", runId: askedRun.id }, "the partial reply is kept");
+    const view = runOf(sessions, asked.id, askedRun.id);
+    assert.equal(view?.status, "waiting");
+    assert.equal(sessions.get(asked.id)?.runs[0]?.blocked, null);
+    if (!resumable) continue;
+    assert.equal(await sessions.answer(asked.id, askedRun.id, OWNER_ID, "this one"), "ok");
+    await waitFor(statusIs(sessions, asked.id, askedRun.id, "done"), "the answered run");
+    assert.deepEqual(agent.sent.map((s) => s.prompt), [answerMessage("this one")]);
+    assert.deepEqual(agent.resumeIds, [CONVERSATION]);
+  }
+});
+
 test("after a restart only running runs recover; waiting, blocked, stopped and finished runs stay as saved, queued ones wait behind their holder; a v0.5 session saved running keeps the restart notice (Flow 9.2, A-11, A-33)", async () => {
   const waitingRun = storedRun(1, { state: "waiting", outcome: undefined, endedAt: undefined, question: "which?" });
   const blockedRun = storedRun(2, { state: "blocked", outcome: undefined, endedAt: undefined, blockedReason: "context-lost", seq: 1 });
