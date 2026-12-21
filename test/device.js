@@ -121,6 +121,12 @@ export function pullProtocol(state = {}) {
         : {};
       return { body: JSON.stringify(body), headers };
     }
+    if (state.reject && request.method === 'POST') {
+      const status = state.reject;
+      state.reject = null;
+      state.posts.push(JSON.parse(request.body || '{}'));
+      return { status, body: '{}' };
+    }
     if (request.method === 'POST') {
       const payload = JSON.parse(request.body || '{}');
       state.posts.push(payload);
@@ -130,7 +136,7 @@ export function pullProtocol(state = {}) {
       const created = {
         number, title: payload.title, body: payload.body,
         head: { ref: payload.head, sha, repo: { full_name: repository } },
-        base: { ref: payload.base }
+        base: { ref: payload.base, repo: { full_name: repository, default_branch: state.defaultBranch ?? payload.base } }
       };
       if (!state.delay) {
         const list = state.pulls.get(repository) ?? [];
@@ -140,6 +146,32 @@ export function pullProtocol(state = {}) {
       return { status: 201, body: JSON.stringify(created) };
     }
     return { status: 404, body: '{}' };
+  };
+}
+
+// Test-only v1.14 pull double. Not a product option and not a live GitHub stand-in.
+export function openPullProtocol(state = {}) {
+  const repository = 'dunalduck0/archon-lite-arena';
+  const branch = 'c2/v113-probe';
+  const head = 'a51560c77551d02f0d93816a937599da1b2da8c9';
+  state.sha = state.sha ?? { [repository]: head };
+  const pulls = pullProtocol(state);
+  return request => {
+    const path = request.url.split('?')[0];
+    if (state.forceStatus) {
+      const status = state.forceStatus;
+      state.forceStatus = null;
+      return { status, body: '{}' };
+    }
+    if (request.method === 'GET' && path === `/repos/${repository}`) {
+      state.repoReads = (state.repoReads ?? 0) + 1;
+      return { status: 404, body: '{}' };
+    }
+    if (request.method === 'GET' && path === `/repos/${repository}/git/ref/heads/${branch}`) {
+      if (state.refStatus) return { status: state.refStatus, body: '{}' };
+      return { body: JSON.stringify({ object: { sha: state.ref ?? head } }) };
+    }
+    return pulls(request) ?? { status: 404, body: '{}' };
   };
 }
 

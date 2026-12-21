@@ -157,3 +157,11 @@ Continued from v1.12 at `c4ad887`. Identity created one local commit and pushed 
 Windows Node 24 `npm test` passed 44/44. `node test/remote.js offline` and `node test/remote.js push-test` passed on Ubuntu. The one live push ran once: `npm exec --offline --package=node@24 -- node test/remote.js push`. Exit 0. Line: `51274745 c2/v113-probe a51560c77551d02f0d93816a937599da1b2da8c9 askpass 1`. A public read returned the same SHA, message `c2 v1.13 probe`, and file `c2-v113-probe.txt`. No second push. No device flow. The grant was not copied. `c2-grants-db` stayed up.
 
 The stopped clones were not retried. No pull request was opened. Simplification review stayed with the contestant. The Edge proof, a prompt-bearing clone, live permission-callback evidence, and the remaining target scenarios remain open. This is not full conformance.
+
+## v1.14 | 06:43:30–07:16:22 | Probe pull request stopped | 2995 design / 13400 plan words
+
+Continued from v1.13 at `988ab5b`. Identity tried one pull request from existing head `c2/v113-probe` at `a51560c77551d02f0d93816a937599da1b2da8c9`. GitHub returned HTTP 422. That rejection is not sign-in and was not retried. A public list of that head returned no pull request.
+
+Windows Node 24 `node test/remote.js offline` and `node test/remote.js pull-test` passed Ubuntu `npm test` 45/45. The one live create ran once: `npm exec --offline --package=node@24 -- node test/remote.js pull-once`. Exit 1. Line: `51274745 dunalduck0/archon-lite-arena c2/v113-probe a51560c77551d02f0d93816a937599da1b2da8c9 http 422`. No second POST. No push. No device flow. The grant was not copied. `c2-grants-db` stayed up.
+
+The fresh root commit has no shared history with the default branch. Rewriting that history is not this version. Simplification review stayed with the contestant. The Edge proof and the remaining target scenarios remain open. This is not full conformance.

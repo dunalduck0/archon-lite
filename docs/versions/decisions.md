@@ -162,3 +162,10 @@
 - Local commit? Yes. Create it in a fresh local repository. Do not clone. File `c2-v113-probe.txt`, body `archon-lite c2 v1.13 probe` plus a newline. Remove that directory after. Do not rewrite existing probe commits.
 - Evidence? One password prompt answered by the existing askpass helper. A prompt-free push is not proof: stop and do not retry. A lost response stops and is not pushed again. A 401 stops that author. Do not start a device flow.
 - Approve M-35, M-36 and M-37 as written? Yes. Offline and synthetic proof first. The parent runs the one live push. Do not clone. Do not start a device flow.
+
+## v1.14
+
+- Approve the probe pull request, AGENTS.md scope, and the workflow sentence? Yes. One pull request from existing head `c2/v113-probe` at `a51560c77551d02f0d93816a937599da1b2da8c9` to the default branch of `dunalduck0/archon-lite-arena` only. Title `c2 v1.14 probe`. Body `archon-lite c2 v1.14 probe`. No new commit or push.
+- Stops? If a pull request from that same head already exists, stop and do not open another. If the create response is lost, stop. A later list must not open another. If none is visible, record outstanding, not a retry. A different head or an extra pull request is a blocker. Do not request review, comment, judge CI, or merge. A 401 stops that author. Do not start a device flow. Alice cannot open one in Bob's repository.
+- Unrelated history? If GitHub rejects the pull request because the fresh root commit has no shared history, stop. Do not rewrite history, change the base, or retry.
+- Approve M-38, M-39 and M-40 as written? Yes. Offline and synthetic proof first. The parent runs the one live create. Do not push. Do not start a device flow.

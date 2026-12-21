@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { openStore } from '../store/index.js';
 import { generate, lifecycle, liveClient, standin } from '../model/index.js';
-import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, presentStored, pushGate, pushRepository, pushVerifiedAuthor, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
+import { acceptCopilotGrant, browserAccess, checkoutVerifiedAuthor, fixtureIdentity, githubBrowser, githubPolicy, isolation, openPullBranch, openPullHead, openPullRepository, openVerifiedPull, presentStored, pushGate, pushRepository, pushVerifiedAuthor, readGate, readVerifiedAuthor, recordedImport, scratchRepositories, storedMatch, storedPrompt } from '../identity/index.js';
 import { bounded, checked, contentPolicy, eligible, feedback, parseCall, validId, validRepository } from './content.js';
 import { decision, validateEffect } from './delivery.js';
 import { catalog as snapshots, edit, initialize, readRevision } from './workspace.js';
@@ -522,6 +522,53 @@ export async function sessions(config, onLoss = () => {}) {
         return result;
       } finally {
         await store.finishPush(author, result?.ok ? 'accepted' : 'stopped').catch(() => {});
+      }
+    },
+    async proveOpenPull(input) {
+      if (!config.github || !config.exclusive || config.clientFactory) throw Error('Repository denied');
+      const author = admit(input?.author);
+      const allowed = ['author', 'login', 'repository', 'listOnly'];
+      if (!input || typeof input !== 'object' || Object.keys(input).some(key => !allowed.includes(key))) throw Error('Repository denied');
+      if (input.listOnly !== undefined && input.listOnly !== true && input.listOnly !== false) throw Error('Repository denied');
+      const evidence = result => {
+        const checked = {
+          ok: result?.ok === true,
+          denial: result?.denial ?? null,
+          stopped: result?.stopped ?? null,
+          status: Number.isInteger(result?.status) ? result.status : null,
+          calls: Number.isInteger(result?.calls) ? result.calls : 0,
+          signIn: result?.signIn === true,
+          git: 0,
+          number: Number.isInteger(result?.number) && result.number > 0 ? result.number : null,
+          blocker: result?.blocker === true,
+          observed: typeof result?.observed === 'string' ? result.observed : null,
+          repository: result?.repository === openPullRepository ? openPullRepository : null,
+          branch: result?.branch === openPullBranch ? openPullBranch : null,
+          head: result?.head === openPullHead ? openPullHead : null,
+          base: typeof result?.base === 'string' ? result.base : null
+        };
+        for (const key of ['denial', 'stopped', 'observed', 'base']) {
+          if (checked[key] && check(checked[key]) !== checked[key]) checked[key] = null;
+        }
+        const recorded = checked.observed === 'created' || checked.observed === 'existing' || checked.observed === 'reconciled';
+        if (!checked.ok || checked.signIn || checked.blocker || !recorded || !checked.number ||
+            checked.repository !== openPullRepository || checked.branch !== openPullBranch || checked.head !== openPullHead ||
+            (checked.observed === 'created' && !checked.base)) {
+          return { ...checked, ok: false };
+        }
+        return checked;
+      };
+      if (author !== '51274745' || input.login !== 'dunalduck0' || input.repository !== openPullRepository) {
+        return evidence({ denial: 'Repository denied' });
+      }
+      if (await store.occupied()) throw Error('Repository denied');
+      try {
+        return evidence(await store.dispatchOpenPull(author, input.repository, {
+          login: input.login, listOnly: input.listOnly === true
+        }, openVerifiedPull));
+      } catch (error) {
+        if (error?.message === 'Repository denied') throw error;
+        return evidence({ stopped: 'unavailable' });
       }
     },
     async proveRead(input) {

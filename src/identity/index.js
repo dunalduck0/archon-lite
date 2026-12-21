@@ -494,6 +494,300 @@ export async function pullVerifiedAuthor(load, author, repository, options = {})
   });
 }
 
+export const openPullRepository = 'dunalduck0/archon-lite-arena';
+export const openPullBranch = 'c2/v113-probe';
+export const openPullHead = 'a51560c77551d02f0d93816a937599da1b2da8c9';
+export const openPullTitle = 'c2 v1.14 probe';
+export const openPullBody = 'archon-lite c2 v1.14 probe';
+const openPullOrigin = 'https://api.github.com';
+
+function openOutcome(fields) {
+  return {
+    ok: false, denial: null, stopped: null, status: null, calls: 0, signIn: false,
+    number: null, blocker: false, observed: null, repository: openPullRepository,
+    branch: openPullBranch, head: openPullHead, base: null, creatable: false, git: 0, ...fields
+  };
+}
+
+function openDenied(repository = null) {
+  return openOutcome({ denial: 'Repository denied', repository, branch: null, head: null, creatable: false });
+}
+
+function openAlice(row, repository) {
+  if (repository !== openPullRepository || !row || row.revoked === true) return false;
+  if (row.admitted !== true || row.bound !== true || row.login !== 'dunalduck0') return false;
+  if (String(row.author) !== '51274745') return false;
+  if (scratchAuthors['51274745'] !== 'dunalduck0' || scratchRepositories.dunalduck0 !== openPullRepository) return false;
+  if (typeof row.token !== 'string' || !row.token || /[\s\u0000]/.test(row.token)) return false;
+  return grantFailure({ login: 'dunalduck0', revoked: false }, 'repository', openPullRepository) === null;
+}
+
+function openCoordinates(options) {
+  return !!(options?.token || options?.row || options?.grant || options?.head || options?.base ||
+    options?.url || options?.repository || options?.destination || options?.remote || options?.login ||
+    options?.spawn);
+}
+
+function classifyOpen(pulls) {
+  const matches = [];
+  let different = false;
+  for (const pull of pulls) {
+    if (!pull || typeof pull !== 'object') return { incomplete: true };
+    const ref = pull.head?.ref;
+    const sha = pull.head?.sha;
+    const repo = pull.head?.repo?.full_name;
+    if (ref !== openPullBranch && sha !== openPullHead) continue;
+    const match = ref === openPullBranch && sha === openPullHead && repo === openPullRepository &&
+      Number.isInteger(pull.number) && pull.number > 0;
+    if (match) matches.push(pull);
+    else different = true;
+  }
+  if (different) return { blocker: true, stopped: 'different-head' };
+  if (matches.length > 1) return { blocker: true, stopped: 'extra' };
+  return matches.length === 1 ? { match: matches[0] } : {};
+}
+
+function verifiedBase(pulls) {
+  if (!Array.isArray(pulls) || pulls.length === 0) return null;
+  const values = [];
+  for (const pull of pulls) {
+    const branch = pull?.base?.repo?.default_branch;
+    if (typeof branch !== 'string' || !branch || /\s|\u0000/.test(branch)) return null;
+    values.push(branch);
+  }
+  return new Set(values).size === 1 ? values[0] : null;
+}
+
+function acceptedOpen(pull, base) {
+  return !!pull && pull.title === openPullTitle && pull.body === openPullBody &&
+    pull.head?.ref === openPullBranch && pull.head?.sha === openPullHead &&
+    pull.head?.repo?.full_name === openPullRepository && pull.base?.ref === base &&
+    Number.isInteger(pull.number) && pull.number > 0 &&
+    (pull.base?.repo?.default_branch === undefined || pull.base.repo.default_branch === base);
+}
+
+async function readOpenPull(row, repository, options) {
+  if (!openAlice(row, repository) || openCoordinates(options)) return openDenied(repository);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const api = (options.api ?? openPullOrigin).replace(/\/$/, '');
+  let calls = 0;
+  const stop = (stopped, status = null, extra = {}) => openOutcome({
+    stopped, status, calls, signIn: status === 401, repository,
+    number: extra.number ?? null, blocker: extra.blocker === true, observed: extra.observed ?? null,
+    base: extra.base ?? null, creatable: extra.creatable === true
+  });
+  const request = async (path, init = {}) => {
+    calls += 1;
+    let response;
+    try {
+      response = await fetchImpl(`${api}${path}`, {
+        ...init,
+        redirect: 'manual',
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${row.token}`,
+          'User-Agent': 'archon-lite',
+          ...(init.headers ?? {})
+        }
+      });
+    } catch {
+      return { lost: true };
+    }
+    if (!response || typeof response.status !== 'number') return { lost: true };
+    const link = response.headers?.get?.('link') ?? response.headers?.link ?? '';
+    if (response.status === 0 || (response.status >= 300 && response.status < 400)) {
+      return { status: response.status || 302, body: null, link: String(link) };
+    }
+    if (response.status === 204) return { status: 204, body: null, link: String(link) };
+    let text = '';
+    try { text = await response.text(); }
+    catch {
+      return response.status >= 200 && response.status < 300
+        ? { lost: true, status: response.status }
+        : { status: response.status, body: null, link: String(link) };
+    }
+    if (!text) return { status: response.status, body: null, link: String(link) };
+    try { return { status: response.status, body: JSON.parse(text), link: String(link) }; }
+    catch {
+      return response.status >= 200 && response.status < 300
+        ? { lost: true, status: response.status }
+        : { status: response.status, body: null, link: String(link) };
+    }
+  };
+  const failed = result => result?.lost ? stop('response-lost', result.status ?? null) : stop('http', result?.status ?? null);
+  const ref = await request(`/repos/${repository}/git/ref/heads/${openPullBranch}`);
+  if (ref.lost || ref.status !== 200) return ref.lost || ref.status !== 200 ? failed(ref) : stop('read-failed', ref.status);
+  if (ref.body?.object?.sha !== openPullHead) return stop('different-head', 200, { blocker: true });
+  const pulls = [];
+  let complete = false;
+  for (let page = 1; page <= 20; page++) {
+    const result = await request(`/repos/${repository}/pulls?state=all&per_page=100&page=${page}`);
+    if (result.lost || result.status !== 200 || !Array.isArray(result.body)) return failed(result);
+    if (result.body.some(pull => !pull || typeof pull !== 'object')) return stop('read-failed', result.status);
+    pulls.push(...result.body);
+    const next = /rel="?next"?/.test(result.link ?? '');
+    if (next) continue;
+    if (result.body.length === 100) return stop('read-failed', 200);
+    complete = true;
+    break;
+  }
+  if (!complete) return stop('read-failed', 200);
+  const classified = classifyOpen(pulls);
+  if (classified.incomplete) return stop('read-failed', 200);
+  const base = verifiedBase(pulls);
+  if (classified.blocker) return stop(classified.stopped, 200, { blocker: true, base });
+  if (classified.match) {
+    return openOutcome({
+      ok: false, calls, repository, number: classified.match.number, observed: 'existing',
+      stopped: 'exists', status: 200, base, creatable: false
+    });
+  }
+  if (!base) return stop('unusable-base');
+  return openOutcome({ ok: false, calls, repository, base, creatable: true, observed: 'absent' });
+}
+
+export async function inspectOpenPull(row, repository, options = {}) {
+  return readOpenPull(row, repository, options ?? {});
+}
+
+async function rememberOpen(options, number) {
+  if (typeof options.finish !== 'function') return false;
+  try {
+    await options.finish(number);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function priorOpen(options) {
+  if (typeof options.lookup !== 'function') return null;
+  try { return await options.lookup(); }
+  catch { return { failed: true }; }
+}
+
+export async function dispatchOpenPull(row, repository, options = {}) {
+  if (!openAlice(row, repository) || openCoordinates(options)) return openDenied(repository);
+  const prior = await priorOpen(options);
+  if (prior?.failed) return openOutcome({ stopped: 'read-failed', repository });
+  if (prior && options.listOnly !== true) {
+    if (prior.state === 'accepted' && Number.isInteger(prior.number) && prior.number > 0) {
+      return openOutcome({ ok: true, repository, number: prior.number, observed: 'existing' });
+    }
+    return openOutcome({ stopped: 'outstanding', observed: 'outstanding', repository });
+  }
+  const found = await readOpenPull(row, repository, options);
+  if (found.denial || found.signIn) {
+    if (found.signIn && options.listOnly !== true && typeof options.claim === 'function') {
+      try { await options.claim(); }
+      catch { /* a 401 still does not create */ }
+    }
+    return found;
+  }
+  if (found.number && found.stopped === 'exists') {
+    const saved = await rememberOpen(options, found.number);
+    const reconciled = prior?.state === 'unresolved';
+    if (!saved) return openOutcome({ ...found, ok: false, stopped: 'read-failed', number: null });
+    return openOutcome({
+      ...found, ok: true, stopped: null, observed: reconciled ? 'reconciled' : 'existing', number: found.number
+    });
+  }
+  if (found.blocker || found.stopped) return found;
+  if (options.listOnly === true) {
+    if (prior?.state === 'accepted' && Number.isInteger(prior.number) && prior.number > 0) {
+      return openOutcome({ ok: true, calls: found.calls, repository, number: prior.number, observed: 'existing', base: found.base });
+    }
+    return openOutcome({
+      stopped: 'outstanding', observed: 'outstanding', calls: found.calls, repository, base: found.base
+    });
+  }
+  if (!found.creatable || !found.base) return openOutcome({ ...found, creatable: false });
+  if (typeof options.claim !== 'function') return openOutcome({ stopped: 'read-failed', calls: found.calls, repository, base: found.base });
+  let claim;
+  try { claim = await options.claim(); }
+  catch { return openOutcome({ stopped: 'read-failed', calls: found.calls, repository, base: found.base }); }
+  if (!claim?.claimed) return openOutcome({ stopped: 'outstanding', observed: 'outstanding', calls: found.calls, repository });
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const api = (options.api ?? openPullOrigin).replace(/\/$/, '');
+  let response;
+  let calls = found.calls + 1;
+  try {
+    response = await fetchImpl(`${api}/repos/${repository}/pulls`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${row.token}`,
+        'User-Agent': 'archon-lite',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        title: openPullTitle,
+        body: openPullBody,
+        head: openPullBranch,
+        base: found.base
+      })
+    });
+  } catch {
+    return openOutcome({ stopped: 'response-lost', calls, repository, base: found.base });
+  }
+  if (!response || typeof response.status !== 'number') {
+    return openOutcome({ stopped: 'response-lost', calls, repository, base: found.base });
+  }
+  if (response.status >= 300 && response.status < 400) {
+    return openOutcome({ stopped: 'http', status: response.status, calls, repository, base: found.base });
+  }
+  let text = '';
+  try { text = await response.text(); }
+  catch {
+    return openOutcome({
+      stopped: response.status === 201 ? 'response-lost' : 'http',
+      status: response.status, calls, signIn: response.status === 401, repository, base: found.base
+    });
+  }
+  let body = null;
+  if (text) {
+    try { body = JSON.parse(text); }
+    catch {
+      return openOutcome({
+        stopped: response.status === 201 ? 'response-lost' : 'http',
+        status: response.status, calls, signIn: response.status === 401, repository, base: found.base
+      });
+    }
+  }
+  if (response.status !== 201) {
+    return openOutcome({
+      stopped: 'http', status: response.status, calls, signIn: response.status === 401, repository, base: found.base
+    });
+  }
+  if (!acceptedOpen(body, found.base)) {
+    return openOutcome({ stopped: 'mismatch', status: 201, calls, blocker: true, repository, base: found.base });
+  }
+  const saved = await rememberOpen(options, body.number);
+  if (!saved) return openOutcome({ stopped: 'read-failed', status: 201, calls, repository, base: found.base });
+  return openOutcome({
+    ok: true, calls, repository, number: body.number, observed: 'created', base: found.base
+  });
+}
+
+export async function openVerifiedPull(load, author, options = {}) {
+  const denied = openDenied(openPullRepository);
+  if (typeof load !== 'function' || String(author) !== '51274745') return denied;
+  if (openCoordinates(options) || options?.api || options?.fetch) return denied;
+  let row;
+  try { row = await load('51274745'); }
+  catch { return denied; }
+  if (!openAlice(row ? { ...row, author: '51274745' } : null, openPullRepository)) return denied;
+  return dispatchOpenPull({
+    author: '51274745', login: row.login, token: row.token, revoked: false, admitted: true, bound: true
+  }, openPullRepository, {
+    listOnly: options.listOnly === true,
+    claim: options.claim,
+    finish: options.finish,
+    lookup: options.lookup
+  });
+}
+
 function mergeOutcome(fields) {
   return {
     ok: false, denial: null, stopped: null, status: null, calls: 0, signIn: false,

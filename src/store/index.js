@@ -386,6 +386,28 @@ export async function openStore(onLoss = () => {}, policy, onSuspend = () => {})
       }
       return gate(id => loadProbeGrant(one, id), author, { login: options?.login });
     }),
+    dispatchOpenPull: (author, repository, options, resolve) => serial(async () => {
+      const openPullRepository = 'dunalduck0/archon-lite-arena';
+      const openPullHead = 'a51560c77551d02f0d93816a937599da1b2da8c9';
+      const denied = {
+        ok: false, denial: 'Repository denied', calls: 0, signIn: false, number: null,
+        blocker: false, git: 0, observed: null
+      };
+      if (typeof resolve !== 'function' || repository !== openPullRepository || String(author) !== '51274745') return denied;
+      if (options?.token || options?.row || options?.grant || options?.api || options?.fetch || options?.base ||
+          options?.head || options?.url || options?.destination || options?.spawn || options?.remote ||
+          options?.repository || options?.login !== 'dunalduck0') return denied;
+      try {
+        return await resolve(id => loadProbeGrant(one, id), author, {
+          listOnly: options.listOnly === true,
+          claim: () => claimProbeAttempt(db, author, repository, openPullHead),
+          finish: number => acceptProbeAttempt(db, author, repository, openPullHead, number),
+          lookup: () => readProbeAttempt(one, author, repository, openPullHead)
+        });
+      } catch {
+        return { ...denied, denial: null, stopped: 'unavailable' };
+      }
+    }),
     pushAuthor: (author, repository, options, resolve) => serial(async () => {
       if (typeof resolve !== 'function' || repository !== 'dunalduck0/archon-lite-arena' ||
           options?.token || options?.row || options?.grant || options?.destination || options?.url ||
