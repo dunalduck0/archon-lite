@@ -39,8 +39,11 @@ export async function startOAuth() {
   // The LAN process cannot host the loopback-only author runner, and no isolated transport is qualified.
   if (dispatchFlag === '1')
     throw new Error('Pending dispatch requires a qualified author runtime and approved transport');
+  const publicRepo = process.env.C4_OAUTH_PUBLIC_REPO;
+  if (publicRepo !== undefined && publicRepo !== '0' && publicRepo !== '1')
+    throw new Error('Invalid public-repository OAuth opt-in');
   const github = githubQuotaFetch();
-  const provider = githubOAuth(process.env.C4_OAUTH_CLIENT_ID, github);
+  const provider = githubOAuth(process.env.C4_OAUTH_CLIENT_ID, github, publicRepo === '1' ? 'public_repo' : '');
   const [database, cert, key, grantKey] = await Promise.all([
     readDatabaseSettings(), privateFile('C4_TLS_CERT_FILE'), privateFile('C4_TLS_KEY_FILE'), readOAuthGrantKey(),
   ]);

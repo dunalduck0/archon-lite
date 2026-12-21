@@ -7,6 +7,7 @@ type Device = { deviceCode: string; userCode: string; interval: number; lifetime
 type Exchange = { status: 'granted'; token: string; expiresAt?: number } |
   { status: 'pending' | 'slow' | 'denied' | 'expired' | 'unavailable'; delay?: number };
 type Account = { status: 'verified'; id: number; login?: string } | { status: 'rejected' | 'unavailable' };
+type OAuthScope = '' | 'public_repo';
 export type OAuthProvider = {
   begin(signal: AbortSignal): Promise<Device | undefined>;
   exchange(code: string, signal: AbortSignal): Promise<Exchange>;
@@ -61,7 +62,7 @@ async function send(request: typeof fetch, url: string, signal: AbortSignal, for
   }
 }
 
-export function githubAccount(request: typeof fetch = fetch): OAuthProvider['account'] {
+export function githubAccount(request: typeof fetch = fetch, scope: OAuthScope = ''): OAuthProvider['account'] {
   return async (token, signal) => {
     if (!validToken(token)) return { status: 'rejected' };
     const response = await send(request, userUrl, signal, undefined, token);
@@ -70,20 +71,29 @@ export function githubAccount(request: typeof fetch = fetch): OAuthProvider['acc
       return { status: response?.status === 401 ? 'rejected' : 'unavailable' };
     }
     const scopes = response.headers.get('x-oauth-scopes');
+    if (scope && scopes === null) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: 'unavailable' };
+    }
+    if ((scopes?.trim() ?? '') !== scope) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: 'rejected' };
+    }
     const data = new Map<string, unknown>(await payload(response));
     const id = data.get('id'), login = data.get('login');
-    if (scopes?.trim()) return { status: 'rejected' };
     if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) return { status: 'unavailable' };
     return typeof login === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(login)
       ? { status: 'verified', id, login } : { status: 'verified', id };
   };
 }
 
-export function githubOAuth(value: string | undefined, request: typeof fetch = fetch): OAuthProvider {
+export function githubOAuth(value: string | undefined, request: typeof fetch = fetch, scope: OAuthScope = ''): OAuthProvider {
   const clientId = requireOAuthClientId(value);
   return {
     async begin(signal) {
-      const response = await send(request, codeUrl, signal, new URLSearchParams({ client_id: clientId }));
+      const form = new URLSearchParams({ client_id: clientId });
+      if (scope) form.set('scope', scope);
+      const response = await send(request, codeUrl, signal, form);
       if (!response?.ok) {
         await response?.body?.cancel().catch(() => undefined);
         return undefined;
@@ -119,12 +129,12 @@ export function githubOAuth(value: string | undefined, request: typeof fetch = f
       const token = data.get('access_token');
       const expiry = seconds(data.get('expires_in'));
       const expiresAt = expiry === undefined ? undefined : requestedAt + expiry;
-      if (response.ok && data.get('token_type') === 'bearer' && data.get('scope') === '' && validToken(token) &&
+      if (response.ok && data.get('token_type') === 'bearer' && data.get('scope') === scope && validToken(token) &&
           !data.has('refresh_token') && (!data.has('expires_in') || Number.isSafeInteger(expiresAt))) {
         return { status: 'granted', token, expiresAt };
       }
       return { status: 'denied' };
     },
-    account: githubAccount(request),
+    account: githubAccount(request, scope),
   };
 }

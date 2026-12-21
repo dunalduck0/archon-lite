@@ -394,6 +394,33 @@ test('a different explicit client is used by both device requests without adding
   ]);
 });
 
+test('public-repository opt-in requests and verifies only public_repo', async () => {
+  const calls = [];
+  const responses = [
+    Response.json({ device_code: device.deviceCode, user_code: device.userCode, interval: 5, expires_in: 900,
+      verification_uri: 'https://github.com/login/device' }),
+    ...['', 'repo', 'public_repo, user', 'public_repo'].map(scope =>
+      Response.json({ access_token: synthetic, token_type: 'bearer', scope })),
+    Response.json({ id: alice, login: 'dunalduck0' }),
+    ...['', 'repo', 'public_repo'].map(scope =>
+      Response.json({ id: alice, login: 'dunalduck0' }, { headers: { 'X-OAuth-Scopes': scope } })),
+  ];
+  const provider = githubOAuth('C4SyntheticClient01', async (url, init) => {
+    calls.push([url, init]);
+    return responses.shift();
+  }, 'public_repo');
+  assert.ok(await provider.begin(signal));
+  assert.deepEqual([...calls[0][1].body], [['client_id', 'C4SyntheticClient01'], ['scope', 'public_repo']]);
+  for (let i = 0; i < 3; i++)
+    assert.deepEqual(await provider.exchange(device.deviceCode, signal), { status: 'denied' });
+  assert.equal((await provider.exchange(device.deviceCode, signal)).status, 'granted');
+  assert.ok(calls.slice(1, 5).every(([, options]) => !options.body.has('scope')));
+  assert.deepEqual(await provider.account(synthetic, signal), { status: 'unavailable' });
+  assert.deepEqual(await provider.account(synthetic, signal), { status: 'rejected' });
+  assert.deepEqual(await provider.account(synthetic, signal), { status: 'rejected' });
+  assert.deepEqual(await provider.account(synthetic, signal), { status: 'verified', id: alice, login: 'dunalduck0' });
+});
+
 function harness(overrides = {}, access, metadata) {
   let time = 0;
   const waiting = [];

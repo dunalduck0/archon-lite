@@ -41,3 +41,9 @@ test('OAuth startup requires explicit client configuration before private inputs
   }
   checkStartup({ C4_OAUTH_CLIENT_ID: 'Iv1.C4SyntheticClient02' }, 'Missing private input');
 });
+
+test('hosted OAuth requires an explicit public-repository opt-in', () => {
+  const env = { C4_OAUTH_CLIENT_ID: 'C4SyntheticClient01' };
+  checkStartup({ ...env, C4_OAUTH_PUBLIC_REPO: 'true' }, 'Invalid public-repository OAuth opt-in');
+  checkStartup({ ...env, C4_OAUTH_PUBLIC_REPO: '1' }, 'Missing private input');
+});
