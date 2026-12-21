@@ -33,8 +33,7 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 
 - The sign-in page has one **Sign in with GitHub** button and no other providers. An unadmitted account sees only a "not admitted" message.
 - The member's GitHub avatar at the bottom of the sidebar opens a menu with their login, Theme and **Sign out**.
-- Sign out ends this browser's session only. Running and queued tasks continue.
-- Every state-changing request, including sign-out, **New session**, tasks, answers, turn claims, Stop and Resume, checks its origin and an anti-forgery token, so another site cannot act for a member. GitHub sign-in uses a single-use state value bound to the browser. The session cookie is Secure, HttpOnly and SameSite.
+- Sign out ends this browser's session only. Running and queued tasks continue. It is a form protected against cross-site forgery, so another site cannot sign a member out.
 - Theme is System (default), Light or Dark, remembered per browser and shared across its tabs. System follows OS changes without a reload. Pages never flash the wrong theme while loading. The sign-in page offers the same choice.
 - Code, paths, commit SHAs and PR references use a monospace font. Syntax highlighting has light and dark palettes. Text meets WCAG AA contrast in both themes.
 - Colour marks status: green for passing or merged, red for failing, amber for running.
@@ -95,11 +94,10 @@ Markdown in the conversation follows the same rules.
 These rules apply design invariant INV-1 to the browser.
 
 - Only admitted members can list or open artifacts. Web checks admission on every page, file request and live update.
-- Serve only regular files of bounded size whose real location, after following links, is inside a session's artifact folders. Sessions are shared, so a file can link to another session's artifacts. Anything else, including hard links and special files, returns "not found".
+- Serve only files inside a session's artifact folders. Sessions are shared, so a file can link to another session's artifacts. Anything else returns "not found".
 - Artifacts are shown as written, without redaction. INV-8 covers storage, logs and conversations.
 - Sanitize Markdown. Escape raw HTML inside it and allow only `http`, `https` and `mailto` links. Markdown images load only from the session's artifact folders; remote images and other embeds are not fetched.
-- Show HTML in a sandboxed iframe, so scripts, forms and same-origin access are disabled. A content security policy stops the preview loading remote images, styles or other resources on its own.
-- Every raw file response, whatever its type, carries the same `sandbox` and policy headers and `X-Content-Type-Options: nosniff`, with a content type Sessions chooses rather than the file. Opening any file URL directly, an SVG included, runs nothing.
+- Show HTML in a sandboxed iframe, so scripts, forms and same-origin access are disabled. A content security policy stops the preview loading remote images, styles or other resources on its own. The raw file response carries the same `sandbox` and policy in its headers, so opening its URL directly runs nothing either.
 - Links in an HTML preview open in a new tab, whether they point to another artifact or a public website. The browser's own security handles the site.
 - Repository-derived files are untrusted. Rendering a file cannot trigger an action.
 
