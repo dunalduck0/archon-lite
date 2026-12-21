@@ -30,6 +30,32 @@ async function output(base, actor, sdk, path, content = 'safe') {
   await mkdir(join(target, '..'), { recursive: true }); await writeFile(target, content); return target;
 }
 
+test('M-52 scoped SDK file output is authored in the registered home and rejects traversal and links', async t => {
+  const { base, store, id, run, artifacts } = await fixture(t);
+  const current = scope(id, run.id);
+  await assert.rejects(artifacts.writeFile({ path: 'safe.md', content: 'safe' }, current), status(503));
+  await artifacts.registerSDK(current, 'sdk-a');
+  const result = await artifacts.writeFile({ path: 'reports/live.md', content: '# live\n' }, current);
+  assert.equal(result.path, 'reports/live.md'); assert.equal(result.actor.id, 'alice');
+  assert.equal((await artifacts.openFile(current, result.id)).content, '# live\n');
+  assert.equal((await artifacts.writeFile({ path: 'reports/live.md', content: '# updated\n' }, current)).id, result.id);
+  await assert.rejects(artifacts.writeFile({ path: '../bad', content: 'safe' }, current), status(400));
+  await assert.rejects(artifacts.writeFile({ path: 'safe', content: '' }, current), status(400));
+  await assert.rejects(artifacts.writeFile({ path: 'safe', content: 'x'.repeat(65537) }, current), status(400));
+  await assert.rejects(artifacts.writeFile({ path: 'safe', content: 'safe' }, scope(id, run.id, bob)), status(409));
+  const home = join(base, 'author-' + (await import('node:crypto')).createHash('sha256').update('alice').digest('hex'), 'session-state', 'sdk-a', 'files');
+  try { await symlink(join(home, 'reports'), join(home, 'link'), 'dir'); }
+  catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return; throw error; }
+  await assert.rejects(artifacts.writeFile({ path: 'link/bad', content: 'safe' }, current), status(403));
+  const outside = join(base, '..', 'outside');
+  await mkdir(outside);
+  const linked = join(base, '..', 'linked-sdk');
+  try { await symlink(outside, linked, 'dir'); }
+  catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return; throw error; }
+  const linkedArtifacts = new Artifacts(store, undefined, { baseDirectory: linked });
+  await assert.rejects(linkedArtifacts.writeFile({ path: 'bad', content: 'safe' }, current), status(403));
+});
+
 test('M-23 registry is immutable, scoped, deduplicated and separate from legacy artifacts/history', async t => {
   const { directory, base, store, sessions, id, run, artifacts } = await fixture(t);
   const current = scope(id, run.id);

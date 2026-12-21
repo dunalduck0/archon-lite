@@ -116,7 +116,7 @@ test('A-10 T-09 standalone scoped SDK handlers support search/query/read and att
   const id = (await sessions.create()).id;
   const run = await sessions.submit(id, 'find decision');
   const tools = handlers(adapter.calls[0].tools);
-  assert.deepEqual(Object.keys(tools), ['session_search', 'session_query', 'session_read', 'session_question', 'session_note', 'artifact_create', 'artifact_list', 'artifact_read', 'pr_open', 'pr_observe', 'pr_status', 'pr_review_request', 'pr_repair', 'pr_merge']);
+  assert.deepEqual(Object.keys(tools), ['session_search', 'session_query', 'session_read', 'session_question', 'session_note', 'artifact_create', 'artifact_list', 'artifact_read', 'sdk_file', 'pr_open', 'pr_observe', 'pr_status', 'pr_review_request', 'pr_repair', 'pr_merge']);
   assert.equal((await tools.session_search({ search: 'decision' }))[0].id, id);
   assert.equal((await tools.session_query({ status: 'active' }))[0].id, id);
   assert.equal((await tools.session_read({ limit: 1 })).runs[0].id, run.id);
@@ -208,7 +208,7 @@ test('A-03 A-10 T-09 Fixture and injected SDK register and execute identical sco
   await sessions.submit(id, 'sdk');
   for (let attempt = 0; attempt < 1000 && (await sessions.load(id)).runs[0].state !== 'completed'; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal((await sessions.load(id)).notes[0].text, 'sdk note');
-  assert.deepEqual(config.availableTools, ['custom:session_search', 'custom:session_query', 'custom:session_read', 'custom:session_question', 'custom:session_note', 'custom:artifact_create', 'custom:artifact_list', 'custom:artifact_read', 'custom:pr_open', 'custom:pr_observe', 'custom:pr_status', 'custom:pr_review_request', 'custom:pr_repair', 'custom:pr_merge']);
+  assert.deepEqual(config.availableTools, ['custom:session_search', 'custom:session_query', 'custom:session_read', 'custom:session_question', 'custom:session_note', 'custom:artifact_create', 'custom:artifact_list', 'custom:artifact_read', 'custom:sdk_file', 'custom:pr_open', 'custom:pr_observe', 'custom:pr_status', 'custom:pr_review_request', 'custom:pr_repair', 'custom:pr_merge']);
   assert.deepEqual(config.excludedTools, ['builtin:*', 'mcp:*']);
   assert.equal(config.systemMessage.content.includes('session_note'), true);
   const fixture = new Sessions(new Store(await temporary(t)), createAdapter({ mode: 'fixture', fixture: fixtureStart, fixtureDelay: 60 }));

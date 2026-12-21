@@ -1,0 +1,2 @@
+Archon-Lite listening on https://192.168.1.55:4501/ pid=3410688
+LIVE_GAPS container-complete {"session":"e32f6d6e-b3a4-43ee-a7c5-26a13a92a98b","run":"8a95d4b3-a4ef-427a-90b9-e857957905ca","name":"c5-worktree-7d5dda40d6f90dce0c6c81b74ce1555ec61fe4c4-0","before":1,"after":1,"calls":[{"operation":"test","code":0}],"head":"3bee23f770d540c4c25005b42d2c93994f24cdd2"}

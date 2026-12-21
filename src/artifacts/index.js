@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { ServiceError, redact, sanitized, taskHash, validId } from '../store/common.js';
-import { sdkFiles, sdkFileOpen, sdkFileReader } from './files.js';
+import { sdkFiles, sdkFileOpen, sdkFileReader, sdkFileWrite } from './files.js';
 export { sdkHome, sdkFileKind, sdkFileHeaders, sdkFilePolicy } from './files.js';
 
 const failure = (status, message) => new ServiceError(status, message);
@@ -123,6 +123,18 @@ export class Artifacts {
   async listSDK(scope) {
     if (!this.store.sdkFileList) throw failure(503, 'SDK file registry unavailable.');
     return this.store.sdkFileList(sdkFileReader(scope));
+  }
+  async writeFile(input, scope) {
+    artifactArguments(input, ['path', 'content']);
+    if (!scope?.runId || !scope?.actor?.id || scope.shared && !scope.checkAdmission || scope.active && !scope.active()) throw failure(409, 'SDK file runtime scope is stale.');
+    const registrations = await this.listSDK(scope);
+    const own = registrations.filter(item => item.runId === scope.runId);
+    if (own.some(item => item.actor?.id !== scope.actor.id)) throw failure(409, 'SDK file runtime scope is stale.');
+    const entry = own.at(-1);
+    if (!entry) throw failure(503, 'SDK file registration unavailable.');
+    const value = await sdkFileWrite(this.baseDirectory, entry, input.path, input.content);
+    if (!value) throw failure(503, 'SDK file storage unavailable.');
+    return value;
   }
   async listFiles(scope) {
     const registrations = await this.listSDK(scope);

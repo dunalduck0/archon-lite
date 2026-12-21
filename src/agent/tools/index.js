@@ -87,6 +87,9 @@ export function createAgentTools({ sessions, sessionId, runId, generation = 0, a
       { name: 'artifact_read', description: 'Read a redacted typed artifact by ID in the current session only.', parameters: { type: 'object', properties: { id: string }, required: ['id'], additionalProperties: false }, handler: args => operation('artifact_read', async () => sessions.artifacts.read(args, await scope())) }
     );
   }
+  if (sessions.artifacts?.writeFile) {
+    tools.push({ name: 'sdk_file', description: 'Write a bounded text file in the current registered SDK session files folder for shared file browsing; returns metadata only.', parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } }, required: ['path', 'content'], additionalProperties: false }, handler: args => operation('sdk_file', async () => sessions.artifacts.writeFile(args, await sessions.artifactScope(sessionId, runId, generation, actor))) });
+  }
   if (sessions.store?.pullRequestsSupported) {
     const string = { type: 'string' };
     tools.push(

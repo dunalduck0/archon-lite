@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, readdir, realpath } from 'node:fs/promises';
+import { lstat, mkdir, open, readdir, realpath } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { ServiceError, sdkFileID, sdkFileScope } from '../store/common.js';
 
@@ -42,6 +42,30 @@ export function sdkFileKind(name) {
   if (['.svg'].includes(ext)) return { kind: 'text', type: 'text/plain; charset=utf-8' };
   if (['.txt', '.text', '.log', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.xml', '.csv', '.tsv', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.scss', '.sh', '.bash', '.ps1', '.py', '.go', '.rs', '.java', '.c', '.h', '.cpp', '.hpp', '.cs', '.sql', '.ini', '.conf', '.config', '.env', '.gitignore', '.dockerignore', '.editorconfig'].includes(ext) || ['dockerfile', 'makefile', 'license', 'readme'].includes(name.toLowerCase())) return { kind: 'text', type: 'text/plain; charset=utf-8' };
   return { kind: 'unsupported', type: 'application/octet-stream' };
+}
+export async function sdkFileWrite(base, registration, path, content) {
+  if (!registration?.actor?.id || !sdkFileID(registration.sdkSessionId)) throw failure(503, 'SDK file registration unavailable.');
+  const parts = pathParts(path);
+  if (!parts || parts.length > 20 || typeof content !== 'string' || !content.length || Buffer.byteLength(content) > 65536) throw failure(400, 'SDK file requires a relative path and 1–65536 UTF-8 bytes.');
+  const baseStat = await lstat(base).catch(error => { if (error.code === 'ENOENT') return; throw failure(503, 'SDK file storage unavailable.'); });
+  if (baseStat?.isSymbolicLink()) throw failure(403, 'SDK file root is not a regular directory.');
+  const home = sdkHome(base, registration.actor); const all = [home, join(home, 'session-state'), join(home, 'session-state', registration.sdkSessionId), join(home, 'session-state', registration.sdkSessionId, 'files'), ...parts.slice(0, -1).map((_, index) => join(home, 'session-state', registration.sdkSessionId, 'files', ...parts.slice(0, index + 1)))];
+  for (const current of all) {
+    const stat = await noLink(current);
+    if (stat && !directory(stat)) throw failure(403, 'SDK file path is not a regular directory.');
+    if (!stat) {
+      try { await mkdir(current, { recursive: current === home, mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw failure(503, 'SDK file storage unavailable.'); }
+      if (!directory(await noLink(current))) throw failure(403, 'SDK file path is not a regular directory.');
+    }
+  }
+  const target = join(all.at(-1), parts.at(-1));
+  const prior = await noLink(target);
+  if (prior && !file(prior)) throw failure(403, 'SDK file path is not a regular file.');
+  try {
+    const handle = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW || 0), 0o600);
+    try { await handle.writeFile(content); } finally { await handle.close(); }
+  } catch (error) { if (['ELOOP', 'EISDIR'].includes(error.code)) throw failure(403, 'SDK file path is not a regular file.'); throw failure(503, 'SDK file storage unavailable.'); }
+  return (await sdkFiles(base, [registration])).find(item => item.path === path);
 }
 async function noLink(path) {
   let stat;
