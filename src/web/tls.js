@@ -1,6 +1,13 @@
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:https';
 
+export function webProtocol({ shared = false, oauth = 'github', protocol } = {}) {
+  const production = shared && oauth === 'github';
+  const value = protocol || (production ? 'https' : 'http');
+  if (production && value === 'http') throw new Error('Shared production requires HTTPS; HTTP is available only for standalone or explicit OAuth test mode.');
+  return value;
+}
+
 export async function transport({ protocol = 'http', cert, key } = {}) {
   if (!['http', 'https'].includes(protocol)) throw new Error('WEB_PROTOCOL must be http or https.');
   if (cert !== undefined && (typeof cert !== 'string' || !cert) || key !== undefined && (typeof key !== 'string' || !key)) throw new Error('TLS cert and key files must be supplied together.');

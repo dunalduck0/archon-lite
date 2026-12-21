@@ -4,10 +4,21 @@ import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import https from 'node:https';
 import express from 'express';
-import { listener, publicOrigin, transport } from '../src/web/tls.js';
+import { listener, publicOrigin, transport, webProtocol } from '../src/web/tls.js';
+import { startServer } from '../src/web/server.js';
 import { listen } from '../src/web/index.js';
 import { ServiceError } from '../src/store/common.js';
 import { fixture } from './tls-fixture.js';
+
+test('M-42 shared production defaults to HTTPS and refuses HTTP', async () => {
+  assert.equal(webProtocol(), 'http');
+  assert.equal(webProtocol({ shared: true, oauth: 'standin' }), 'http');
+  assert.equal(webProtocol({ shared: true }), 'https');
+  assert.equal(webProtocol({ shared: true, protocol: 'https' }), 'https');
+  assert.throws(() => webProtocol({ shared: true, protocol: 'http' }), /requires HTTPS/);
+  await assert.rejects(startServer({ env: { IDENTITY_MODE: 'shared', STORE_BACKEND: 'postgres', WEB_PROTOCOL: 'http' } }), /requires HTTPS/);
+  await assert.rejects(startServer({ env: { IDENTITY_MODE: 'shared', STORE_BACKEND: 'postgres' } }), /HTTPS requires TLS cert and key/);
+});
 
 test('M-31 HTTPS transport fails closed for partial, invalid and mismatched config', async t => {
   const { root, cert, key } = await fixture(t);

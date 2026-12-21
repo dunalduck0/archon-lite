@@ -36,6 +36,8 @@ Parent coordinator owns real DEVICE/SDK scratch runs with Alice and Bob. Pair ea
 
 **M-41:** Measure global run capacity from available CPU parallelism and free memory (256 MiB per run), keep queued work durable, and release queued sessions when capacity becomes available. Bound commands independently; do not impose a global elapsed cutoff.
 
+**M-42:** Shared production defaults to HTTPS and refuses HTTP. Retain standalone/test HTTP; do not alter an already running deployment.
+
 ## Roadmap
 
 M-14/M-15 remain conditional evidence. M-21/M-22 remain human-gated independently. M-30–M-34 are done. M-35 is independent of discovery and live gates. Keep both continuation triggers and SDK proof together: neither registry selection nor adapter resume alone establishes original-run continuity.

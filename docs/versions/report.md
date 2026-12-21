@@ -15,6 +15,7 @@ The branch is `arena/c5-mai`, based on `origin/arena/base`. The read-only destin
 - The intermittent T-17 fixture timing failure was stabilized by awaiting the terminal callback’s committed promise instead of polling disk state every 10ms. Full offline: 165 passed/1 optional local Docker skip; typecheck and whitespace passed.
 - M-40: disk and PostgreSQL recovery preserve ordinary active runs only when their original author’s SDK ID is durable; Sessions resumes that exact ID with a reconciliation prompt. Unregistered runs remain interrupted. The focused SDK test is injected; owned Ubuntu PostgreSQL independently verifies registration and exact-ID restart without an authenticated model continuation.
 - M-41: global scheduler measures available CPU parallelism and free memory (256 MiB per run), keeps excess work queued, and releases queued sessions after Stop/terminal/question/follow capacity release. Focused injected scheduler proves cross-session behavior; no live model load claim.
+- M-42: shared production defaults to HTTPS and rejects HTTP; standalone and injected OAuth keep HTTP. Existing live process is untouched.
 
 ## Version 0.1
 
