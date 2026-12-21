@@ -42,11 +42,14 @@ export interface RunRequest {
   outputCap: number;
 }
 
-export type RunResult = { exitCode: number; output: string; truncated: boolean } | "unavailable" | "failed-to-start" | "timed-out";
+export type RunResult = { exitCode: number; output: string; truncated: boolean } | "unavailable" | "failed-to-start" | "timed-out" | "cancelled";
 
 export interface DevContainer {
-  /** Runs `sh -c <command>` in a new container; any Docker failure is "failed-to-start", never a host fallback. */
-  run(request: RunRequest): Promise<RunResult>;
+  /**
+   * Runs `sh -c <command>` in a new container; any Docker failure is "failed-to-start", never a
+   * host fallback. Aborting `signal` kills the container by its exact name: "cancelled".
+   */
+  run(request: RunRequest, signal?: AbortSignal): Promise<RunResult>;
   /** Force-removes leftover `c1-dc-*` containers and nothing else; resolves to how many. Rejects with a code-only DevContainerError. */
   cleanUp(): Promise<number>;
 }
@@ -217,8 +220,10 @@ export function createDockerRunner(options: DockerRunnerOptions = {}): DevContai
   }
 
   return {
-    async run(request) {
+    async run(request, signal) {
+      if (signal?.aborted) return "cancelled";
       if (!valid(request) || !(await isRootless())) return "failed-to-start";
+      if (signal?.aborted) return "cancelled";
       const name = `${CONTAINER_PREFIX}${request.sessionId.slice(0, 8)}-${next++}`;
       const mount = `${request.worktree}:/workspace`;
       const args = ["run", "--rm", "--pull", "never", "--name", name, ...LIMITS, "-v", mount, "-w", "/workspace", "-e", "HOME=/tmp", DEV_IMAGE, "sh", "-c", request.command];
@@ -227,24 +232,29 @@ export function createDockerRunner(options: DockerRunnerOptions = {}): DevContai
       const output = new CappedOutput(request.outputCap);
       child.stdout?.on("data", (chunk: Buffer) => output.add(chunk));
       child.stderr?.on("data", (chunk: Buffer) => output.add(chunk));
-      let timedOut = false;
+      let stopped: "timed-out" | "cancelled" | undefined;
       let lastResort: NodeJS.Timeout | undefined;
-      const timer = setTimeout(() => {
-        timedOut = true;
+      const stop = (why: "timed-out" | "cancelled") => {
+        if (stopped) return;
+        stopped = why;
         // Kill the container by its exact name; its client then exits and --rm removes it. A client
         // that outlives the kill (the container was not up yet) is ended after the helper timeout.
         void helper(["kill", name]);
         lastResort = setTimeout(() => child.kill("SIGKILL"), HELPER_TIMEOUT_MS);
-      }, request.timeoutMs);
+      };
+      const timer = setTimeout(() => stop("timed-out"), request.timeoutMs);
+      const onAbort = () => stop("cancelled");
+      signal?.addEventListener("abort", onAbort, { once: true });
       const end = await new Promise<{ code: number | null; failed: boolean }>((resolve) => {
         child.once("error", () => resolve({ code: null, failed: true }));
         child.once("close", (code) => resolve({ code, failed: false }));
       });
+      signal?.removeEventListener("abort", onAbort);
       clearTimeout(timer);
       clearTimeout(lastResort);
-      if (timedOut) {
+      if (stopped) {
         await helper(["rm", "--force", name]);
-        return "timed-out";
+        return stopped;
       }
       if (end.failed || end.code === null || end.code === DOCKER_FAILED) return "failed-to-start";
       return { exitCode: end.code, ...output.result() };

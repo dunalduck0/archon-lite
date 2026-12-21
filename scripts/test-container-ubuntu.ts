@@ -2,7 +2,7 @@
 // Stages `git archive HEAD` in a unique ~/arena/c1/c1-ctest-* candidate, runs
 // `test/live/container.ts` there with the host's Node against rootless Docker (the service's
 // PATH and DOCKER_HOST only), always removes the candidate, then checks that no candidate and no
-// c1-dc-* container is left and that c1-pg still runs (A-13, A-28). Nothing is installed: the
+// c1-dc-* container is left and that c1-pg still runs and accepts connections (A-13, A-28; T-07). Nothing is installed: the
 // runner uses node: built-ins only. Independent of src/ (C-07): node: built-ins and scripts/ only.
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
@@ -37,6 +37,7 @@ echo "candidates=$(ls -d "$HOME"/${ARENA}/c1-ctest-* 2>/dev/null | wc -l)"
 echo "devcontainers=$(docker ps --all --format '{{.Names}}' | grep -c '^c1-dc-')"
 echo "decoys=$(docker ps --all --format '{{.Names}}' | grep -c '^c1-ctest-')"
 echo "pg=$(docker inspect --format '{{.State.Running}}' ${DB_CONTAINER})"
+if docker exec ${DB_CONTAINER} pg_isready -q -h 127.0.0.1 -U archon -d archon; then echo "pgready=yes"; else echo "pgready=no"; fi
 `;
 
 async function run(): Promise<void> {
@@ -58,6 +59,7 @@ async function run(): Promise<void> {
   if (!lines.includes("candidates=0")) throw new Failure(`a test candidate was left in ~/${ARENA}`);
   if (!lines.includes("devcontainers=0") || !lines.includes("decoys=0")) throw new Failure("a test container was left on the host");
   if (!lines.includes("pg=true")) throw new Failure(`${DB_CONTAINER} is not running`);
+  if (!lines.includes("pgready=yes")) throw new Failure(`${DB_CONTAINER} does not accept connections`);
   if (result.code !== 0) throw new Failure(`test/live/container.ts failed on ${SSH_HOST} (exit ${String(result.code)})`);
 }
 

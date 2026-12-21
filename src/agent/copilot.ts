@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { CopilotClient } from "@github/copilot-sdk";
-import { AgentError, TOOL_FAILED, errorTypeName } from "./agent.ts";
+import { AgentCancelled, AgentError, TOOL_FAILED, errorTypeName } from "./agent.ts";
 import type { Agent, AgentErrorCategory, AgentTool, AgentUser, Conversation, OpenOptions } from "./agent.ts";
 
 /** One of Archon's tools as the SDK takes it: no permission prompt, always loaded (never behind tool search). */
@@ -201,15 +201,23 @@ const TOKEN = /^[\x21-\x7e]{1,4096}$/;
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
- * What a live SDK session's tool handlers reach: the tools of the conversation that opened it
- * last, and the running turn's idle-timer pause and resume. Handlers look tools up here at call
- * time, so a reused live session always calls the current open's tools.
+ * The turn running now on a live SDK session: the tools of the conversation that sent it, and
+ * its idle-timer pause and resume. Only a turn's own conversation sets and clears it.
  */
-interface ToolBinding {
+interface Turn {
   tools: Map<string, AgentTool>;
   /** A tool call started (the running turn pauses its idle timer) and returned (it restarts it). */
   enter: () => void;
   leave: () => void;
+}
+
+/**
+ * What a live SDK session's tool handlers reach: the running turn, if any. Handlers look it up at
+ * call time, so a call reaches only the tools of the conversation whose turn is running, and a
+ * call outside every turn (a cancelled or ended one) reaches no tool at all.
+ */
+interface ToolBinding {
+  turn?: Turn;
 }
 
 /** A live SDK session with its tool binding and the tool names it was registered with. */
@@ -219,23 +227,25 @@ interface LiveSession {
   readonly names: string;
 }
 
-/** Calls a tool through the binding; anything but text, and any rejection, becomes the fixed "Tool failed.". */
+/** Calls a tool of the running turn; none running, anything but text, and any rejection become the fixed "Tool failed.". */
 async function callTool(binding: ToolBinding, name: string, args: unknown): Promise<string> {
-  binding.enter();
+  const turn = binding.turn;
+  const tool = turn?.tools.get(name);
+  if (!turn || !tool) return TOOL_FAILED;
+  turn.enter();
   try {
-    const tool = binding.tools.get(name);
-    const result: unknown = tool ? await tool.run(args) : TOOL_FAILED;
+    const result: unknown = await tool.run(args);
     return typeof result === "string" ? result : TOOL_FAILED;
   } catch {
     return TOOL_FAILED;
   } finally {
-    binding.leave();
+    turn.leave();
   }
 }
 
-/** The SDK registrations for a binding's tools: each with skipPermission, never deferred (C-04). */
-function sdkTools(binding: ToolBinding): SdkTool[] {
-  return [...binding.tools.values()].map((tool) => ({
+/** The SDK registrations for an open's tools, calling through the binding: each with skipPermission, never deferred (C-04). */
+function sdkTools(binding: ToolBinding, tools: Map<string, AgentTool>): SdkTool[] {
+  return [...tools.values()].map((tool) => ({
     name: tool.name,
     description: tool.description,
     parameters: tool.parameters,
@@ -343,26 +353,25 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
     return entry;
   }
 
-  function remember(entry: UserClient, session: SdkSession, binding: ToolBinding): LiveSession {
+  function remember(entry: UserClient, session: SdkSession, binding: ToolBinding, names: string): LiveSession {
     if (entry.sessions.get(session.sessionId)?.session !== session && onEvent) session.on((event) => onEvent(event.type));
-    const live: LiveSession = { session, binding, names: [...binding.tools.keys()].join(" ") };
+    const live: LiveSession = { session, binding, names };
     entry.sessions.set(session.sessionId, live);
     return live;
   }
 
   async function openSession(entry: UserClient, resumeId: string | undefined, tools: Map<string, AgentTool>): Promise<{ live: LiveSession; resumed: boolean }> {
     const sdk = await entry.started;
-    const binding: ToolBinding = { tools, enter: ignore, leave: ignore };
-    const settings = () => sessionSettings(workingDirectory, sdkTools(binding));
+    const binding: ToolBinding = {};
+    const names = [...tools.keys()].join(" ");
+    const settings = () => sessionSettings(workingDirectory, sdkTools(binding, tools));
     if (resumeId !== undefined && RESUME_ID.test(resumeId)) {
       const live = entry.sessions.get(resumeId);
-      // A live session registered with the same tool names takes this open's tools; any other resumes to register again.
-      if (live && live.names === [...tools.keys()].join(" ")) {
-        live.binding.tools = tools;
-        return { live, resumed: true };
-      }
+      // An idle live session registered with the same tool names is reused (each turn brings its own
+      // conversation's tools); any other resumes to register again.
+      if (live && live.names === names && live.binding.turn === undefined) return { live, resumed: true };
       try {
-        return { live: remember(entry, await sdk.resumeSession(resumeId, settings()), binding), resumed: true };
+        return { live: remember(entry, await sdk.resumeSession(resumeId, settings()), binding, names), resumed: true };
       } catch (error) {
         const category = classifyError(error);
         if (category === "network") retire(entry);
@@ -372,7 +381,7 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
       }
     }
     try {
-      return { live: remember(entry, await sdk.createSession(settings()), binding), resumed: false };
+      return { live: remember(entry, await sdk.createSession(settings()), binding, names), resumed: false };
     } catch (error) {
       const category = classifyError(error);
       if (category === "unavailable" || category === "network") retire(entry);
@@ -406,10 +415,14 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
       }
       const { live, resumed } = opened;
       const { session, binding } = live;
+      let cancelled = false;
+      /** This conversation's turn in progress, and how to end it as cancelled. */
+      let active: { turn: Turn; stop: () => void } | undefined;
       return {
         id: session.sessionId,
         resumed,
         async send(prompt, onDelta) {
+          if (cancelled) throw new AgentCancelled();
           if (!held) {
             if (closed) throw new AgentError("unavailable");
             entry.busy++;
@@ -417,8 +430,8 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
           }
           let streamed = "";
           let idleTimer: ReturnType<typeof setTimeout> | undefined;
-          let failTurn: (error: AgentError) => void = ignore;
-          const timedOut = new Promise<never>((_, reject) => (failTurn = reject));
+          let failTurn: (error: Error) => void = ignore;
+          const interrupted = new Promise<never>((_, reject) => (failTurn = reject));
           /** Tool calls running now; the idle timer is off while any runs. */
           let running = 0;
           // Only new reply text from the main agent counts as progress: in a live stall other SDK
@@ -429,18 +442,21 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
             if (running > 0) return;
             idleTimer = setTimeout(() => failTurn(new AgentError("unavailable", "IdleTimeout")), idleTimeoutMs);
           };
-          const enter = () => {
-            running++;
-            clearTimeout(idleTimer);
+          const turn: Turn = {
+            tools,
+            enter: () => {
+              running++;
+              clearTimeout(idleTimer);
+            },
+            leave: () => {
+              running = Math.max(0, running - 1);
+              touch();
+            },
           };
-          const leave = () => {
-            running = Math.max(0, running - 1);
-            touch();
-          };
-          binding.enter = enter;
-          binding.leave = leave;
+          binding.turn = turn;
+          active = { turn, stop: () => failTurn(new AgentCancelled()) };
           const off = session.on((event) => {
-            if (event.agentId) return;
+            if (event.agentId || cancelled) return;
             if (TEXT_EVENT.test(event.type)) touch();
             if (event.type !== "assistant.message_delta") return;
             const text = field(event.data, "deltaContent");
@@ -453,21 +469,35 @@ export function createCopilotAgent(options: CopilotAgentOptions): Agent {
             touch();
             const sending = session.sendAndWait(prompt, NO_DEADLINE);
             sending.catch(ignore);
-            const reply = await Promise.race([sending, timedOut]);
+            const reply = await Promise.race([sending, interrupted]);
+            if (cancelled) throw new AgentCancelled();
             const content = field(field(reply, "data"), "content");
             return typeof content === "string" && content !== "" ? content : streamed;
           } catch (error) {
+            // cancel() has aborted the request already.
+            if (cancelled) throw new AgentCancelled();
             session.abort().catch(ignore);
             throw toAgentError(error);
           } finally {
             clearTimeout(idleTimer);
-            if (binding.enter === enter) {
-              binding.enter = ignore;
-              binding.leave = ignore;
-            }
+            if (binding.turn === turn) binding.turn = undefined;
+            if (active?.turn === turn) active = undefined;
             off();
             release();
           }
+        },
+        cancel() {
+          if (cancelled) return;
+          cancelled = true;
+          // The next open resumes the session and registers its tools again, so a late call of this
+          // conversation's handlers can never reach a later conversation's turn.
+          if (entry.sessions.get(session.sessionId) === live) entry.sessions.delete(session.sessionId);
+          if (active) {
+            if (binding.turn === active.turn) binding.turn = undefined;
+            session.abort().catch(ignore);
+            active.stop();
+          }
+          release();
         },
       };
     },

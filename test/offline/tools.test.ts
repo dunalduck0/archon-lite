@@ -176,6 +176,51 @@ test("calls in one session run one at a time; a call that waited past its turn i
   );
 });
 
+test("the execution's abort reaches run_command's container; the running call and every queued one are refused with no late report or effect (C-13, C-14, A-25)", { timeout: 10_000 }, async (t) => {
+  const s = await setup(t);
+  const controller = new AbortController();
+  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", worktree: s.worktree, signal: controller.signal };
+  s.runner.results.push(
+    (_request, signal) =>
+      new Promise((resolve) => {
+        signal?.addEventListener("abort", () => resolve("cancelled"));
+      }),
+  );
+  const running = s.call("run_command", { command: "sleep 60" });
+  const queued = s.call("write_file", { path: "late.txt", content: "late" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(s.runner.signals[0], controller.signal, "the container run got the execution's signal");
+  controller.abort();
+  assert.equal(await running, TOOL_REFUSED);
+  assert.equal(await queued, TOOL_REFUSED);
+  assert.ok(!existsSync(join(s.worktree, "late.txt")), "the queued call had no effect");
+  assert.deepEqual(
+    s.reports.map((r) => `${r.phase} ${r.name}`),
+    ["started run_command"],
+    "no finished report after the abort",
+  );
+
+  // A call that finishes after its execution was aborted is not reported either, whatever it returned.
+  const later = new AbortController();
+  s.context = { authorId: 1001, runAuthorId: 1001, login: "octo-cat", worktree: s.worktree, signal: later.signal };
+  s.reports.length = 0;
+  s.runner.results.push(async () => {
+    later.abort();
+    return { exitCode: 0, output: "done anyway\n", truncated: false };
+  });
+  assert.equal(await s.call("run_command", { command: "true" }), TOOL_REFUSED);
+  assert.deepEqual(s.reports.map((r) => `${r.phase} ${r.name}`), ["started run_command"]);
+
+  // An execution aborted before the call: refused, unreported, nothing reaches the container or the worktree.
+  s.reports.length = 0;
+  const requests = s.runner.requests.length;
+  assert.equal(await s.call("run_command", { command: "touch y" }), TOOL_REFUSED);
+  assert.equal(await s.call("write_file", { path: "after.txt", content: "x" }), TOOL_REFUSED);
+  assert.equal(s.runner.requests.length, requests);
+  assert.ok(!existsSync(join(s.worktree, "after.txt")));
+  assert.deepEqual(s.reports, []);
+});
+
 test("hostile paths and links are refused by every file tool; links inside may be read but never written through (A-26)", async (t) => {
   const s = await setup(t);
   const outside = join(s.root, "outside");

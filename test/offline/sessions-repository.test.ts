@@ -498,6 +498,7 @@ test("a turn that fails during a call keeps it once as interrupted, before the n
           await new Promise((resolve) => setTimeout(resolve, 50));
           throw new AgentError("network", "Error");
         },
+        cancel() {},
       };
     },
     async close() {},

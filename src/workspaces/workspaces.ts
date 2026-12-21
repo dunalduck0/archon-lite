@@ -56,6 +56,8 @@ export interface CommitAuthor {
 export interface Workspaces {
   /** Clones on the first call; later checks the worktree, never cloning again once it was made. */
   prepare(request: PrepareRequest): Promise<PrepareResult>;
+  /** As above; aborting `signal` kills the clone and removes its staging folders: "cancelled". */
+  prepare(request: PrepareRequest, signal: AbortSignal | undefined): Promise<PrepareResult | "cancelled">;
   /** The absolute location of `path` inside the worktree, or "refused" (A-26). */
   resolve(worktree: string, path: string): Promise<string | "refused">;
   /** `git status --short --branch`. Rejects with a WorkspaceError. */
@@ -191,7 +193,7 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
     stderr: string;
   }
 
-  function git(args: readonly string[], extraEnv: Record<string, string>, timeoutMs = GIT_TIMEOUT_MS): Promise<GitResult> {
+  function git(args: readonly string[], extraEnv: Record<string, string>, timeoutMs = GIT_TIMEOUT_MS, signal?: AbortSignal): Promise<GitResult> {
     return new Promise((done) => {
       let child: ReturnType<typeof spawn>;
       try {
@@ -221,13 +223,20 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
         if (errorSize < STDERR_LIMIT) errors.push(chunk.subarray(0, STDERR_LIMIT - errorSize));
         errorSize += chunk.length;
       });
-      const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
-      child.once("error", () => {
+      // The deadline and an abort both kill git.
+      const stop = () => child.kill("SIGKILL");
+      const timer = setTimeout(stop, timeoutMs);
+      signal?.addEventListener("abort", stop, { once: true });
+      const settle = () => {
         clearTimeout(timer);
+        signal?.removeEventListener("abort", stop);
+      };
+      child.once("error", () => {
+        settle();
         done({ code: null, stdout: "", tooLarge, stderr: "" });
       });
       child.once("close", (code) => {
-        clearTimeout(timer);
+        settle();
         done({ code, stdout: Buffer.concat(chunks).toString("utf8"), tooLarge, stderr: Buffer.concat(errors).toString("utf8") });
       });
     });
@@ -291,7 +300,14 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
     await rm(stagingGitdir, { recursive: true, force: true });
   }
 
-  async function clone(request: PrepareRequest): Promise<PrepareResult> {
+  /** An aborted clone: nothing of it stays. */
+  async function cancelClone(sessionId: string): Promise<"cancelled"> {
+    await removeStaging(sessionId);
+    log(`workspaces: the clone for session ${sessionId} was cancelled`);
+    return "cancelled";
+  }
+
+  async function clone(request: PrepareRequest, signal: AbortSignal | undefined): Promise<PrepareResult | "cancelled"> {
     const { sessionId, token } = request;
     const { worktree, gitdir, stagingWorktree, stagingGitdir } = paths(sessionId);
     await removeStaging(sessionId);
@@ -300,7 +316,9 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
       ["clone", "--quiet", "--single-branch", "--no-tags", "--no-recurse-submodules", "--separate-git-dir", stagingGitdir, "--", cloneUrl(request.repository), stagingWorktree],
       { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: `Authorization: ${header}` },
       cloneTimeoutMs,
+      signal,
     );
+    if (signal?.aborted) return cancelClone(sessionId);
     if (cloned.code !== 0) {
       await removeStaging(sessionId);
       // GitHub refused the token (expired or revoked): git asks for a username it may not prompt for.
@@ -308,7 +326,8 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
       log(`workspaces: the clone for session ${sessionId} failed (${cloned.code === null ? "stopped" : unauthorized ? "unauthorized" : `exit ${cloned.code}`})`);
       return unauthorized ? "unauthorized" : "clone-failed";
     }
-    const branched = await git(["checkout", "--quiet", "-b", request.branch], { GIT_DIR: stagingGitdir, GIT_WORK_TREE: stagingWorktree });
+    const branched = await git(["checkout", "--quiet", "-b", request.branch], { GIT_DIR: stagingGitdir, GIT_WORK_TREE: stagingWorktree }, GIT_TIMEOUT_MS, signal);
+    if (signal?.aborted) return cancelClone(sessionId);
     const needles = [Buffer.from(token), Buffer.from(header.slice("Basic ".length))];
     let leaked = false;
     for (const file of await filesUnder(stagingGitdir)) {
@@ -356,7 +375,7 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
     await pointGitfile(worktree, gitdir);
   }
 
-  async function prepareOnce(request: PrepareRequest): Promise<PrepareResult> {
+  async function prepareOnce(request: PrepareRequest, signal: AbortSignal | undefined): Promise<PrepareResult | "cancelled"> {
     if (!validRequest(request)) return "clone-failed";
     const { worktree, gitdir, stagingGitdir } = paths(request.sessionId);
     try {
@@ -369,7 +388,7 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
       }
       // A git dir without its worktree: the copy was made and later lost; never clone it again.
       if (await present(gitdir)) return "missing";
-      return await clone(request);
+      return await clone(request, signal);
     } catch (error) {
       log(`workspaces: preparing session ${request.sessionId} failed (${codeOf(error)})`);
       await removeStaging(request.sessionId).catch(() => {});
@@ -377,7 +396,32 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
     }
   }
 
-  const preparing = new Map<string, Promise<PrepareResult>>();
+  /** Each session's last prepare; a session's prepares run one at a time. */
+  const preparing = new Map<string, Promise<unknown>>();
+
+  function prepare(request: PrepareRequest): Promise<PrepareResult>;
+  function prepare(request: PrepareRequest, signal: AbortSignal | undefined): Promise<PrepareResult | "cancelled">;
+  /**
+   * Waits for the session's earlier prepare, then checks or clones on its own, so two prepares
+   * share one clone and an earlier one's abort never cancels a later one. Aborted, it is cancelled.
+   */
+  function prepare(request: PrepareRequest, signal?: AbortSignal): Promise<PrepareResult | "cancelled"> {
+    if (signal?.aborted) return Promise.resolve("cancelled");
+    const key = String(request.sessionId);
+    const earlier = preparing.get(key);
+    const next = (async () => {
+      await earlier;
+      if (signal?.aborted) return "cancelled";
+      const result = await prepareOnce(request, signal);
+      return signal?.aborted ? "cancelled" : result;
+    })();
+    preparing.set(key, next);
+    const forget = () => {
+      if (preparing.get(key) === next) preparing.delete(key);
+    };
+    void next.then(forget, forget);
+    return next;
+  }
 
   /** Runs git in a session's worktree with its git dir named; rejects for any other path. */
   async function inWorktree(worktree: string, args: readonly string[], extraEnv: Record<string, string> = {}): Promise<GitResult> {
@@ -396,14 +440,7 @@ export async function openWorkspaces(options: WorkspacesOptions): Promise<Worksp
   }
 
   return {
-    prepare(request) {
-      const key = String(request.sessionId);
-      const running = preparing.get(key);
-      if (running) return running;
-      const next = prepareOnce(request).finally(() => preparing.delete(key));
-      preparing.set(key, next);
-      return next;
-    },
+    prepare,
 
     async resolve(worktree, path) {
       const sessionId = sessionOf(worktree);

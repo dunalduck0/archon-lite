@@ -29,6 +29,19 @@ export class AgentError extends Error {
   }
 }
 
+/**
+ * What a cancelled conversation's reply rejects with (C-04): the code `cancelled` and nothing
+ * else. Separate from AgentError, whose categories are failures a run reports.
+ */
+export class AgentCancelled extends Error {
+  readonly code = "cancelled";
+
+  constructor() {
+    super("Copilot agent request cancelled");
+    this.name = "AgentCancelled";
+  }
+}
+
 export interface Conversation {
   /** The SDK session ID; pass it as `resumeId` to continue this conversation later. */
   readonly id: string;
@@ -36,6 +49,12 @@ export interface Conversation {
   readonly resumed: boolean;
   /** Sends one prompt; calls onDelta with each piece of reply text; resolves with the final text. */
   send(prompt: string, onDelta: (text: string) => void): Promise<string>;
+  /**
+   * Ends the conversation at once: aborts the SDK request of a reply in progress, which then
+   * rejects with AgentCancelled, and no tool of this conversation is called again. Every later
+   * `send` rejects with AgentCancelled. A reply that already settled is unaffected.
+   */
+  cancel(): void;
 }
 
 /** Whose Copilot credentials a conversation runs on (A-21). The token is never logged, stored or returned. */

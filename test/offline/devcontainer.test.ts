@@ -4,6 +4,7 @@
 // cleanup touching only c1-dc-* names (A-13, A-28). Ubuntu proves the real one
 // (scripts/test-container-ubuntu.ts).
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -29,6 +30,7 @@ async function setup(t: { after(fn: () => Promise<void>): void }, script: FakeDo
   });
   const worktree = join(data.dir, "worktrees", SESSION);
   return {
+    dir: data.dir,
     runner,
     worktree,
     request: (overrides: Partial<RunRequest> = {}): RunRequest => ({ sessionId: SESSION, worktree, command: "node --test", timeoutMs: 20_000, outputCap: 1000, ...overrides }),
@@ -156,6 +158,37 @@ test("a timeout kills the container by its exact name and removes it (C-14)", as
   const calls = (await fake.calls()).slice(1).map((c) => c.args);
   assert.deepEqual(calls[0]?.slice(0, 6), ["run", "--rm", "--pull", "never", "--name", name]);
   assert.deepEqual(calls.slice(1), [["kill", name], ["rm", "--force", name]]);
+});
+
+test("aborting a run kills its container by the exact name, removes it and returns cancelled; an abort before or after does nothing to Docker (C-14, Flow 7)", async (t) => {
+  const fake = await setup(t, { info: ROOTLESS, run: { stdout: "started\n", sleepMs: 60_000 } });
+  const name = `c1-dc-1a2b3c4d-${START}`;
+  const controller = new AbortController();
+  const running = fake.runner.run(fake.request({ timeoutMs: 600_000 }), controller.signal);
+  const pidFile = join(fake.dir, `${name}.pid`);
+  for (const deadline = Date.now() + 10_000; !existsSync(pidFile); ) {
+    assert.ok(Date.now() < deadline, "the container never started");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const began = Date.now();
+  controller.abort();
+  assert.equal(await running, "cancelled");
+  assert.ok(Date.now() - began < 15_000, "it did not wait for the command");
+  assert.deepEqual(
+    (await fake.calls()).slice(1).map((c) => c.args.slice(0, 6)),
+    [["run", "--rm", "--pull", "never", "--name", name], ["kill", name], ["rm", "--force", name]],
+  );
+
+  const before = (await fake.calls()).length;
+  assert.equal(await fake.runner.run(fake.request(), AbortSignal.abort()), "cancelled", "aborted before the call");
+  assert.equal((await fake.calls()).length, before, "nothing reached Docker");
+
+  await fake.script({ info: ROOTLESS, run: { stdout: "quick\n" } });
+  const finished = new AbortController();
+  assert.deepEqual(await fake.runner.run(fake.request(), finished.signal), { exitCode: 0, output: "quick\n", truncated: false });
+  finished.abort();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual((await fake.calls()).slice(before).map((c) => c.args[0]), ["run"], "an abort after the end kills nothing");
 });
 
 test("cleanUp force-removes only containers whose names start with c1-dc- (A-13)", async (t) => {

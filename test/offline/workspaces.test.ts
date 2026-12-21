@@ -179,6 +179,60 @@ test("a clone past its deadline is stopped and leaves nothing (C-12)", async (t)
   assert.deepEqual(await readdir(workspaceFolders(fake.dataDir).gitdirs), []);
 });
 
+/** Waits until `ready()` holds, polling, for at most `ms`. */
+async function until(ready: () => boolean, ms = 10_000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!ready()) {
+    if (Date.now() > deadline) assert.fail("timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test("aborting a clone kills it, removes its staging folders and returns cancelled; a real retry then clones (C-12, Flow 7)", { timeout: 60_000 }, async (t) => {
+  const fake = await setup(t, { cloneTimeoutMs: 20_000 });
+  fixture(fake.remotes);
+  const workspaces = await fake.open();
+  const folders = workspaceFolders(fake.dataDir);
+  await fake.script({ hangOnClone: true });
+  const controller = new AbortController();
+  const preparing = workspaces.prepare(request(), controller.signal);
+  await until(() => existsSync(join(folders.worktrees, `.staging-${SESSION}`, "partial")) && existsSync(join(folders.gitdirs, `.staging-${SESSION}.git`, "partial")));
+  const began = Date.now();
+  controller.abort();
+  assert.equal(await preparing, "cancelled");
+  assert.ok(Date.now() - began < 10_000, "it did not wait for the clone's deadline");
+  assert.deepEqual(await readdir(folders.worktrees), [], "the staging worktree is gone");
+  assert.deepEqual(await readdir(folders.gitdirs), [], "the staging git dir is gone");
+  assert.equal(fake.lines.at(-1), `workspaces: the clone for session ${SESSION} was cancelled`);
+
+  await fake.script({});
+  assert.deepEqual(await workspaces.prepare(request()), { worktree: join(folders.worktrees, SESSION) }, "a real git retry clones");
+  assert.equal(await readFile(join(folders.worktrees, SESSION, "src", "app.txt"), "utf8"), "hello\n");
+
+  // An abort before the call never starts git.
+  const before = (await fake.calls()).length;
+  assert.equal(await workspaces.prepare(request({ sessionId: OTHER_SESSION, branch: "archon/9f8e7d6c" }), AbortSignal.abort()), "cancelled");
+  assert.equal((await fake.calls()).length, before);
+  assert.ok(!existsSync(join(folders.worktrees, OTHER_SESSION)));
+});
+
+test("a prepare waiting behind a cancelled one of the same session prepares on its own (C-12)", { timeout: 60_000 }, async (t) => {
+  const fake = await setup(t, { cloneTimeoutMs: 20_000 });
+  fixture(fake.remotes);
+  const workspaces = await fake.open();
+  const folders = workspaceFolders(fake.dataDir);
+  await fake.script({ hangOnClone: true });
+  const controller = new AbortController();
+  const first = workspaces.prepare(request(), controller.signal);
+  await until(() => existsSync(join(folders.worktrees, `.staging-${SESSION}`, "partial")));
+  await fake.script({});
+  const second = workspaces.prepare(request(), new AbortController().signal);
+  controller.abort();
+  assert.equal(await first, "cancelled");
+  assert.deepEqual(await second, { worktree: join(folders.worktrees, SESSION) }, "the second is not cancelled by the first's signal");
+  assert.equal((await fake.calls()).filter(isClone).length, 2);
+});
+
 test("a prepared worktree is reopened as it is, and a lost one is never cloned again (C-12, Flow 2)", async (t) => {
   const fake = await setup(t);
   fixture(fake.remotes);

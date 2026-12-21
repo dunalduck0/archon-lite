@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { mkdir, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { AgentError, TOOL_FAILED } from "../../src/agent/agent.ts";
+import { AgentCancelled, AgentError, TOOL_FAILED } from "../../src/agent/agent.ts";
 import type { Agent, AgentTool, AgentUser } from "../../src/agent/agent.ts";
 import { classifyError, clientOptions, createCopilotAgent, denyAllPermissions, userHome } from "../../src/agent/copilot.ts";
 import type { CopilotAgentOptions } from "../../src/agent/copilot.ts";
@@ -585,13 +585,16 @@ test("tools are registered as exactly custom:<name> with skipPermission on creat
       { name: "write_file", available: false },
     ]);
 
-    // Reopening the live session with the same names reuses it with the new open's tools; other names resume to register again.
+    // Reopening the live session with the same names reuses it; each conversation's turns reach its own tools only.
     const newer = recordingTool("read_file", () => "newer run");
-    await restarted.openConversation({ resumeId: id, user: ALICE, tools: [newer] });
+    const reopened = await restarted.openConversation({ resumeId: id, user: ALICE, tools: [newer] });
     assert.deepEqual(sdk.resumes, [id], "same tool names: the live session is reused");
     sdk.toolResults.length = 0;
-    await resumed.send("use tools", () => {});
+    await reopened.send("use tools", () => {});
     assert.deepEqual(sdk.toolResults[0], { name: "read_file", available: true, result: "newer run" }, "calls reach the latest open's tools");
+    sdk.toolResults.length = 0;
+    await resumed.send("use tools", () => {});
+    assert.deepEqual(sdk.toolResults[0], { name: "read_file", available: true, result: "fresh run" }, "an earlier conversation never gets a later open's tools");
     const chat = await restarted.openConversation({ resumeId: id, user: ALICE });
     assert.deepEqual(sdk.resumes, [id, id], "different tools: resumed and registered again");
     assert.deepEqual(sdk.sessionSettings.at(-1)?.availableTools, []);
@@ -725,4 +728,135 @@ test("no reply has a deadline: active replies pass the former 10- and 60-minute 
 test("steps keep their own limits: clone five minutes, run_command ten (C-12, C-14)", () => {
   assert.equal(CLONE_TIMEOUT_MS, 5 * 60_000);
   assert.equal(MAX_TIMEOUT_SECONDS * 1000, 10 * 60_000);
+});
+/** Waits until `ready()` holds, polling every few milliseconds, for at most `ms`. */
+async function until(ready: () => boolean, ms = 5000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (!ready()) {
+    if (Date.now() > deadline) assert.fail("timed out waiting");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+/** Asserts that `promise` rejects with AgentCancelled, carrying the code only. */
+async function cancellation(promise: Promise<unknown>): Promise<void> {
+  await assert.rejects(promise, (error: unknown) => {
+    assert.ok(error instanceof AgentCancelled, `expected AgentCancelled, got ${String(error)}`);
+    assert.equal(error.code, "cancelled");
+    assert.ok(!leaks(error.message) && !leaks(JSON.stringify(error)));
+    return true;
+  });
+}
+
+test("cancel() during a turn aborts the SDK request; the reply rejects as cancelled once and nothing more is dispatched (C-04, A-31)", async () => {
+  const toolGate = createGate();
+  const running = recordingTool("run_command", async () => {
+    await toolGate.promise;
+    return "ran";
+  });
+  const later = recordingTool("git_status", () => "clean");
+  // A runtime slow to stop: after the abort it still finishes the tool, calls the next one and streams text.
+  const { sdk, agent } = await setup({
+    turn: () => ({ toolCalls: [{ name: "run_command" }, { name: "git_status" }], events: [delta("late text")], reply: { data: { content: "late reply" } }, ignoreAbort: true }),
+  });
+  try {
+    const conversation = await agent.openConversation({ user: ALICE, tools: [running, later] });
+    const deltas: string[] = [];
+    const reply = conversation.send("work", (text) => deltas.push(text));
+    const state = track(reply);
+    await until(() => running.calls.length === 1);
+    conversation.cancel();
+    await cancellation(reply);
+    assert.equal(sdk.aborts, 1, "the SDK request is aborted");
+    conversation.cancel();
+    assert.equal(sdk.aborts, 1, "a second cancel does nothing");
+
+    toolGate.release();
+    await until(() => sdk.toolResults.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(sdk.toolResults[1], { name: "git_status", available: true, result: TOOL_FAILED }, "a call after the cancel never reaches a tool");
+    assert.deepEqual(later.calls, []);
+    assert.deepEqual(deltas, [], "no late text");
+    assert.ok(state.error instanceof AgentCancelled, "the reply stays cancelled");
+
+    await cancellation(conversation.send("again", () => {}));
+    assert.deepEqual(
+      sdk.sent.map((sent) => sent.prompt),
+      ["work"],
+      "a cancelled conversation sends nothing more",
+    );
+  } finally {
+    toolGate.release();
+    await agent.close();
+  }
+});
+
+test("cancel() before a send or racing a reply's end settles once; a cancelled conversation releases its client (C-04)", async () => {
+  const { sdk, agent } = await setup();
+  try {
+    // Cancelled before any send: nothing to abort, nothing sent, and the client it held is released.
+    const idle = await agent.openConversation({ user: ALICE });
+    idle.cancel();
+    await cancellation(idle.send("never", () => {}));
+    assert.equal(sdk.aborts, 0);
+    assert.deepEqual(sdk.sent, []);
+    await agent.openConversation({ user: { ...ALICE, token: "gho_alice_fake_token_0002" } });
+    assert.equal(sdk.clients[0]?.stopped, true, "the retired client was not held by the cancelled conversation");
+
+    // Cancelled while the reply is on its way: cancelled wins.
+    const racing = await agent.openConversation({ user: BOB });
+    const reply = racing.send("quick", () => {});
+    racing.cancel();
+    await cancellation(reply);
+    assert.equal(sdk.aborts, 1);
+
+    // Cancelled after the reply settled: the reply stands and nothing is aborted.
+    const done = await agent.openConversation({ user: BOB });
+    assert.equal(await done.send("quick", () => {}), "Reply: quick");
+    done.cancel();
+    assert.equal(sdk.aborts, 1);
+    await cancellation(done.send("more", () => {}));
+  } finally {
+    await agent.close();
+  }
+});
+
+test("after a cancel the session is registered again: a late call of the cancelled turn never reaches the next conversation's tools (C-04, A-31)", async () => {
+  const oldGate = createGate();
+  const newGate = createGate();
+  const oldTool = recordingTool("read_file", async () => {
+    await oldGate.promise;
+    return "old run";
+  });
+  const newTool = recordingTool("read_file", () => "new run");
+  const { sdk, agent } = await setup({
+    turn: (prompt) =>
+      prompt === "old"
+        ? { toolCalls: [{ name: "read_file", args: { text: "1" } }, { name: "read_file", args: { text: "2" } }], reply: { data: { content: "old" } }, ignoreAbort: true }
+        : { toolCalls: [{ name: "read_file", args: { text: "new" } }], hold: newGate.promise, reply: { data: { content: "new" } } },
+  });
+  try {
+    const first = await agent.openConversation({ user: ALICE, tools: [oldTool] });
+    const oldReply = first.send("old", () => {});
+    await until(() => oldTool.calls.length === 1);
+    first.cancel();
+    await cancellation(oldReply);
+
+    const second = await agent.openConversation({ resumeId: first.id, user: ALICE, tools: [newTool] });
+    assert.deepEqual(sdk.resumes, [first.id], "the cancelled conversation's live session is not reused");
+    const newReply = second.send("new", () => {});
+    await until(() => newTool.calls.length === 1);
+    // The new turn is running when the cancelled one, slow to stop, calls read_file again.
+    oldGate.release();
+    await until(() => sdk.toolResults.length === 3);
+    assert.deepEqual(newTool.calls, [{ text: "new" }], "the late call never reached the new conversation's tool");
+    assert.deepEqual(oldTool.calls, [{ text: "1" }]);
+    assert.deepEqual(sdk.toolResults.at(-1), { name: "read_file", available: true, result: TOOL_FAILED });
+    newGate.release();
+    assert.equal(await newReply, "new");
+  } finally {
+    oldGate.release();
+    newGate.release();
+    await agent.close();
+  }
 });

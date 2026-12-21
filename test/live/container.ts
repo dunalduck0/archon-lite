@@ -1,4 +1,4 @@
-// T-02's real-runner proof (C-14, A-13, A-28), run on the Ubuntu host by
+// T-02's real-runner proof (C-14, A-13, A-28), with T-07's abort checks, run on the Ubuntu host by
 // `node scripts/test-container-ubuntu.ts` from a staged candidate: `node test/live/container.ts
 // <scratch>`. It drives the product's createDockerRunner against rootless Docker and the shared,
 // digest-pinned node:24-alpine image (inspected, never pulled, retagged or removed), and creates
@@ -212,6 +212,47 @@ async function main(): Promise<void> {
     assert.equal(result, "timed-out");
     assert.ok(Date.now() - started < 20_000, `returned after ${Date.now() - started} ms`);
     assert.deepEqual(ours(), []);
+  });
+
+  await check("an abort kills only the aborted command's container by its exact name at once; a concurrent run finishes; no marker appears", async () => {
+    const controller = new AbortController();
+    const survivor = runner.run(request("sleep 6; echo survived"));
+    const aborted = runner.run(request("echo started; sleep 60; touch abort-marker", { timeoutMs: 300_000 }), controller.signal);
+    let names: string[] = [];
+    for (let i = 0; i < 100 && names.length < 2; i++) {
+      await new Promise((done) => setTimeout(done, 100));
+      names = ours();
+    }
+    assert.equal(names.length, 2, `two containers run at once (saw ${names.join(", ")})`);
+    const sleeping = names.filter((name) => docker(["inspect", "--format", "{{json .Config.Cmd}}", name]).includes("sleep 60"));
+    assert.equal(sleeping.length, 1, "one container runs the command to abort");
+    const started = Date.now();
+    controller.abort();
+    assert.equal(await aborted, "cancelled");
+    assert.ok(Date.now() - started < 15_000, `returned ${Date.now() - started} ms after the abort`);
+    assert.deepEqual(ours(), names.filter((name) => name !== sleeping[0]), "only the aborted container is gone");
+    assert.equal(ran(await survivor).output.trim(), "survived");
+    assert.deepEqual(ours(), []);
+    assert.ok(!existsSync(join(worktree, "abort-marker")), "the aborted command never finished");
+  });
+
+  await check("an abort before launch starts nothing; an abort while the container starts still removes it; an abort after the end changes nothing", async () => {
+    const marker = join(worktree, "host-marker");
+    assert.equal(await runner.run(request(`touch ${marker} && touch before-marker`), AbortSignal.abort()), "cancelled");
+    assert.deepEqual(ours(), []);
+    const launching = new AbortController();
+    const running = runner.run(request("sleep 60; touch launch-marker", { timeoutMs: 300_000 }), launching.signal);
+    await new Promise((done) => setTimeout(done, 150));
+    const started = Date.now();
+    launching.abort();
+    assert.equal(await running, "cancelled");
+    assert.ok(Date.now() - started < 45_000, `returned ${Date.now() - started} ms after the abort`);
+    assert.deepEqual(ours(), []);
+    const finished = new AbortController();
+    assert.equal(ran(await runner.run(request("echo quick"), finished.signal)).output.trim(), "quick");
+    finished.abort();
+    assert.deepEqual(ours(), []);
+    for (const path of [marker, join(worktree, "before-marker"), join(worktree, "launch-marker")]) assert.ok(!existsSync(path), `${path} never appeared`);
   });
 
   await check("Docker failures return failed-to-start with no host fallback: unreachable daemon, missing client, name conflict", async () => {

@@ -39,6 +39,8 @@ export interface ToolContext {
   /** The author's login, for commits. */
   login: string;
   worktree: string;
+  /** The execution's abort signal: once aborted, calls are refused and run_command's container is killed. */
+  signal?: AbortSignal;
 }
 
 /** A call's start and finish, for the transcript. */
@@ -304,10 +306,11 @@ export function createTools(options: ToolsOptions): Tools {
         if (typeof seconds !== "number" || !Number.isInteger(seconds) || seconds < 1 || seconds > MAX_TIMEOUT_SECONDS) {
           throw new BadArguments(`timeoutSeconds must be a whole number from 1 to ${MAX_TIMEOUT_SECONDS}.`);
         }
-        const result = await container.run({ sessionId, worktree: context.worktree, command, timeoutMs: seconds * 1000, outputCap: RESULT_LIMIT });
+        const result = await container.run({ sessionId, worktree: context.worktree, command, timeoutMs: seconds * 1000, outputCap: RESULT_LIMIT }, context.signal);
         if (result === "unavailable") return failed(CONTAINER_UNAVAILABLE);
         if (result === "failed-to-start") return failed(CONTAINER_FAILED);
         if (result === "timed-out") return failed(`Command timed out after ${seconds} seconds.`);
+        if (result === "cancelled") return refused(TOOL_REFUSED);
         const outcome = `Exit code ${result.exitCode}\n${result.output}`;
         return result.exitCode === 0 ? ok(outcome) : failed(outcome);
       },
@@ -367,9 +370,9 @@ export function createTools(options: ToolsOptions): Tools {
         parameters: definition.parameters,
         run: (args: unknown) =>
           serial(sessionId, async () => {
-            // Asked once this call's turn comes: a call queued behind another may outlive its turn.
+            // Asked once this call's turn comes: a call queued behind another may outlive its turn or execution.
             const current = context();
-            if (current === undefined) return TOOL_REFUSED;
+            if (current === undefined || current.signal?.aborted) return TOOL_REFUSED;
             const summary = summarize(definition.name, args);
             tell({ phase: "started", name: definition.name, summary });
             let outcome: Outcome;
@@ -388,6 +391,8 @@ export function createTools(options: ToolsOptions): Tools {
                 }
               }
             }
+            // A cancelled execution hears nothing more of its calls: no finished report, only the refusal.
+            if (current.signal?.aborted) return TOOL_REFUSED;
             const output = cutResult(outcome.text);
             tell({ phase: "finished", name: definition.name, summary, status: outcome.status, output });
             return output;

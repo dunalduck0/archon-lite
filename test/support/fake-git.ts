@@ -3,13 +3,13 @@
 // with exactly those (or answers as <stateDir>/script.json says), so tests see what Workspaces
 // hands git while git still does the work.
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface FakeGitScript {
   /** Printed for `--version` instead of asking git. */
   version?: string;
-  /** A clone that never finishes (until killed). */
+  /** A clone that leaves a partial worktree and git dir behind and never finishes (until killed). */
   hangOnClone?: boolean;
 }
 
@@ -26,6 +26,11 @@ if (stateDir !== undefined && import.meta.main) {
   if (script.version !== undefined && args.includes("--version")) {
     process.stdout.write(`${script.version}\n`);
   } else if (script.hangOnClone && args.includes("clone")) {
+    for (const dir of [args.at(-1), args[args.indexOf("--separate-git-dir") + 1]]) {
+      if (dir === undefined) continue;
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "partial"), "a clone cut short\n");
+    }
     setTimeout(() => {}, 600_000);
   } else {
     const child = spawn("git", args, { stdio: "inherit", env: process.env, windowsHide: true });

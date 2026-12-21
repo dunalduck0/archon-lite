@@ -35,6 +35,12 @@ export interface ScriptedSdkTurn {
   reply?: unknown;
   /** What sendAndWait rejects with. */
   error?: unknown;
+  /**
+   * Goes on after abort(), as a runtime slow to stop: later tool calls and events still happen
+   * and sendAndWait settles as scripted. By default abort() stops the turn and sendAndWait rejects
+   * as SDK 1.0.34 does for an aborted run.
+   */
+  ignoreAbort?: boolean;
 }
 
 export interface TurnContext {
@@ -176,6 +182,8 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
   function scriptedSession(sessionId: string, store: Map<string, string[]>, settings: SdkSessionSettings): SdkSession {
     const handlers = new Set<(event: SdkEvent) => void>();
     const conversation = ++opened;
+    /** Stops the running turn, unless it ignores aborts. */
+    let stopTurn: (() => void) | undefined;
     return {
       sessionId,
       on(handler) {
@@ -186,14 +194,28 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
         sdk.sent.push({ conversation, prompt });
         sdk.timeouts.push(timeout);
         const history = store.get(sessionId) ?? [];
-        const turn = options.turn
+        const turn: ScriptedSdkTurn = options.turn
           ? options.turn(prompt, { sessionId, history: [...history] })
           : { reply: { data: { content: `Reply: ${prompt}` } } };
         history.push(prompt);
+        let stopped = false;
+        let stop = () => {};
+        const aborted = new Promise<never>((_, reject) => {
+          stop = () => {
+            stopped = true;
+            reject(new Error("The requested run was aborted before completion."));
+          };
+        });
+        aborted.catch(() => {});
+        if (!turn.ignoreAbort) stopTurn = stop;
         const run = async () => {
-          for (const call of turn.toolCalls ?? []) await callTool(settings, call);
+          for (const call of turn.toolCalls ?? []) {
+            if (stopped) return;
+            await callTool(settings, call);
+          }
           for (const event of turn.events ?? []) {
             if (turn.delayMs) await sleep(turn.delayMs);
+            if (stopped) return;
             for (const handler of [...handlers]) handler(event);
           }
           await turn.hold;
@@ -208,13 +230,15 @@ export function createScriptedSdk(options: ScriptedSdkOptions = {}): ScriptedSdk
         });
         expired.catch(() => {});
         try {
-          return await Promise.race([run(), expired]);
+          return await Promise.race([run(), expired, aborted]);
         } finally {
           cancel();
+          if (stopTurn === stop) stopTurn = undefined;
         }
       },
       async abort() {
         sdk.aborts++;
+        stopTurn?.();
       },
     };
   }

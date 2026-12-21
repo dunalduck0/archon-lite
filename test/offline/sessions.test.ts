@@ -201,6 +201,7 @@ test("a raw (non-AgentError) rejection is treated as unavailable without exposin
         async send(): Promise<string> {
           throw raw;
         },
+        cancel() {},
       };
     },
     async close() {},

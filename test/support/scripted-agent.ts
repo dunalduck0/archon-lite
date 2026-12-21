@@ -2,7 +2,7 @@
 // deltas, delays, final text, resume and every error category, without any network or
 // Copilot login. Server fixtures use the real adapter over the scripted SDK instead.
 import { setTimeout as sleep } from "node:timers/promises";
-import { AgentError, TOOL_FAILED } from "../../src/agent/agent.ts";
+import { AgentCancelled, AgentError, TOOL_FAILED } from "../../src/agent/agent.ts";
 import type { Agent, AgentErrorCategory, AgentUser, Conversation } from "../../src/agent/agent.ts";
 import { FAKE_STACK_FRAME, FAKE_TOKEN } from "./hostile.ts";
 
@@ -47,6 +47,8 @@ export interface ScriptedAgent extends Agent {
   opened: Array<{ tools: string[]; options: string[] }>;
   /** Every scripted tool call and what it returned (undefined: no such tool), in order. */
   toolResults: Array<{ name: string; result: string | undefined }>;
+  /** The conversation number of each cancel() that ended a conversation, in order. */
+  cancelled: number[];
   closed: boolean;
 }
 
@@ -99,6 +101,7 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
     sent: [],
     opened: [],
     toolResults: [],
+    cancelled: [],
     closed: false,
     async openConversation(open): Promise<Conversation> {
       const attempt = ++agent.opens;
@@ -112,32 +115,55 @@ export function createScriptedAgent(options: ScriptedAgentOptions = {}): Scripte
       const conversation = earlier ?? ++conversations;
       const id = earlier === undefined ? `conversation-${conversation}` : String(open.resumeId);
       known.set(id, conversation);
+      let cancelled = false;
+      /** Rejects the reply in progress as cancelled. */
+      let stop: (() => void) | undefined;
+      const work = async (prompt: string, onDelta: (text: string) => void): Promise<string> => {
+        const script = reply(prompt);
+        for (const call of script.toolCalls ?? []) {
+          if (cancelled) break;
+          const tool = tools.find((t) => t.name === call.name);
+          let result: string | undefined;
+          if (tool) {
+            try {
+              result = await tool.run(call.args ?? {});
+            } catch {
+              result = TOOL_FAILED;
+            }
+          }
+          agent.toolResults.push({ name: call.name, result });
+        }
+        const deltas = script.deltas ?? [];
+        for (const text of deltas) {
+          if (script.delayMs) await sleep(script.delayMs);
+          if (cancelled) break;
+          onDelta(text);
+        }
+        await script.hold;
+        if (script.error) throw hostileAgentError(script.error);
+        return script.final ?? deltas.join("");
+      };
       return {
         id,
         resumed: earlier !== undefined,
         async send(prompt, onDelta) {
+          if (cancelled) throw new AgentCancelled();
           agent.sent.push({ conversation, prompt });
-          const script = reply(prompt);
-          for (const call of script.toolCalls ?? []) {
-            const tool = tools.find((t) => t.name === call.name);
-            let result: string | undefined;
-            if (tool) {
-              try {
-                result = await tool.run(call.args ?? {});
-              } catch {
-                result = TOOL_FAILED;
-              }
-            }
-            agent.toolResults.push({ name: call.name, result });
+          const stopped = new Promise<never>((_, reject) => {
+            stop = () => reject(new AgentCancelled());
+          });
+          stopped.catch(() => {});
+          try {
+            return await Promise.race([work(prompt, onDelta), stopped]);
+          } finally {
+            stop = undefined;
           }
-          const deltas = script.deltas ?? [];
-          for (const text of deltas) {
-            if (script.delayMs) await sleep(script.delayMs);
-            onDelta(text);
-          }
-          await script.hold;
-          if (script.error) throw hostileAgentError(script.error);
-          return script.final ?? deltas.join("");
+        },
+        cancel() {
+          if (cancelled) return;
+          cancelled = true;
+          agent.cancelled.push(conversation);
+          stop?.();
         },
       };
     },
