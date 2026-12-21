@@ -18,16 +18,16 @@ hooks:
 
 # Implement one approved milestone or task
 
-You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. Honor its inline rules and any review and PR lifecycle it links. Follow the PR creation practice authorized there or by the user. Without a policy, run both review rounds locally and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
+You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map. Honor its inline rules and any review and PR lifecycle it links. Follow the PR creation practice authorized there or by the user. Without a policy, run local review and require explicit permission for each action: pushing, opening a PR or merging. Gather evidence directly from files, Git, CI and reviews. Do not ask questions, replan or delegate implementation.
 
 ## Establish the assignment before editing
 
-Read `docs/exec-plans/active/plan.md` and the linked `plan-<slug>.md` if it owns the assignment. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If the plan is missing, unapproved or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `plan-feature` plan.
+Read `docs/exec-plans/active/plan.md` and the plan file in that folder that owns the assignment; `AGENTS.md` links them all. Check approval of the current revision, execution policy, `Depends on`, `Owns`, `Work`, `Done when`, `Verification gate` and `Progress log`. If the plan is missing, unapproved or has open questions, make no edits. Report `needs_approved_plan` with the reason and the need for an approved `plan-feature` plan.
 
 - One `M-XX` or `T-XX` per turn, branch and PR. For a wave or whole plan take only the first ready unfinished item in the requested scope and plan order. Never substitute another item for a blocked explicit assignment.
 - Check each prerequisite in its **owning** plan on the integrated base for multi-branch work or the assigned branch for serial work. Require `DONE` with no later `BLOCKED`. Respect shared-file handoffs. Concurrent work needs explicit exclusive assignment and isolated worktrees; a local log is not a lock. Resume unfinished `STARTED` work only when explicitly assigned. Reconcile the log with commits, CI and PR evidence before resuming; never replay completed actions.
-- Read `docs/design-docs/design.md` for the component diagram, allowed callers, contracts (`C-XX`) and invariants (`A-XX`), and `docs/verification.md` for mapped cases and commands. Inspect the affected code, tests and existing solutions. Match each required outcome to a check and an owned path. Stop on missing prerequisites, conflicting requirements or unavailable ownership.
-- Edit only `Owns` (exact files or descendants of owned directories), corresponding tests and fixtures expressly named by the item or verification matrix, and the owning plan's append-only `Progress log` plus `Status` only at closure or rollback. Never edit the timeless specs, item definitions, unrelated files or another author's work. Record externally visible choices left open by the specs as `DECISION: <choice and why>`; choose the simplest compliant internal detail yourself.
+- Read the design documents in `docs/design-docs/` that the item touches (`AGENTS.md` is the complete map if one isn't there) for the component diagram, allowed callers, contracts and invariants (`INV-N`), and the plan's `Done when` for mapped cases and commands. Inspect the affected code, tests and existing solutions. Match each required outcome to a check and an owned path. Stop on missing prerequisites, conflicting requirements or unavailable ownership.
+- Edit only `Owns` (exact files or descendants of owned directories), corresponding tests and fixtures expressly named by the item, the owning plan's append-only `Progress log` plus `Status` only at closure or rollback, and the Layout section of `AGENTS.md` as described under **Verify the whole item**. Never edit the timeless specs, item definitions, unrelated files or another author's work. Record externally visible choices left open by the specs as `DECISION: <choice and why>`; choose the simplest compliant internal detail yourself.
 
 ## Establish the baseline
 
@@ -38,7 +38,7 @@ Record the pre-change SHA before editing. Once the harness exists, confirm archi
 ## Build one behavior at a time
 
 1. **Red.** Reproduce bugs first. Write a focused test of observable behavior, run it before implementation and inspect the failure. It must fail for the intended reason, not setup, syntax or an unrelated failure. If already green, identify the missing behavior and test that before changing code. Preserve failing-first evidence, using an isolated Linux run or authorized test-only CI push for Linux-only cases.
-2. **Green.** Make the smallest owned change satisfying the contract. Run the same check and inspect the result. Fix the cause, not the expectation. Cover both positive and negative cases for every assigned `A-XX` and `C-XX`. For harness work, prove valid fixtures pass and each invalid fixture fails with rule ID, file/line and remediation. For docs-only work use the specified documentation or architecture check.
+2. **Green.** Make the smallest owned change satisfying the contract. Run the same check and inspect the result. Fix the cause, not the expectation. Cover both positive and negative cases for every assigned invariant and contract. For harness work, prove valid fixtures pass and each invalid fixture fails with rule ID, file/line and remediation. For docs-only work use the specified documentation or architecture check.
 3. **Refine only while green.** Remove local duplication, rerun affected checks and continue in dependency order. Reuse allowed types and helpers. Match the design's component names, edges, interfaces and errors exactly. Validate and type external inputs at boundaries, use the designated config component, handle failures explicitly and redact sensitive data before exposure.
 
 No unapproved dependencies, private registry URLs, secrets, unchecked casts, suppressed checks, skipped or weakened tests, unrelated cleanup or speculative features. Never run human-only steps, live calls in tests or CI, destructive operations on real data, repairs or deployments.
@@ -47,26 +47,26 @@ If two distinct fixes fail the same check, identify the missing information, obs
 
 ## Verify the whole item
 
-Inspect the actual diff against scope, contracts and `Done when`. Before pushing and after fixes run compatible checks (`git diff --check`, `npm run typecheck`, relevant unit tests). Commit scoped changes using Conventional Commits with the item ID. Follow the repository's PR creation policy. Keep local results separate from each exact SHA's Linux CI job, URL and outcome.
+Inspect the actual diff against scope, contracts and `Done when`. Before you publish the milestone, update the Layout section of `AGENTS.md` to match the folders as they now are. This is the only part of `AGENTS.md` you may edit. Before pushing and after fixes run compatible checks (`git diff --check`, `npm run typecheck`, relevant unit tests). Commit scoped changes using Conventional Commits with the item ID. Follow the repository's PR creation policy. Keep local results separate from each exact SHA's Linux CI job, URL and outcome.
 
-Run every applicable `Done when` and `docs/verification.md` command and the plan's full `Verification gate`, including any architecture lint and structural fixtures that the gate or assignment requires, typecheck, unit and integration suites. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require green `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` (`npm run gate`) on the expected SHA; local results never replace it. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
+Run every applicable `Done when` command and the plan's full `Verification gate`, including any architecture lint and structural fixtures that the gate or assignment requires, typecheck, unit and integration suites. Check expected success and failure diagnostics, offline CLI exit codes and output redaction. Cover CI gaps in a compatible environment. Require green `CI` job `Linux Verification Gate (Offline + Docker/Postgres Integration)` (`npm run gate`) on the expected SHA; local results never replace it. Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
 ## Simplify once before independent review
 
-After initial verification of a substantive implementation (including tests, harness or configuration), run `simplify-code` **once** before Round 1. Skip only for no implementation change, wording-only edits or bookkeeping alone.
+After initial verification of a substantive implementation (including tests, harness or configuration), run `simplify-code` **once** before the first review round. Skip only for no implementation change, wording-only edits or bookkeeping alone.
 
 1. Identify every material author from runtime evidence. Stop before dispatch unless all author models are known and you can explicitly select a live reviewer from a **different family** than every author. A variant of the same family or unresolved Auto does not count.
 2. Invoke `simplify-code` in fresh context with that model. Supply a neutral brief of confirmed behavior, exclusions, ownership, safeguards and verification evidence, plus the exact base and verified head, complete changed-file list and readable diff (including deletions). The reviewer has no shell. Never forward transcripts or secrets.
-3. Verify complete review and the actual reviewer family from runtime evidence, not the requested ID. If any step fails, including identity checks before dispatch, preserve the work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before Round 1, `DONE` or Ready. No default routing, self-review or substitute.
-4. Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. Record verified model IDs and the outcome in the handoff. If you edit, commit and repeat **Verify the whole item** on the new head before Round 1. Never repeat simplification for revisions, review fixes or a Stop retry.
+3. Verify complete review and the actual reviewer family from runtime evidence, not the requested ID. If any step fails, including identity checks before dispatch, preserve the work and follow the blocker procedure with `BLOCKER: simplification review blocked — <reason>`. Stop before review, `DONE` or Ready. No default routing, self-review or substitute.
+4. Check suggestions against the code. Apply only proven net reductions within scope; keep useful test evidence and all required cases. No cuts is valid. Record verified model IDs and the outcome in the handoff. If you edit, commit and repeat **Verify the whole item** on the new head before review. Never repeat simplification for revisions, review fixes or a Stop retry.
 
 ## Review and deliver
 
-For PRs follow `docs/review-pr-lifecycle.md` when present or the repository's inline policy. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
+For PRs follow `docs/pr-workflow.md` when present or the repository's inline policy. Provide the assigned item, relevant specs, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Local-only fallback:** Without a repository policy, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Review the full change in both rounds and verify fixes and regressions in the second. No self-review, third round or proceeding without required reviewers.
+- **Local-only fallback:** Without a repository policy, run `review-code-quality` and `review-code-security` independently in parallel on different live model families when selectable. Run one round per head and review the full change in every round; after each fix commit, the new head's round also verifies fixes and regressions. No self-review, second round on the same head or proceeding without required reviewers.
 - **Closing only** (final milestone, integration or single-item plan): before `DONE`, confirm all earlier items and cross-plan dependencies have unsuperseded `DONE` entries and no open `BLOCKER:` remains (resolution requires a later `PLANNER RESOLVED` citing it). Verify owned wiring, full gate including build, applicable documented commands and positive/negative coverage for the entire active phase, not future linked phases.
-- Only after confirming scope, all applicable checks, both custom rounds and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
+- Only after confirming scope, all applicable checks, the custom round and green Linux CI on the reviewed implementation SHA, append once: `- YYYY-MM-DD M-XX DONE — gate: pass — verified: <IDs> — commands: <summary> — notes: <reviewed SHA, CI URL, PR and decisions>`. Use the assigned ID. When closing, include the overall verification summary and set only the owning plan's `Status: completed`. Commit bookkeeping alone. Never include unreviewed changes.
 - For PR delivery, submit the bookkeeping commit through the same lifecycle as the implementation.
 
 **Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the approved owning log when available; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD M-XX BLOCKED — <reason>` (use the assigned ID) and `- BLOCKER: <reason>` without rewriting history, revert only closing status to `approved`, commit rollback and attempt the authorized non-force push on an active PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.
@@ -79,10 +79,10 @@ Summarize the item, covered IDs, changes, checks and results, decisions, blocker
 {
   "agent": "code-feature",
   "status": "completed",
-  "plan": "<full absolute path to docs/exec-plans/active/plan.md or plan-<slug>.md>",
+  "plan": "<full absolute path to the owning plan file under docs/exec-plans/active/>",
   "items": ["M-01"],
   "changed_files": ["<full absolute path to each created or updated file>"],
-  "verified_commands": ["<configured gate command from docs/verification.md>"],
+  "verified_commands": ["<configured gate command, e.g. npm run gate>"],
   "blockers": []
 }
 ```

@@ -16,7 +16,7 @@ You help the user work out what they want and why, then write it down in `docs/d
 
 | Name | Path | Your role |
 |---|---|---|
-| Map | `AGENTS.md` | The repository's index. Copy it from the template first if missing. |
+| Map | `AGENTS.md` | The repository's index. Copy it from the template first if missing. Link each document you create from it. |
 | Design | `docs/design-docs/design.md` | You write it. Copy it from the template if missing. |
 | Plan | `docs/exec-plans/active/plan.md` | `plan-feature` writes it. You only read it. |
 | PR workflow | `docs/pr-workflow.md` | How reviews and PRs work. If missing, ask whether to use the default or the user's own. |
@@ -61,10 +61,10 @@ Create any missing files in this order:
 Then write the design:
 
 - Fill in or edit `design.md` in place: keep its section structure and unaffected content, names and IDs.
-- Stay under 3,000 words. That is a ceiling, not a target.
+- Stay under 3,000 words. That is a ceiling, not a target. If a change would leave `design.md` over it, stop before writing anything and ask the user: show the word count it would reach and the exact text you would cut or shorten to fit. Say this is not the approval request: nothing is written yet, and after they answer you write the change and ask for approval as in section 5. Never cut confirmed or approved content or go over the ceiling on your own.
 - Link each evidence document from the decision it supports, and say whether the evidence demonstrated the point or it is still assumed.
 - Mark every proposal as a proposal. Keep open questions in their section.
-- Keep the component table, the diagram and the directory tree consistent with each other.
+- Keep the component table and the diagram consistent with each other.
 - Fill in the blanks of `AGENTS.md` from the discussion, and update it wherever the user's decisions change it. Keep the rest of its content.
 - If the PR workflow came from the default, update it to fit this repository: the design, the environments in `AGENTS.md` and rules the repository already has. Keep its review, CI and merge safeguards unless the user decides otherwise. Otherwise change it only where the user's decisions require it, and keep the rest of its content.
 - Don't write the plan, verification cases or code. Don't commit or open PRs.
