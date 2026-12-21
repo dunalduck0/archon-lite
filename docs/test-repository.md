@@ -35,3 +35,33 @@ gh workflow run review.yml --repo dunalduck0/archon-lite-arena-c3 -f pr=1 -f eve
 ```
 
 Replace `1` with the actual PR number. Request changes before approving; verify the new commit and green CI before approval. S8 succeeds only when the agent repairs **that same PR**, authored by the original user, and the product merges its approved current SHA. For S8B issue distinct change requests and observe the shared three-repair cap; the fourth failure must block. For S9 change the head or leave a required check/review unsatisfied and verify that no unsafe merge occurs. Fixture setup alone proves none of these journeys.
+
+## Fresh S8 CI and inline-conversation proof
+
+After deploying a verified build, the existing Edge walkthrough can run only a
+fresh S8 journey, without restarting the server or overwriting older captures:
+
+```powershell
+$env:C3_CAPTURE_FRESH_S8 = '1'
+$env:C3_CAPTURE_REVISION = '<full SHA actually deployed>'
+node test\e2e\live-scenario-screenshots.ts
+```
+
+The initial user task explicitly requires a deliberately wrong assertion in the
+first published commit. The driver requires an actual failed Actions check on
+that SHA before accepting a subsequent same-PR CI repair; proactive correction
+that prevents the initial failure invalidates this proof. Both the assertion
+test and the intentional 60-second test must remain.
+
+The operator then uses the already-stored, identity-verified **Bob** test grant
+to request a concrete inline change on Alice's PR. Alice's agent must push the
+change, answer Bob in the conversation, and explicitly resolve addressed
+threads. The operator reads thread state but never resolves a conversation,
+pushes a repair, or merges for the agent. Only after the current head is green
+and conversations are addressed does Bob genuinely approve that SHA.
+
+Results and screenshots are written under
+`docs/versions/evidence/e2e-m26/`. GitHub reads use a short cache and bounded
+waits. An ordinary successful merge is not recorded as uncertain-response S9
+evidence. This targeted proof supplements, rather than replaces, the independent
+full user-scenario retest.

@@ -643,7 +643,7 @@ export function createLiveGitHubAdapter(
     const graphRate = graphData !== undefined && isRecord(graphData.rateLimit) ? graphData.rateLimit : undefined;
     charge.cost = res.status === 304 ? 0
       : graphRate !== undefined && typeof graphRate.cost === "number" && Number.isFinite(graphRate.cost) && graphRate.cost >= 0
-        ? graphRate.cost : 1;
+        ? graphRate.cost : reservedCost;
     console.info(redactor.redactForLog(JSON.stringify({ event: "github.api", timestamp: new Date().toISOString(),
       author: params.authorLogin ?? null, caller: params.caller ?? "operation",
       method: params.method, endpoint: new URL(url).pathname, status: res.status,
@@ -734,12 +734,20 @@ export function createLiveGitHubAdapter(
     readonly headSha: string;
     readonly branch: string;
     readonly requestedTeams?: readonly { readonly slug?: string }[];
-  }): Promise<{ readonly unresolvedReviewThreads: number; readonly requestedReviewers: readonly string[] }> {
+  }): Promise<{
+    readonly unresolvedReviewThreads: number;
+    readonly requestedReviewers: readonly string[];
+    readonly reviewThreads: readonly import("./types.ts").PullRequestReviewThread[];
+    readonly resolvedThreadIds: readonly string[];
+  }> {
     const invalidObservation = () => new GitHubAdapterError(
-      "GitHub review observation failed or was incomplete. Retry before merging.",
+      "GitHub review observation failed or was incomplete (limit: 400 threads, 20 comments per thread). Retry before merging; inspect oversized conversations manually.",
       { statusCode: 502 },
     );
     let unresolvedReviewThreads = 0;
+    const reviewThreads: import("./types.ts").PullRequestReviewThread[] = [];
+    const resolvedThreadIds: string[] = [];
+    const seenThreadIds = new Set<string>();
     const requestedReviewers = new Set<string>();
     let threadsAfter: string | null = null;
     let reviewersAfter: string | null = null;
@@ -779,8 +787,14 @@ export function createLiveGitHubAdapter(
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
                   headRefOid headRefName
-                  reviewThreads(first: 100, after: $threadsAfter) {
-                    nodes { isResolved }
+                  reviewThreads(first: 20, after: $threadsAfter) {
+                    nodes {
+                      id isResolved isOutdated path line
+                      comments(first: 20) {
+                        nodes { id body author { login } diffHunk url }
+                        pageInfo { hasNextPage endCursor }
+                      }
+                    }
                     pageInfo { hasNextPage endCursor }
                   }
                   reviewRequests(first: 100, after: $reviewersAfter) {
@@ -813,10 +827,40 @@ export function createLiveGitHubAdapter(
         }
         if (!threadsDone) {
           const connection = pr.reviewThreads;
-          if (!isRecord(connection) || !Array.isArray(connection.nodes)) throw invalidObservation();
+          if (!isRecord(connection) || !Array.isArray(connection.nodes) || connection.nodes.length > 20) throw invalidObservation();
           for (const thread of connection.nodes) {
             if (!isRecord(thread) || typeof thread.isResolved !== "boolean") throw invalidObservation();
-            if (!thread.isResolved) unresolvedReviewThreads += 1;
+            if (typeof thread.id !== "string" || !thread.id || seenThreadIds.has(thread.id)) throw invalidObservation();
+            seenThreadIds.add(thread.id);
+            if (thread.isResolved) {
+              resolvedThreadIds.push(thread.id);
+              continue;
+            }
+            unresolvedReviewThreads += 1;
+            if (typeof thread.isOutdated !== "boolean" || typeof thread.path !== "string" ||
+              !(thread.line === null || (typeof thread.line === "number" && Number.isSafeInteger(thread.line) && thread.line > 0)) ||
+              !isRecord(thread.comments) || !Array.isArray(thread.comments.nodes) || !thread.comments.nodes.length ||
+              !isRecord(thread.comments.pageInfo) || thread.comments.pageInfo.hasNextPage !== false ||
+              thread.comments.nodes.length > 20) throw invalidObservation();
+            const comments = thread.comments.nodes.map((comment) => {
+              if (!isRecord(comment) || typeof comment.id !== "string" || !comment.id ||
+                !isRecord(comment.author) || typeof comment.author.login !== "string" || !comment.author.login ||
+                typeof comment.body !== "string" || typeof comment.diffHunk !== "string" || typeof comment.url !== "string") {
+                throw invalidObservation();
+              }
+              return {
+                id: redactor.redactForStorage(comment.id),
+                author: redactor.redactForStorage(comment.author.login),
+                body: redactor.redactForStorage(comment.body),
+                diffHunk: redactor.redactForStorage(comment.diffHunk),
+                url: redactor.redactForStorage(comment.url),
+              };
+            });
+            reviewThreads.push({
+              id: redactor.redactForStorage(thread.id), headSha: params.headSha, isResolved: false,
+              isOutdated: thread.isOutdated, path: redactor.redactForStorage(thread.path), line: thread.line,
+              comments,
+            });
           }
           threadsAfter = nextCursor(connection.pageInfo, seenThreadCursors);
           threadsDone = threadsAfter === null;
@@ -847,7 +891,7 @@ export function createLiveGitHubAdapter(
           reviewersDone = reviewersAfter === null;
         }
         if (threadsDone && reviewersDone) {
-          return { unresolvedReviewThreads, requestedReviewers: [...requestedReviewers] };
+          return { unresolvedReviewThreads, requestedReviewers: [...requestedReviewers], reviewThreads, resolvedThreadIds };
         }
       }
       throw invalidObservation();
@@ -950,6 +994,7 @@ export function createLiveGitHubAdapter(
       checksPassed: derived.checksPassed,
       reviewsApproved: derived.reviewsApproved,
       unresolvedReviewThreads: reviewObservation.unresolvedReviewThreads,
+      reviewThreads: reviewObservation.reviewThreads,
       branchProtectionSatisfied: derived.branchProtectionSatisfied,
       ...(derived.feedbackSummary !== undefined
         ? { feedbackSummary: derived.feedbackSummary }
@@ -960,7 +1005,109 @@ export function createLiveGitHubAdapter(
     return { obs, pr };
   }
 
+  async function observeInlineTarget(input: import("./types.ts").PullRequestReplyInput) {
+    const repo = assertValidRepo(input.repo);
+    const token = assertValidToken(input.githubToken, input.authorLogin);
+    if (!input.threadId || !/^[A-Za-z0-9_-]+$/.test(input.threadId) ||
+      !input.expectedHeadSha || !SHA_PATTERN.test(input.expectedHeadSha) || !input.branch ||
+      !input.authorLogin || !Number.isSafeInteger(input.prNumber) || input.prNumber < 1 ||
+      !/^[a-zA-Z0-9-]+$/.test(input.intentId)) {
+      throw new GitHubConflictError("Inline action requires a PR, thread, branch, expected head and original author.");
+    }
+    const response = await apiRequest<GitHubApiPullRequest>({
+      method: "GET", token, authorLogin: input.authorLogin,
+      urlOrPath: `/repos/${repo.full}/pulls/${input.prNumber}`,
+    });
+    const pr = response.data;
+    if (pr.number !== input.prNumber || pr.state !== "open" || pr.merged ||
+      pr.head?.sha?.toLowerCase() !== input.expectedHeadSha.toLowerCase() ||
+      pr.head?.ref !== input.branch || pr.user?.login?.toLowerCase() !== input.authorLogin.toLowerCase()) {
+      throw new GitHubConflictError("Inline action target changed or is not the original author's open PR. Refresh before continuing.");
+    }
+    const observation = await fetchReviewObservation({
+      owner: repo.owner, name: repo.name, prNumber: input.prNumber, token,
+      authorLogin: input.authorLogin, headSha: input.expectedHeadSha.toLowerCase(), branch: input.branch,
+      ...(pr.requested_teams !== undefined ? { requestedTeams: pr.requested_teams } : {}),
+    });
+    const thread = observation.reviewThreads.find((candidate) => candidate.id === input.threadId);
+    const resolved = observation.resolvedThreadIds.includes(input.threadId);
+    if (!thread && !resolved) throw new GitHubConflictError("Thread does not belong to the scoped PR.");
+    return { repo, token, thread, resolved };
+  }
+
+  async function findInlineReply(input: import("./types.ts").PullRequestReplyInput) {
+    const target = await observeInlineTarget(input);
+    // GitHub has no durable resolution request marker. A lost response cannot
+    // distinguish this action from a concurrent human resolution/reopen.
+    // Never replay it or claim attribution; recovery must block for inspection.
+    if (input.action === "resolve") {
+      throw new GitHubConflictError("Inline resolution outcome is unconfirmed. Inspect the conversation and journal before any further write; automatic replay is unsafe.");
+    }
+    if (!target.thread) throw new GitHubConflictError("Thread is already resolved; an unconfirmed reply cannot be safely reconciled.");
+    const marker = `<!-- archon-reply:${input.intentId} -->`;
+    const matches = target.thread.comments.filter((comment) => comment.body.includes(marker));
+    if (matches.length > 1) throw new GitHubConflictError("Multiple inline comments match this intent; reconcile manually.");
+    const comment = matches[0];
+    if (!comment) return null;
+    const expectedBody = `${redactor.redactForStorage(input.body.trim())}\n\n${marker}`;
+    if (comment.author.toLowerCase() !== input.authorLogin!.toLowerCase() || comment.body !== expectedBody) {
+      throw new GitHubConflictError("Inline reply marker has conflicting author or content; reconcile manually.");
+    }
+    return { threadId: input.threadId!, url: comment.url };
+  }
+
+  async function writeInlineReply(input: import("./types.ts").PullRequestReplyInput) {
+    const { token, thread, resolved } = await observeInlineTarget(input);
+    if (resolved || !thread) throw new GitHubConflictError("Conversation is already resolved; no inline mutation was sent.");
+    if (input.action !== "resolve") {
+      const marker = `<!-- archon-reply:${input.intentId} -->`;
+      if (thread.comments.some((comment) => comment.body.includes(marker))) {
+        throw new GitHubConflictError("Reply marker already exists; reconcile this intent before another write.");
+      }
+    }
+    const body = redactor.redactForStorage(input.body.trim());
+    if (input.action !== "resolve" && !body) throw new GitHubConflictError("An inline answer must not be empty.");
+    input.beforeWrite?.();
+    const response = await apiRequest<unknown>({
+      method: "POST", token, ...(input.authorLogin ? { authorLogin: input.authorLogin } : {}),
+      urlOrPath: apiBaseUrl.endsWith("/api/v3") ? `${apiBaseUrl.slice(0, -3)}/graphql` : "/graphql",
+      body: input.action === "resolve" ? {
+        query: `mutation ResolveInline($threadId: ID!, $intentId: String!) {
+          resolveReviewThread(input: {threadId: $threadId, clientMutationId: $intentId}) {
+            clientMutationId thread { id isResolved }
+          }
+        }`,
+        variables: { threadId: input.threadId, intentId: input.intentId },
+      } : {
+        query: `mutation ReplyInline($threadId: ID!, $intentId: String!, $body: String!) {
+          addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $threadId, clientMutationId: $intentId, body: $body}) {
+            clientMutationId comment { id url }
+          }
+        }`,
+        variables: { threadId: input.threadId, intentId: input.intentId, body: `${body}\n\n<!-- archon-reply:${input.intentId} -->` },
+      },
+    });
+    const data = response.data;
+    if (!isRecord(data) || (data.errors !== undefined && (!Array.isArray(data.errors) || data.errors.length)) ||
+      !isRecord(data.data)) throw new GitHubConflictError("Inline mutation outcome is unconfirmed; reconcile before further writes.");
+    if (input.action === "resolve") {
+      const result = data.data.resolveReviewThread;
+      if (!isRecord(result) || result.clientMutationId !== input.intentId || !isRecord(result.thread) ||
+        result.thread.id !== input.threadId || result.thread.isResolved !== true) {
+        throw new GitHubConflictError("Resolution outcome is unconfirmed; inspect the conversation before further writes.");
+      }
+      return { threadId: input.threadId!, resolved: true as const, url: thread.comments[0]!.url };
+    }
+    const result = data.data.addPullRequestReviewThreadReply;
+    if (!isRecord(result) || result.clientMutationId !== input.intentId || !isRecord(result.comment) ||
+      typeof result.comment.id !== "string" || typeof result.comment.url !== "string") {
+      throw new GitHubConflictError("Inline reply outcome is unconfirmed; reconcile before further writes.");
+    }
+    return { threadId: input.threadId!, url: redactor.redactForStorage(result.comment.url) };
+  }
+
   async function findPullRequestReply(input: import("./types.ts").PullRequestReplyInput) {
+    if (input.threadId !== undefined || input.action !== undefined) return findInlineReply(input);
     const repo = assertValidRepo(input.repo);
     const token = assertValidToken(input.githubToken, input.authorLogin);
     if (!Number.isSafeInteger(input.prNumber) || input.prNumber < 1 || !/^[a-zA-Z0-9-]+$/.test(input.intentId)) {
@@ -969,6 +1116,7 @@ export function createLiveGitHubAdapter(
     const marker = `<!-- archon-reply:${input.intentId} -->`;
     const matches: import("./types.ts").PullRequestReply[] = [];
     for (let page = 1; ; page += 1) {
+      if (page > MAX_PULL_LIST_PAGES) throw new GitHubConflictError("PR comment pagination exceeded the observation bound; reconcile manually.");
       const response = await apiRequest<unknown>({
         method: "GET", token,
         ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),
@@ -993,12 +1141,14 @@ export function createLiveGitHubAdapter(
     mode: "live",
     findPullRequestReply,
     async replyToPullRequest(input) {
+      if (input.threadId !== undefined || input.action !== undefined) return writeInlineReply(input);
       const existing = await findPullRequestReply(input);
       if (existing) return existing;
       const repo = assertValidRepo(input.repo);
       const token = assertValidToken(input.githubToken, input.authorLogin);
       const body = redactor.redactForStorage(input.body.trim());
       if (!body) throw new GitHubAdapterError("Reply body must not be empty.", { statusCode: 400 });
+      input.beforeWrite?.();
       const response = await apiRequest<unknown>({
         method: "POST", token,
         ...(input.authorLogin !== undefined ? { authorLogin: input.authorLogin } : {}),

@@ -8,6 +8,31 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 ## Current v2.1 candidate — live acceptance still required
 
+M-26 addresses the remaining independent S8 failure on `6c14b43`: green CI
+and genuine approval waited indefinitely on an unread inline Copilot thread.
+Unresolved feedback now reaches a deduplicated, original-author repair
+continuation. Inline answers and explicit single-thread resolution have
+separate durable effects; resolution requires a confirmed answer and never
+supplies approval. Unknown resolution outcomes block instead of replaying.
+The same three-repair budget, quota limits and fresh-head merge guards remain.
+
+Local M-26 checks: typecheck, 64 targeted tests, 173 offline passes with one
+Linux-only skip, and 12 disposable headless Edge journeys. Ubuntu Node 24.24.0
+passes typecheck and all 174 offline tests. A newly created, subsequently
+dropped `c3_` PostgreSQL database passes the focused
+`ubuntu-pg-check.ts --inline-round-trip` check: consumed feedback, queued
+repair context, confirmed reply/resolution and uncertain resolution records
+survive independent pools; legacy optional fields remain loadable. The older
+full PostgreSQL harness stopped earlier on its second-prompt FIFO expectation
+(`queued` rather than `waiting`); no full-harness pass is claimed.
+A fresh live S8 run that actually fails CI before repairing the same PR
+is still pending at this source checkpoint.
+Independent simplification review was not performed; unavailable reviewer
+model identity is not evidence of a product failure or a completed review.
+The latest independent report passed S1-S3, S5-S7, S8B, S9, U1-U4 and R1;
+S4 still requires human grant revocation. None of those results proves the
+new inline path.
+
 The independent Edge retest of the `19:07:56Z` deployment passed scenarios 1, 2, 3, 5, 6, 7 and 9; scenario 4 remains human-gated. S8/S8B failed: the SDK hid rejected merges behind generic errors, the agent blocked before yielding to the existing repair scheduler, and a container-created commit used Copilot rather than Alice as its primary author. PRs were present in PostgreSQL despite a stale browser count. A fresh Edge probe reproduced the HTTP/1.1 connection ceiling: five of eight additional SSE streams opened, three remained connecting, alongside the page's original stream.
 
 The resumed candidate returns explicit redacted SDK tool failures, exposes an author/attempt-scoped PR-status read, instructs the agent to yield after opening or repairing a PR, and corrects original-author attribution on unpublished container commits without force-pushing or changing their files. Waiting PRs take priority over background observations under the same 20-second spacing and 900-cost/hour bound. HTTPS now multiplexes SSE over HTTP/2 with HTTP/1.1 fallback. Normal deployment no longer imports the historical lost-merge-response fault injector.

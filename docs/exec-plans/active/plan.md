@@ -1,6 +1,6 @@
 # Archon-Lite v2.1 requirement-closure implementation plan
 
-Status: current implementation verified; remaining work paused by the user
+Priority exception to the pause below: parent approved and released [M-26](#m-26--s8-inline-review-repair-code-feature) source work only. All other holds remain.
 
 ## Arena pause
 
@@ -143,6 +143,7 @@ flowchart LR
   end
   subgraph Delivery[Quota delivery]
     M23[M-23]
+    M26[M-26]
   end
   subgraph Isolation[Scenario repository]
     M24[M-24]
@@ -235,6 +236,67 @@ and `npm run typecheck` prove default/override selection and reject malformed
 targets offline. §6 2, 7–9 prerequisites only (C-02/04/06/08, A-06/08/09);
 leave product attribution to DELIVERY-EVIDENCE.
 
+#### M-26 — S8 inline review repair (code-feature)
+
+**Status:** Ready — parent (delegated user proxy) approved and released the
+full source assignment to code-feature. Serialize overlapping edits.
+No live access, deployment or publication by worker.
+
+**Depends on:** None. The only required input is the integrated, tested
+quota-safe runtime at `6c14b434219ffa0895e5743d79104ba946905a02`, already
+present in the current source. No milestone acceptance, setup or publication
+is required to fix the defect preventing live S8 completion.
+
+**Owns:** `src/github/`, `src/sessions/{index,types,postgres-backend}.ts`,
+`src/agent-tools/{index,types}.ts`, `src/copilot-adapter/index.ts`,
+`test/core/{github-live,github-pr,agent-tools,copilot-adapter}.test.ts`,
+`test/helpers/{memory-github-backend,copilot-fixtures}.ts` for this path only.
+
+**Work:** First reproduce #1 offline with existing GitHub HTTP and SDK
+fixtures. Verified by inspection: C-08 counts `isResolved` only; C-02 waits
+on `open` before repair. Apply [Flows 4 and 7](../../design-docs/design.md#4-live-pr-lifecycle-reconciliation-repair-budget-and-sha-pinned-merge):
+
+- Extend existing paginated observations with bounded C-07-redacted unresolved
+  thread IDs, comment identity, author, location and text bound to the observed
+  PR head. Keep incomplete observations fail-closed, existing priority polling,
+  quota/backoff and OAuth scopes (no `read:org` or new polling loop).
+- Route actionable feedback, including bot `COMMENTED`, through C-02's durable
+  same-PR repair path to the original author's C-03 continuation as untrusted
+  context, not authority or a review decision. Deduplicate unchanged feedback
+  across polls, pushes, own replies and recovery; share the three attempts
+  with CI and requested changes. Block unresolvable/out-of-scope requirements
+  with a next action.
+- Extend C-06 `github.replyToPullRequest` with explicit single-thread actions
+  on create/resume. Allow a contextual inline answer without a commit and
+  explicit resolution only of the addressed conversation. One C-08 mutation
+  per action; fence each by active attempt, original author, run-owned repo,
+  PR, branch, fresh head and thread membership. Journal intent/outcome in
+  C-02 separately per effect; bind retries to scope, action and payload.
+  Never bulk-resolve on push, approve, dismiss reviews or relax merge guards.
+
+**Done when:** For target §6 S8/S9 (INV-3/4/5/8; A-05/06/07/09), isolated
+Windows Node 24 worktree root passes `npm run typecheck`,
+`node --test test/core/github-live.test.ts test/core/agent-tools.test.ts test/core/github-pr.test.ts test/core/copilot-adapter.test.ts`,
+`npm test` and all 12 `npm run test:e2e` journeys (exclusive 127.0.0.1:4301,
+`/login` ready; dispose fresh Edge profiles, server and worktrees even on failure).
+Use the existing offline doubles and real component path to prove:
+
+- Green CI + genuine approval + one unresolved Copilot `COMMENTED` queues
+  one repair with safe context. Explain why the requested 60-second test stays,
+  reply and explicitly resolve; only fresh clean checks, real required approval,
+  zero unresolved threads and permitting branch rules allow squash merge at
+  `expectedHeadSha`. Resolution alone never supplies approval.
+- Duplicate feedback, throttling and manual approval waits cost no further
+  attempts. Preserve CI/review regressions, third-pass approval then merge,
+  fourth distinct repair blocked, moved-head rejection and lost-merge recovery.
+- Foreign PR/thread, changed branch/head, stale attempt or conflicting retry
+  cannot mutate. Simulate response loss separately for reply and resolution:
+  reconcile remotely before further writes, never duplicate a confirmed effect
+  and block ambiguity across restart. No secret reaches storage, logs or model.
+
+Live grant support and acceptance remain unverified: parent alone verifies
+Linux/live S8/S9 after the independent tester releases the frozen build.
+
 ### Progress log — v2.1 extension
 
 - 2026-12-21 — USER PAUSE — Final Windows typecheck, 151 passing offline tests
@@ -253,6 +315,10 @@ leave product attribution to DELIVERY-EVIDENCE.
   verifies Bob identity, stored-grant acceptance and write access without new
   sign-in. Parent reports public empty repo; no repeat invitation. Shared #46
   rerun retained old SHA and failed c5 branch assertion; not a c3 fixture gate.
+- 2026-12-21 — PLAN UPDATED IN PLACE — M-26 targets existing S8/S9 only.
+  Parent reports `dunalduck0/archon-lite-arena-c3#1` at `befbcaa1848b709267ba38346a2599704d732ecf`
+  green and approved but blocked by one inline conversation on frozen `6c14b434`
+  (source `1b1a237b` adds fixture evidence only). No live acceptance claimed.
 
 **Goal:** Deliver the [v1.3 design](../../design-docs/design.md): eliminate all stand-ins and in-memory DB fallbacks from `src/` (enforced by `A-01-NO-STANDIN`), tighten `A-01-DB-BOUNDARY` so `github` has zero `pg` imports, separate and independently verify GitHub vs Copilot credentials, and implement host-capacity concurrency, checksummed backup/restore with reconciliation, and isolation-failure suspension.
 
@@ -720,3 +786,25 @@ Extend shared journeys with live prompts and observable outcomes, not fixture ma
 - BLOCKER: M-19 simplification review blocked — runtime model identities of all material authors and an independently selectable reviewer family are unavailable; no review or planning agents dispatched. Parent integration, live Edge evidence, exact-SHA Linux CI and delivery remain pending.
 - 2026-12-21 M-22 BLOCKED — assignment establishment stopped before implementation: supplied checkout is shared with concurrent parent changes, including pre-existing modifications to the assigned runner; no isolated assignment baseline is available. Observed HEAD ba00076c11164958e41edd327bda44bc7d0de765 on dunalduck0-arena-c3-neon. Read-only SSH inspection confirmed host UID/GID 1001 and no setfacl on PATH; Docker mapping and alternative permission approaches remain untested. No runner/test changes, containers, Git mutations, publication or server changes.
 - BLOCKER: M-22 isolated execution — provide an isolated worktree containing the intended parent runner baseline and exclusive assignment before implementation. Focused tests, typecheck and real rootless permission/isolation probe have not run; no implementation or completion claimed.
+- 2026-12-21 M-26 BLOCKED — approved assignment read on dunalduck0-arena-c3-neon at 1b1a237bc720335071b9b31279b8a195a06244f7. Prerequisite M-20 is described as integrated and verified, but its owning progress log ends in BLOCKED with no later DONE or PLANNER RESOLVED entry. No implementation, tests, network calls, commits or publication performed; existing plan edits and unrelated draft preserved.
+- BLOCKER: M-26 prerequisite record — reconcile M-20's historical integration-verification blocker with the recorded parent integration evidence, append its prerequisite completion and explicit planner resolution, and release M-26 against that reconciled owning log. This is a prerequisite-record conflict, not a newly identified product design blocker.
+- 2026-12-21 — PLAN UPDATED IN PLACE — M-26 PLANNER RESOLVED — Removed the
+  incorrect M-20 prerequisite from the entry and DAG. M-26 source work is
+  Ready and unblocked: parent (delegated user proxy) approved and released
+  the full entry. Parent reports the baseline above passed Windows (155 pass,
+  one Linux-only skip), Ubuntu (156/156) and 12 Edge journeys. Deployed
+  manual-review repair ran as Alice; S8B repaired three times and blocked
+  the fourth. Inline S8 remains broken. No change to M-20 history or claim
+  of human/live completion. Deployment and live acceptance remain gated on
+  the independent tester releasing the frozen server.
+- 2026-12-21 M-26 STARTED — dunalduck0-arena-c3-neon; pre-change HEAD 1b1a237bc720335071b9b31279b8a195a06244f7 (runtime 6c14b434219ffa0895e5743d79104ba946905a02). Local Node 26.13.0: npm run typecheck pass; four assigned focused suites 46/46 pass. Parent-owned plan/evidence and unrelated draft preserved. No network, publication or service operations authorized.
+- 2026-12-21 M-26 RED — focused offline observation failed because reviewThreads was undefined; the inline-only session regression timed out awaiting its second invocation while the PR stayed open. The SDK regression exposed the missing inline tool arguments. Tests now exercise a real current-head successful c3-node-tests check, genuine approval, bot COMMENTED context, contextual answer and separate explicit resolution without another push.
+- DECISION: M-26 — Extend the existing reply tool, retaining 18 public tools. Public threadAction=reply/resolve preserves the global prohibition on model-specified generic action/control fields. Resolve requires a confirmed inline answer on the same run/repository/PR/branch/thread/head. Every effect has a separate durable request ID, payload fingerprint, dispatch claim and outcome; a confirmed retry returns the saved result, while a pending retry only observes remotely.
+- DECISION: M-26 — GitHub resolution has no durable per-request marker. After response loss, observe scoped head/thread state but block attribution/replay as ambiguous, even if currently resolved. Never report success based solely on isResolved. Reply response loss reconciles only an exact same-thread marker, original-author login and redacted payload; missing/conflicting observations remain pending and block subsequent writes across recovery.
+- DECISION: M-26 — Bound observations to 20 pages of 20 threads and 20 comments per unresolved thread, with incomplete pagination failing closed and manual-inspection guidance. No read:org query or new polling loop. Preserve 900-cost author budgets, 20-second poll scheduling, ETags and backoff; GraphQL responses without actual cost retain their conservative reserved cost rather than silently charging one.
+- DECISION: M-26 — Persist consumed external-comment identities/content hashes independently of head, diff context and author replies, plus pending repair context in existing safety_json (no schema migration). Atomically save the repair count, consumption and queued context before dispatch. CI/review/inline feedback share the existing three repairs; fourth distinct inline feedback blocks without inventing a REQUEST_CHANGES review.
+- DECISION: harness suggestion — SDK error classification can obscure assertion failures containing authorization-related text. The inline SDK fixture retains the actual unexpected tool result before the adapter classifies the failure; retain this focused diagnostic pattern in future asynchronous SDK regressions.
+- 2026-12-21 M-26 LOCAL VERIFICATION — C-02/03/06/07/08, A-05/06/07/09, target S8/S9: npm run typecheck pass; node --test test/core/github-live.test.ts test/core/agent-tools.test.ts test/core/github-pr.test.ts test/core/copilot-adapter.test.ts 64/64 pass; npm test 173 pass / one existing Linux-only skip (174 total, architecture and structural fixtures included); npm run test:e2e 12/12 real local Edge journeys pass. Final full candidate rerun after green-CI/inline-cap assertions also passed all these commands. git diff --check pass. No local :4301 listener remained after Edge cleanup. Tests cover foreign PR/thread, changed branch/head/author, incomplete observation, active-attempt Stop fence, unchanged feedback through recovery, fourth distinct feedback, reply reconciliation and ambiguous resolution recovery. Windows Node 26.13.0 only; no Ubuntu/live scripts or network calls to GitHub.
+- 2026-12-21 M-26 BLOCKED — implementation is locally verified and intentionally uncommitted for parent review/publication. No technical design blocker identified. Required independent simplification cannot be dispatched because actual runtime model identities of all material authors and a selectable different-family reviewer cannot be established. No review agent dispatched and no DONE/closure claimed. Parent-owned evidence 33 and unrelated prepare-isolated-live-proof.sh remain untouched; target/design documents unchanged.
+- BLOCKER: simplification review blocked — M-26 author/reviewer runtime model identities are unavailable, so an independent different-family simplification review cannot be verified. Linux CI on the eventual reviewed implementation SHA and live grant/S8/S9 acceptance also remain unverified and parent-owned; local gates do not substitute for them.
+- 2026-12-21 M-26 HANDOFF CHECK — final npm run typecheck passes with the parent's concurrent test/e2e/live-scenario-screenshots.ts edit present. That helper, evidence 33 and the unrelated draft were not edited by this worker. No live proof was run; parent retains publication/deployment and Linux/live verification ownership.

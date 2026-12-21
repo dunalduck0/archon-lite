@@ -83,7 +83,7 @@ interface RunRow {
   completed_at: Date | string | null;
   position: number;
   queue_order: number | null;
-  safety_json: Pick<PersistedRunRecord, "githubWrites" | "lastConfirmedStep" | "recoveryPending" | "waitingMessage"> | null;
+  safety_json: Pick<PersistedRunRecord, "githubWrites" | "lastConfirmedStep" | "recoveryPending" | "waitingMessage" | "consumedPrFeedbackKeys" | "pendingPrRepairContext"> | null;
 }
 
 interface PullRequestRow {
@@ -693,6 +693,8 @@ export function createPostgresSessionPersistence(databaseUrl: string): SessionPe
               run.queueOrder ?? null,
               JSON.stringify({
                 githubWrites: run.githubWrites,
+                consumedPrFeedbackKeys: run.consumedPrFeedbackKeys,
+                pendingPrRepairContext: run.pendingPrRepairContext,
                 lastConfirmedStep: run.lastConfirmedStep,
                 recoveryPending: run.recoveryPending,
                 waitingMessage: run.waitingMessage,

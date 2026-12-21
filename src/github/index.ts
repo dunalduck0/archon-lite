@@ -14,6 +14,9 @@ import {
   runGitCommand,
 } from "./live-backend.ts";
 import type {
+  PullRequestReply,
+  PullRequestReplyInput,
+  PullRequestReviewThread,
   FindPullRequestByIntentContext,
   GetPullRequestStatusInput,
   GitHubAdapter,
@@ -51,6 +54,9 @@ export {
   runGitCommand,
 };
 export type {
+  PullRequestReply,
+  PullRequestReplyInput,
+  PullRequestReviewThread,
   FindPullRequestByIntentContext,
   GetPullRequestStatusInput,
   GitHubAdapter,

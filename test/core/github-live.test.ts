@@ -184,7 +184,7 @@ test("C-08 PR replies reconcile a lost response by paginated intent marker witho
 function reviewObservationResponse(
   headSha: string,
   branch: string,
-  threads: readonly { isResolved: boolean }[] = [],
+  threads: readonly ({ isResolved: boolean } & Record<string, unknown>)[] = [],
   threadPageInfo: { hasNextPage: boolean; endCursor: string | null } = { hasNextPage: false, endCursor: null },
   reviewers: readonly unknown[] = [],
   reviewerPageInfo: { hasNextPage: boolean; endCursor: string | null } = { hasNextPage: false, endCursor: null },
@@ -195,13 +195,166 @@ function reviewObservationResponse(
         pullRequest: {
           headRefOid: headSha,
           headRefName: branch,
-          reviewThreads: { nodes: threads, pageInfo: threadPageInfo },
+          reviewThreads: { nodes: threads.map((thread, index) => ({
+            id: `thread-${threadPageInfo.endCursor ?? "last"}-${index}`, isOutdated: false,
+            path: "sum.js", line: 1,
+            comments: { nodes: [{ id: `comment-${index}`, author: { login: "reviewer" },
+              body: "Please repair", diffHunk: "@@ fixture @@", url: "https://github.com/owner/repo/pull/1" }],
+              pageInfo: { hasNextPage: false, endCursor: null } },
+            ...thread,
+          })), pageInfo: threadPageInfo },
           reviewRequests: { nodes: reviewers, pageInfo: reviewerPageInfo },
         },
       },
     },
   });
 }
+
+test("M-26 observes redacted COMMENTED inline context on the approved but conversation-blocked head", async () => {
+  const headSha = "a".repeat(40);
+  const thread = {
+    id: "PRRT_fixture", isResolved: false, isOutdated: false, path: "edge/sum.test.js", line: 6,
+    comments: {
+      nodes: [{ id: "PRRC_fixture", databaseId: 7, author: { login: "copilot-pull-request-reviewer" },
+        body: "Remove the 60-second placeholder. password=synthetic-secret-value",
+        diffHunk: "@@ +6 @@\n+ await new Promise(r => setTimeout(r, 60000));", url: "https://github.com/acme/repo/pull/1#discussion_r7" }],
+      pageInfo: { hasNextPage: false, endCursor: null },
+    },
+  };
+  const github = createLiveGitHubAdapter({ fetchImpl: async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/graphql") return reviewObservationResponse(headSha, "feature", [thread]);
+    if (url.pathname.endsWith("/check-runs")) return jsonResponse({ check_runs: [
+      { id: 1, name: "c3-node-tests", head_sha: headSha, status: "completed", conclusion: "success" },
+    ] });
+    if (url.pathname.endsWith("/status")) return jsonResponse({ statuses: [] });
+    if (url.pathname.endsWith("/reviews")) return jsonResponse([
+      { id: 1, state: "APPROVED", user: { login: "human" } },
+      { id: 2, state: "COMMENTED", user: { login: "copilot-pull-request-reviewer" } },
+    ]);
+    return jsonResponse({ number: 1, title: "Slow test", state: "open", mergeable_state: "blocked",
+      html_url: "https://github.com/acme/repo/pull/1", head: { sha: headSha, ref: "feature" } });
+  } });
+  try {
+    const obs = await github.getPullRequestStatus({ repo: "acme/repo", prNumber: 1, githubToken: "alice-token" });
+    assert.equal(obs.status, "open", "inline feedback must not fabricate a REQUEST_CHANGES review");
+    assert.equal(obs.reviewsApproved, true);
+    assert.equal(obs.checksPassed, true);
+    assert.equal(obs.ciStatus, "passing");
+    assert.equal(obs.unresolvedReviewThreads, 1);
+    assert.deepEqual(obs.reviewThreads, [{ ...thread, headSha,
+      comments: thread.comments.nodes.map((comment) => ({ id: comment.id, author: comment.author.login,
+        body: "Remove the 60-second placeholder. [REDACTED]", diffHunk: comment.diffHunk, url: comment.url })) }]);
+  } finally { await github.dispose(); }
+});
+
+function inlineApiFixture() {
+  const state = {
+    headSha: "a".repeat(40), branch: "feature", author: "alice", resolved: false,
+    comments: [{ id: "review", author: { login: "copilot-pull-request-reviewer" }, body: "Remove the slow test",
+      diffHunk: "+ await setTimeout(60000)", url: "https://github.com/acme/repo/pull/1#discussion_r7" }],
+    mutations: [] as string[], loseReply: false, loseResolution: false,
+    incomplete: false, movedGraphqlHead: false, beforeObservation: () => {},
+  };
+  const github = createLiveGitHubAdapter({ fetchImpl: async (input, init) => {
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer alice-token");
+    const url = new URL(String(input));
+    if (url.pathname !== "/graphql") return jsonResponse({
+      number: 1, title: "Slow test", state: "open", merged: false, mergeable_state: "blocked",
+      html_url: "https://github.com/acme/repo/pull/1",
+      head: { sha: state.headSha, ref: state.branch }, user: { login: state.author },
+    });
+    const request = JSON.parse(String(init?.body)) as {
+      query: string; variables: { intentId: string; threadId: string; body: string };
+    };
+    if (request.query.includes("mutation ReplyInline")) {
+      state.mutations.push("reply");
+      assert.equal(request.variables.threadId, "thread-1");
+      assert.ok(!request.variables.body.includes("synthetic-secret-value"));
+      state.comments.push({ id: `reply-${state.mutations.length}`, author: { login: "alice" },
+        body: request.variables.body, diffHunk: "", url: "https://github.com/acme/repo/pull/1#discussion_r8" });
+      if (state.loseReply) throw new TypeError("Reply response lost");
+      return jsonResponse({ data: { addPullRequestReviewThreadReply: { clientMutationId: request.variables.intentId,
+        comment: { id: "reply-1", url: state.comments.at(-1)!.url } } } });
+    }
+    if (request.query.includes("mutation ResolveInline")) {
+      state.mutations.push("resolve");
+      assert.equal(request.variables.threadId, "thread-1");
+      state.resolved = true;
+      if (state.loseResolution) throw new TypeError("Resolution response lost");
+      return jsonResponse({ data: { resolveReviewThread: { clientMutationId: request.variables.intentId,
+        thread: { id: "thread-1", isResolved: true } } } });
+    }
+    state.beforeObservation();
+    return reviewObservationResponse(state.movedGraphqlHead ? "b".repeat(40) : state.headSha, state.branch, [{
+      id: "thread-1", isResolved: state.resolved, isOutdated: false, path: "sum.test.js", line: 6,
+      comments: { nodes: state.comments, pageInfo: { hasNextPage: state.incomplete, endCursor: null } },
+    }]);
+  } });
+  const input = {
+    repo: "acme/repo", prNumber: 1, branch: "feature", expectedHeadSha: state.headSha,
+    authorLogin: "alice", githubToken: "alice-token", threadId: "thread-1",
+    action: "reply" as const, intentId: "answer-test",
+    body: "The user intentionally requested this slow test. password=synthetic-secret-value",
+  };
+  return { github, state, input };
+}
+
+test("M-26 inline actions reject foreign threads, changed head/branch/author, incomplete context and stale attempts before mutation", async (t) => {
+  for (const scenario of ["thread", "head", "branch", "author", "graphql-head", "incomplete", "attempt", "resolved"] as const) {
+    await t.test(scenario, async () => {
+      const { github, state, input } = inlineApiFixture();
+      try {
+        let target = { ...input };
+        if (scenario === "thread") target = { ...input, threadId: "foreign-thread" };
+        if (scenario === "head") state.headSha = "b".repeat(40);
+        if (scenario === "branch") state.branch = "other-branch";
+        if (scenario === "author") state.author = "bob";
+        if (scenario === "graphql-head") state.movedGraphqlHead = true;
+        if (scenario === "incomplete") state.incomplete = true;
+        if (scenario === "resolved") state.resolved = true;
+        await assert.rejects(github.replyToPullRequest!({ ...target, beforeWrite: () => {
+          if (scenario === "attempt") throw new Error("Stale active-attempt fence");
+        } }));
+        await assert.rejects(github.replyToPullRequest!({ ...target, action: "resolve", body: "", beforeWrite: () => {
+          if (scenario === "attempt") throw new Error("Stale active-attempt fence");
+        } }));
+        assert.deepEqual(state.mutations, []);
+      } finally { await github.dispose(); }
+    });
+  }
+});
+
+test("M-26 response-lost inline replies reconcile by exact thread, marker, author and redacted payload, never another effect", async () => {
+  const { github, state, input } = inlineApiFixture();
+  try {
+    state.loseReply = true;
+    await assert.rejects(github.replyToPullRequest!(input), /response lost/);
+    const reply = await github.findPullRequestReply!(input);
+    assert.equal(reply?.threadId, "thread-1");
+    assert.deepEqual(state.mutations, ["reply"]);
+    await assert.rejects(github.findPullRequestReply!({ ...input, body: "Conflicting content" }), /conflicting/);
+    state.comments.at(-1)!.author.login = "bob";
+    await assert.rejects(github.findPullRequestReply!(input), /conflicting/);
+    state.comments.at(-1)!.author.login = "alice";
+    state.comments.push({ ...state.comments.at(-1)!, id: "duplicate" });
+    await assert.rejects(github.findPullRequestReply!(input), /Multiple/);
+    assert.deepEqual(state.mutations, ["reply"]);
+  } finally { await github.dispose(); }
+});
+
+test("M-26 response-lost resolution remains ambiguous and already-resolved retries never mutate or fabricate approval", async () => {
+  const { github, state, input } = inlineApiFixture();
+  try {
+    state.loseResolution = true;
+    const resolution = { ...input, action: "resolve" as const, intentId: "resolve-test", body: "" };
+    await assert.rejects(github.replyToPullRequest!(resolution), /response lost/);
+    assert.equal(state.resolved, true);
+    await assert.rejects(github.findPullRequestReply!(resolution), /unconfirmed/);
+    await assert.rejects(github.replyToPullRequest!(resolution), /already resolved/);
+    assert.deepEqual(state.mutations, ["resolve"]);
+  } finally { await github.dispose(); }
+});
 
 async function createTempBareRepo(
   baseDir: string,

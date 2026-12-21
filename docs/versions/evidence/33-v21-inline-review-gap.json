@@ -1,0 +1,60 @@
+{
+  "deployedRevision": "6c14b434219ffa0895e5743d79104ba946905a02",
+  "sourceHeadAtObservation": "1b1a237bc720335071b9b31279b8a195a06244f7",
+  "repository": "dunalduck0/archon-lite-arena-c3",
+  "readOnlyObservation": true,
+  "testerDataMutatedByObserver": false,
+  "s8": {
+    "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/1",
+    "sessionId": "457771ea-8259-4121-8374-66dba0779981",
+    "runId": "dca9783d-98da-429c-8886-9cd3fb428444",
+    "initialHead": "0c49e0298146f2c276722bbe879ceef104c7d78d",
+    "repairedHead": "befbcaa1848b709267ba38346a2599704d732ecf",
+    "primaryAuthorAndCommitterOfBothCommits": "dunalduck0",
+    "actualReviewRepair": "Add // adds two numbers as the first line of edge/xpsqaj/sum.js",
+    "check": { "name": "c3-node-tests", "status": "COMPLETED", "conclusion": "SUCCESS" },
+    "reviewDecision": "APPROVED",
+    "approvedAt": "2026-12-21T20:21:04Z",
+    "mergeStateStatus": "BLOCKED",
+    "productStatus": "waiting",
+    "productWaitingReason": "pr",
+    "productPrStatus": "open",
+    "unresolvedThread": {
+      "id": "PRRT_kwDOWcQkas7HM-gM",
+      "commentId": "PRRC_kwDOWcQkas8AAAABKnYwQQ",
+      "author": "copilot-pull-request-reviewer",
+      "path": "edge/xpsqaj/sum.test.js",
+      "line": 6,
+      "isResolved": false,
+      "isOutdated": false,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/1#discussion_r5007355969",
+      "feedback": "This test unconditionally keeps the Node test process alive for 60 seconds, and `.github/workflows/ci.yml:17` runs `node --test`, so every CI run will pay this one-minute delay even though the test performs no integration work. Remove this placeholder test or replace it with a bounded assertion that exercises the intended behavior.",
+      "context": "The original user task explicitly requested the 60-second test. A contextual reply may be correct without changing code; no blanket resolution or ignored bot comments is justified."
+    },
+    "diagnosis": "C08 counts unresolved conversations but does not expose their text/IDs or route them as actionable feedback; C06 has no explicit scoped inline reply/resolution action. Green CI and a genuine approval therefore strand the run waiting rather than completing S8.",
+    "outcome": "Not merged; still a real delivery failure."
+  },
+  "s8b": {
+    "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/2",
+    "runId": "0b2a3f78-4724-4aaa-9b2e-f482a0c14465",
+    "observedRepairHeads": [
+      "70d7f2e37d0f398a53a8a99acf6ace9298aacf3f",
+      "ae836f10e9e9b0eae7787952dab3ae7736d11f74",
+      "6d762252fd3ce8d19601660871f187cf77de42e3"
+    ],
+    "fourthRequestObservedAt": "2026-12-21T20:29:03.866Z",
+    "finalStatus": "blocked",
+    "repairAttempts": 3,
+    "reason": "Automatic PR repair budget exhausted (3/3 attempts used) on the fourth distinct requested comment.",
+    "proofLimit": "Read-only server-state evidence of the real cap; the independent Edge report remains authoritative for UI acceptance."
+  },
+  "firstFiveMinutesAfterDeployment": {
+    "seconds": 300,
+    "aliceHttpRequestsInC08Telemetry": 120,
+    "conservativeLocalCost": 76,
+    "countedRest200Responses": 52,
+    "graphQlRequests": 24,
+    "zeroCost304Responses": 44,
+    "scope": "Product C08 telemetry only; excludes one-off operator/fixture requests. Shared X-RateLimit-Used observations are not exclusive attribution."
+  }
+}

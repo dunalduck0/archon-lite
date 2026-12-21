@@ -21,6 +21,7 @@ import {
   GitHubNotFoundError,
   GitHubRateLimitError,
   createGitHubAdapter,
+  createLiveGitHubAdapter,
   resolveGitHubConfigFromEnv,
 } from "../../src/github/index.ts";
 import { createIdentityStore } from "../../src/identity/index.ts";
@@ -182,6 +183,335 @@ test("SDK PR handoff preserves merge errors, reads scoped review feedback, repai
   } finally {
     await sessions.dispose(); await adapter.dispose(); await memory.dispose(); await identity.dispose(); await github.dispose();
   }
+});
+
+test("M-26 SDK answers an intentional slow test and explicitly resolves only its thread without a commit, then merges", async () => {
+  const identity = await createTestIdentity();
+  const base = createStandinGitHubAdapter();
+  const headSha = "a".repeat(40);
+  let resolved = false;
+  let merged = false;
+  let approved = true;
+  let inlineReplies = 0;
+  let resolutions = 0;
+  let pushes = 0;
+  let replyBody = "";
+  const live = createLiveGitHubAdapter({ fetchImpl: async (input, init) => {
+    assert.equal(new Headers(init?.headers).get("authorization"), "Bearer alice-github-token");
+    const url = new URL(String(input));
+    const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+    if (url.pathname === "/graphql") {
+      const request = JSON.parse(String(init?.body)) as { query: string; variables: { intentId?: string; threadId?: string; body?: string } };
+      if (request.query.includes("mutation ReplyInline")) {
+        inlineReplies++;
+        replyBody = request.variables.body!;
+        return json({ data: { addPullRequestReviewThreadReply: { clientMutationId: request.variables.intentId,
+          comment: { id: "our-answer", url: "https://github.com/acme/inline/pull/1#discussion_r8" } } } });
+      }
+      if (request.query.includes("mutation ResolveInline")) {
+        resolutions++;
+        assert.match(replyBody, /intentionally requested/);
+        assert.equal(request.variables.threadId, "thread-1");
+        resolved = true;
+        return json({ data: { resolveReviewThread: { clientMutationId: request.variables.intentId,
+          thread: { id: "thread-1", isResolved: true } } } });
+      }
+      return json({ data: { repository: { pullRequest: {
+        headRefOid: headSha, headRefName: "feature",
+        reviewThreads: { nodes: [{ id: "thread-1", isResolved: resolved, isOutdated: false, path: "sum.test.js", line: 6,
+          comments: { nodes: [
+            { id: "review-comment", author: { login: "copilot-pull-request-reviewer" }, body: "Remove the 60-second test. password=synthetic-secret-value",
+              diffHunk: "+ await setTimeout(60000)", url: "https://github.com/acme/inline/pull/1#discussion_r7" },
+            ...(replyBody ? [{ id: "our-answer", author: { login: "alice" }, body: replyBody, diffHunk: "", url: "https://github.com/acme/inline/pull/1#discussion_r8" }] : []),
+          ], pageInfo: { hasNextPage: false, endCursor: null } } }],
+          pageInfo: { hasNextPage: false, endCursor: null } },
+        reviewRequests: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
+      } } } });
+    }
+    if (url.pathname.endsWith("/check-runs")) return json({ check_runs: [
+      { id: 1, name: "c3-node-tests", head_sha: headSha, status: "completed", conclusion: "success" },
+    ] });
+    if (url.pathname.endsWith("/status")) return json({ statuses: [] });
+    if (url.pathname.endsWith("/reviews")) return json(approved ? [{ id: 1, state: "APPROVED", user: { login: "human" } }] : []);
+    if (init?.method === "PUT") {
+      assert.equal(resolved, true);
+      assert.equal(approved, true);
+      assert.deepEqual(JSON.parse(String(init.body)), { sha: headSha, merge_method: "squash" });
+      merged = true;
+      return json({ merged: true, sha: headSha });
+    }
+    return json({ number: 1, title: "Slow test", state: merged ? "closed" : "open", merged,
+      mergeable_state: resolved && approved ? "clean" : "blocked", html_url: "https://github.com/acme/inline/pull/1",
+      head: { sha: headSha, ref: "feature" }, base: { ref: "main" }, user: { login: "alice" } });
+  } });
+  const github = { ...live,
+    async pushBranch(input: Parameters<typeof base.pushBranch>[0]) { pushes++; return base.pushBranch(input); },
+    openPullRequest: base.openPullRequest,
+    findPullRequestByIntent: base.findPullRequestByIntent,
+  };
+  let turns = 0;
+  let inlineToolFailure = "";
+  function sdkSession(config: SessionConfig | ResumeSessionConfig) {
+    return { sessionId: "sdk-inline", on() { return () => {}; },
+      async sendAndWait({ prompt }: { prompt: string }) {
+        turns++;
+        const call = async (name: string, args: Record<string, unknown>, failure = false) => {
+          const tool = config.tools!.find((candidate) => candidate.name === name)!;
+          const result = await tool.handler!(args, { sessionId: "sdk-inline", toolCallId: `${turns}-${name}`, toolName: name, arguments: args }) as Record<string, unknown>;
+          if ((result.resultType === "failure") !== failure) inlineToolFailure = `${name}: ${JSON.stringify(result)}`;
+          assert.equal(result.resultType === "failure", failure, JSON.stringify(result));
+          return result;
+        };
+        if (turns === 1) {
+          await call("github_pushBranch", { branch: "feature", headSha });
+          await call("github_openPullRequest", { branch: "feature", headSha, title: "Slow test" });
+        } else if (turns === 2) {
+          assert.match(prompt, /UNTRUSTED inline/);
+          assert.match(prompt, /review-comment/);
+          assert.ok(!prompt.includes("synthetic-secret-value"));
+          const args = { prNumber: 1, threadId: "thread-1", expectedHeadSha: headSha };
+          await call("github_replyToPullRequest", { ...args, prNumber: 999, threadAction: "reply", body: "Foreign PR", requestId: "foreign" }, true);
+          await call("github_replyToPullRequest", { ...args, threadAction: "resolve", requestId: "too-early" }, true);
+          await call("github_replyToPullRequest", { ...args, threadAction: "reply", body: "The user intentionally requested this 60-second integration test; retaining it.", requestId: "answer" });
+          await call("github_replyToPullRequest", { ...args, threadAction: "reply", body: "The user intentionally requested this 60-second integration test; retaining it.", requestId: "answer" });
+          await call("github_replyToPullRequest", { ...args, threadAction: "resolve", requestId: "resolve" });
+          await call("github_replyToPullRequest", { ...args, threadAction: "resolve", requestId: "resolve" });
+          await call("github_replyToPullRequest", { ...args, threadAction: "reply", body: "different payload", requestId: "answer" }, true);
+          approved = false;
+          const status = await call("github_getPullRequestStatus", { prNumber: 1 });
+          assert.equal(status.reviewsApproved, false, "resolution must never fabricate reviewer approval");
+          await call("github_mergePullRequest", { prNumber: 1, expectedHeadSha: headSha }, true);
+        } else {
+          assert.equal(turns, 3);
+          await call("github_mergePullRequest", { prNumber: 1, expectedHeadSha: headSha });
+        }
+        return { data: { content: "Inline progress" } };
+      }, async abort() {}, async disconnect() {} };
+  }
+  const adapter = createCopilotAdapter({ clientFactory: () => ({
+    async start() {}, async stop() { return []; }, async forceStop() {},
+    async createSession(config) { return sdkSession(config); }, async resumeSession(_id, config) { return sdkSession(config); },
+  }) });
+  const sessions = createTestSessionStore({ adapter, identity, github, prPollIntervalMs: 60_000 });
+  const memory = createTestMemoryStore();
+  await sessions.migrate();
+  adapter.setToolProvider!(createAgentTools({ sessions, memory, github }).createToolSet);
+  try {
+    const session = await sessions.createSession(ALICE, { repository: "acme/inline" });
+    await sessions.submitPrompt(session.id, ALICE, "Preserve my slow test.");
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "waiting" ? true : undefined);
+    const pr = (await sessions.listSessionPullRequests(session.id))[0]!;
+    await sessions.pollPullRequestOnce(session.id, pr.intentId);
+    await waitFor(async () => {
+      const run = (await sessions.getSession(session.id)).runs[0]!;
+      if (run.status === "failed" || run.status === "blocked") assert.fail(inlineToolFailure || run.errorMessage);
+      return turns === 2 && run.status === "waiting" ? true : undefined;
+    });
+    await sessions.pollPullRequestOnce(session.id, pr.intentId);
+    assert.equal(turns, 2, "manual approval waits must not cost a repair");
+    approved = true;
+    await sessions.pollPullRequestOnce(session.id, pr.intentId);
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "finished" ? true : undefined);
+    assert.equal(pushes, 1, "inline explanation/resolution must not create another commit");
+    assert.equal(inlineReplies, 1);
+    assert.equal(resolutions, 1);
+    assert.equal((await sessions.listSessionPullRequests(session.id))[0]!.repairAttempts, 1);
+    assert.equal(merged, true);
+  } finally { await sessions.dispose(); await adapter.dispose(); await memory.dispose(); await identity.dispose(); await live.dispose(); await base.dispose(); }
+});
+
+test("M-26 inline feedback queues one repair, independent of head and own replies, including recovery", async () => {
+  const identity = await createTestIdentity();
+  const base = createStandinGitHubAdapter();
+  const persistence = createInMemorySessionPersistence();
+  let headSha = "a".repeat(40);
+  let reviewerBody = "Remove the 60-second test. password=synthetic-secret-value";
+  const github = { ...base, async getPullRequestStatus(input: import("../../src/github/index.ts").GetPullRequestStatusInput) {
+    const obs = await base.getPullRequestStatus(input);
+    return { ...obs, status: "open" as const, headSha, checksPassed: true, reviewsApproved: true,
+      branchProtectionSatisfied: false, unresolvedReviewThreads: 1,
+      reviewThreads: [{ id: "thread-1", headSha, isResolved: false, isOutdated: false,
+        path: "sum.test.js", line: 6, comments: [
+          { id: "comment-1", author: "copilot-pull-request-reviewer", body: reviewerBody, diffHunk: "+ setTimeout(60000)", url: "https://github.com/acme/inline/pull/1" },
+          { id: `own-${headSha}`, author: "alice", body: "This slow test was intentional.", diffHunk: "", url: "https://github.com/acme/inline/pull/1" },
+        ] }],
+    };
+  } };
+  let calls = 0;
+  let agentTools: ReturnType<typeof createAgentTools>;
+  const adapter = createMockAdapter(async (req) => {
+    calls++;
+    if (calls === 1) {
+      const ctx = { sessionId: req.sessionId, runId: req.runId, attemptId: req.attemptId!,
+        authorId: req.userId, authorLogin: req.authorLogin!, repository: req.repository };
+      await agentTools.invokeTool(ctx, "github.pushBranch", { branch: "feature", headSha });
+      await agentTools.invokeTool(ctx, "github.openPullRequest", { branch: "feature", headSha, title: "Slow test", intentId: "inline-intent" });
+    } else {
+      assert.match(req.prRepairContext?.feedback ?? "", /comment-1/);
+      if (calls === 2) assert.match(req.prRepairContext?.feedback ?? "", /60-second/);
+      assert.ok(!req.prRepairContext?.feedback?.includes("synthetic-secret-value"));
+    }
+  });
+  let sessions = createTestSessionStore({ adapter, identity, github, persistence, prPollIntervalMs: 60_000 });
+  await sessions.migrate();
+  const memory = createTestMemoryStore();
+  agentTools = createAgentTools({ sessions, memory, github });
+  try {
+    const session = await sessions.createSession(ALICE, { repository: "acme/inline" });
+    await sessions.submitPrompt(session.id, ALICE, "Preserve my slow test.");
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "waiting" ? true : undefined);
+    await sessions.pollPullRequestOnce(session.id, "inline-intent");
+    await waitFor(() => calls === 2 ? true : undefined);
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "waiting" ? true : undefined);
+    assert.equal((await sessions.listSessionPullRequests(session.id))[0]?.repairAttempts, 1);
+    headSha = "b".repeat(40);
+    await sessions.pollPullRequestOnce(session.id, "inline-intent");
+    assert.equal(calls, 2);
+    await sessions.dispose();
+    sessions = createTestSessionStore({ adapter, identity, github, persistence, prPollIntervalMs: 60_000 });
+    await sessions.migrate();
+    await sessions.recover();
+    await waitFor(async () => await sessions.pollPullRequestOnce(session.id, "inline-intent") ?? undefined);
+    assert.equal(calls, 2, "recovery must preserve consumed feedback");
+    reviewerBody = "A distinct contextual objection";
+    await waitFor(async () => await sessions.pollPullRequestOnce(session.id, "inline-intent") ?? undefined);
+    await waitFor(() => calls === 3 ? true : undefined);
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "waiting" ? true : undefined);
+    reviewerBody = "Third distinct objection";
+    await waitFor(async () => await sessions.pollPullRequestOnce(session.id, "inline-intent") ?? undefined);
+    await waitFor(() => calls === 4 ? true : undefined);
+    await waitFor(async () => (await sessions.getSession(session.id)).runs[0]?.status === "waiting" ? true : undefined);
+    reviewerBody = "Fourth distinct objection";
+    await waitFor(async () => await sessions.pollPullRequestOnce(session.id, "inline-intent") ?? undefined);
+    const final = await sessions.getSession(session.id);
+    assert.equal(final.runs[0]!.status, "blocked");
+    assert.match(final.runs[0]!.errorMessage!, /3\/3.*inline conversation/s);
+    assert.equal(final.pullRequests![0]!.repairAttempts, 3);
+    assert.equal(calls, 4, "fourth distinct inline failure must not execute a fourth repair");
+  } finally { await sessions.dispose(); await memory.dispose(); await identity.dispose(); await base.dispose(); }
+});
+
+test("M-26 durable inline journal reconciles a lost reply once and blocks an ambiguous resolution across recovery", async (t) => {
+  for (const lost of ["reply", "resolve"] as const) {
+    await t.test(lost, async () => {
+      const identity = await createTestIdentity();
+      const base = createStandinGitHubAdapter();
+      const persistence = createInMemorySessionPersistence();
+      const memory = createTestMemoryStore();
+      const effects: string[] = [];
+      let reconciliations = 0;
+      let agentTools: ReturnType<typeof createAgentTools>;
+      const github = { ...base,
+        async replyToPullRequest(input: import("../../src/github/index.ts").PullRequestReplyInput) {
+          assert.equal(input.githubToken, "alice-github-token");
+          assert.equal(input.authorLogin, "alice");
+          assert.equal(input.repo, "acme/journal");
+          assert.equal(input.branch, "feature");
+          assert.equal(input.expectedHeadSha, "a".repeat(40));
+          assert.ok(!input.body.includes("synthetic-secret-value"));
+          input.beforeWrite?.();
+          effects.push(input.action!);
+          if (input.action === lost) throw new TypeError("Response lost after confirmed remote effect");
+          return { threadId: input.threadId!, url: "https://github.com/acme/journal/pull/1#discussion_r8" };
+        },
+        async findPullRequestReply(input: import("../../src/github/index.ts").PullRequestReplyInput) {
+          reconciliations++;
+          assert.equal(input.threadId, "thread-1");
+          assert.ok(!input.body.includes("synthetic-secret-value"));
+          if (input.action === "resolve") throw new GitHubConflictError("Resolution outcome is unconfirmed; inspect manually.");
+          return { threadId: input.threadId!, url: "https://github.com/acme/journal/pull/1#discussion_r8" };
+        },
+      };
+      const adapter = createMockAdapter(async (req) => {
+        const ctx = { sessionId: req.sessionId, runId: req.runId, attemptId: req.attemptId!,
+          authorId: req.userId, authorLogin: req.authorLogin!, repository: req.repository };
+        await agentTools.invokeTool(ctx, "github.pushBranch", { branch: "feature", headSha: "a".repeat(40) });
+        await agentTools.invokeTool(ctx, "github.openPullRequest", { branch: "feature", headSha: "a".repeat(40), title: "Journal" });
+        const args = { prNumber: 1, threadId: "thread-1", expectedHeadSha: "a".repeat(40) };
+        const reply = { ...args, threadAction: "reply", body: "Intentional slow test. password=synthetic-secret-value", requestId: "answer" };
+        if (lost === "reply") {
+          await assert.rejects(agentTools.invokeTool(ctx, "github.replyToPullRequest", reply), /Response lost/);
+          await agentTools.invokeTool(ctx, "github.replyToPullRequest", reply);
+          await agentTools.invokeTool(ctx, "github.replyToPullRequest", reply);
+          await assert.rejects(agentTools.invokeTool(ctx, "github.replyToPullRequest", { ...reply, threadId: "foreign" }), /scope/);
+        } else {
+          await agentTools.invokeTool(ctx, "github.replyToPullRequest", reply);
+          const resolve = { ...args, threadAction: "resolve", requestId: "resolve" };
+          await assert.rejects(agentTools.invokeTool(ctx, "github.replyToPullRequest", resolve), /Response lost/);
+          await assert.rejects(agentTools.invokeTool(ctx, "github.replyToPullRequest", resolve), /unconfirmed/);
+          await assert.rejects(agentTools.invokeTool(ctx, "github.replyToPullRequest", { ...reply, requestId: "another" }), /unconfirmed/);
+        }
+      });
+      let sessions = createTestSessionStore({ adapter, identity, github, persistence, prPollIntervalMs: 60_000 });
+      await sessions.migrate();
+      agentTools = createAgentTools({ sessions, memory, github });
+      try {
+        const session = await sessions.createSession(ALICE, { repository: "acme/journal" });
+        await sessions.submitPrompt(session.id, ALICE, "Preserve slow test.");
+        await waitFor(async () => {
+          const run = (await sessions.getSession(session.id)).runs[0]!;
+          if (run.status === "failed") assert.fail(run.errorMessage);
+          return run.status === (lost === "reply" ? "waiting" : "blocked") ? true : undefined;
+        });
+        assert.deepEqual(effects, lost === "reply" ? ["reply"] : ["reply", "resolve"]);
+        const before = await persistence.loadAll();
+        const writes = before.sessions[0]!.runs[0]!.githubWrites!;
+        assert.equal(writes.at(-1)!.state, lost === "reply" ? "confirmed" : "pending");
+        assert.ok(!JSON.stringify(before).includes("synthetic-secret-value"));
+        await sessions.dispose();
+        sessions = createTestSessionStore({ adapter, identity, github, persistence, prPollIntervalMs: 60_000 });
+        await sessions.migrate();
+        await sessions.recover();
+        assert.equal((await sessions.getSession(session.id)).runs[0]!.status, lost === "reply" ? "waiting" : "blocked");
+        assert.deepEqual(effects, lost === "reply" ? ["reply"] : ["reply", "resolve"]);
+        assert.ok(reconciliations >= 1);
+      } finally { await sessions.dispose(); await memory.dispose(); await identity.dispose(); await base.dispose(); }
+    });
+  }
+});
+
+test("M-26 Stop during inline resolution preflight fences the actual external mutation", async () => {
+  const identity = await createTestIdentity();
+  const base = createStandinGitHubAdapter();
+  const persistence = createInMemorySessionPersistence();
+  const memory = createTestMemoryStore();
+  let arrived!: () => void;
+  const reached = new Promise<void>((resolve) => { arrived = resolve; });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  let resolutions = 0;
+  const github = { ...base,
+    async replyToPullRequest(input: import("../../src/github/index.ts").PullRequestReplyInput) {
+      if (input.action === "resolve") { arrived(); await released; }
+      input.beforeWrite?.();
+      if (input.action === "resolve") resolutions++;
+      return { threadId: input.threadId!, url: "https://github.com/acme/stale/pull/1#discussion_r8" };
+    },
+  };
+  let agentTools: ReturnType<typeof createAgentTools>;
+  const adapter = createMockAdapter(async (req) => {
+    const ctx = { sessionId: req.sessionId, runId: req.runId, attemptId: req.attemptId!,
+      authorId: req.userId, authorLogin: req.authorLogin!, repository: req.repository };
+    const headSha = "a".repeat(40);
+    await agentTools.invokeTool(ctx, "github.pushBranch", { branch: "feature", headSha });
+    await agentTools.invokeTool(ctx, "github.openPullRequest", { branch: "feature", headSha, title: "Stop" });
+    const args = { prNumber: 1, threadId: "thread-1", expectedHeadSha: headSha };
+    await agentTools.invokeTool(ctx, "github.replyToPullRequest", { ...args, threadAction: "reply", body: "Intentional slow test", requestId: "answer" });
+    await assert.rejects(agentTools.invokeTool(ctx, "github.replyToPullRequest", { ...args, threadAction: "resolve", requestId: "resolve" }), /active|stale|attempt/i);
+  });
+  const sessions = createTestSessionStore({ adapter, identity, github, persistence, prPollIntervalMs: 60_000 });
+  await sessions.migrate();
+  agentTools = createAgentTools({ sessions, memory, github });
+  try {
+    const session = await sessions.createSession(ALICE, { repository: "acme/stale" });
+    const submitted = await sessions.submitPrompt(session.id, ALICE, "Preserve slow test");
+    await reached;
+    await sessions.stopRun(session.id, submitted.run.id, ALICE);
+    release();
+    await waitFor(async () => (await persistence.loadAll()).sessions[0]!.runs[0]!.githubWrites?.at(-1)?.state === "rejected" ? true : undefined);
+    assert.equal(resolutions, 0);
+    assert.equal((await sessions.getSession(session.id)).runs[0]!.status, "stopped");
+  } finally { release(); await sessions.dispose(); await memory.dispose(); await identity.dispose(); await base.dispose(); }
 });
 
 test("live pollers stagger startup, prioritize actionable PRs over a backlog without starving it, and honor quota waits", async (t) => {

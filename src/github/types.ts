@@ -65,6 +65,8 @@ export interface PullRequestStatusObservation {
   /** User logins and team:<slug> entries for outstanding review requests. */
   readonly requestedReviewers?: readonly string[];
   readonly reviewFeedbackId?: string;
+  /** Complete, bounded untrusted inline context; omitted only by legacy/test adapters. */
+  readonly reviewThreads?: readonly PullRequestReviewThread[];
   readonly createdByLogin?: string;
   readonly checksPassed: boolean;
   readonly reviewsApproved: boolean;
@@ -72,6 +74,22 @@ export interface PullRequestStatusObservation {
   readonly branchProtectionSatisfied: boolean;
   readonly feedbackSummary?: string;
   readonly updatedAt: string;
+}
+
+export interface PullRequestReviewThread {
+  readonly id: string;
+  readonly headSha: string;
+  readonly isResolved: boolean;
+  readonly isOutdated: boolean;
+  readonly path: string;
+  readonly line: number | null;
+  readonly comments: readonly {
+    readonly id: string;
+    readonly author: string;
+    readonly body: string;
+    readonly diffHunk: string;
+    readonly url: string;
+  }[];
 }
 
 export interface PushBranchInput {
@@ -169,11 +187,20 @@ export interface PullRequestReplyInput {
   readonly body: string;
   readonly githubToken?: string;
   readonly authorLogin?: string;
+  /** Omit for a top-level answer. Each inline action performs exactly one mutation. */
+  readonly action?: "reply" | "resolve";
+  readonly threadId?: string;
+  readonly expectedHeadSha?: string;
+  readonly branch?: string;
+  /** Recheck the attempt immediately before the single external mutation. */
+  readonly beforeWrite?: () => void;
 }
 
 export interface PullRequestReply {
-  readonly commentId: number;
+  readonly commentId?: number;
   readonly url: string;
+  readonly threadId?: string;
+  readonly resolved?: true;
 }
 
 export interface GitHubObservationClient {

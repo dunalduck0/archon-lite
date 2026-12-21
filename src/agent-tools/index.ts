@@ -1478,37 +1478,72 @@ export function createAgentTools(options: AgentToolsOptions): AgentTools {
 
     const githubReplyTool: BoundAgentTool = {
       name: "github.replyToPullRequest",
-      description: "Answer a question on this run's pull request as the original author, without creating a commit. Use a stable requestId for retries.",
+      description: "Answer this run's PR as its original author without a commit. Omit threadAction for a top-level answer. For inline feedback use threadAction=reply with threadId, expectedHeadSha and body; then separately threadAction=resolve for that addressed thread/head only. Resolution requires a confirmed inline answer, never approves or dismisses a review, and must be justified by the user's task. Use a different stable requestId for each effect; never bulk-resolve.",
       parameters: {
         type: "object",
-        properties: { prNumber: { type: "integer", minimum: 1 }, body: { type: "string" }, requestId: { type: "string" } },
-        required: ["prNumber", "body", "requestId"], additionalProperties: false,
+        properties: { prNumber: { type: "integer", minimum: 1 }, body: { type: "string" }, requestId: { type: "string" },
+          threadAction: { type: "string", enum: ["reply", "resolve"] }, threadId: { type: "string" }, expectedHeadSha: { type: "string" } },
+        required: ["prNumber", "requestId"], additionalProperties: false,
       },
       handler: async (rawArgs) => {
         try {
           options.assertWritable?.();
           const args = assertPlainArgs(rawArgs);
-          assertAllowedKeys(args, new Set(["prNumber", "body", "requestId"]), githubForbiddenKeys);
+          assertAllowedKeys(args, new Set(["prNumber", "body", "requestId", "threadAction", "threadId", "expectedHeadSha"]), githubForbiddenKeys);
           if (!github?.replyToPullRequest) throw new GitHubAdapterError("PR replies are not available.", { statusCode: 503 });
-          const body = requireNonEmptyString(args, "body");
+          const action = optionalString(args, "threadAction");
+          if (action !== undefined && action !== "reply" && action !== "resolve") throw new AgentToolInputError("action must be reply or resolve.");
+          const body = action === "resolve" ? optionalString(args, "body") ?? "" : requireNonEmptyString(args, "body");
+          const threadId = optionalString(args, "threadId");
+          const expectedHeadSha = optionalString(args, "expectedHeadSha");
+          if (action ? (!threadId || !expectedHeadSha || !/^[a-fA-F0-9]{7,40}$/.test(expectedHeadSha))
+            : (threadId !== undefined || expectedHeadSha !== undefined)) {
+            throw new AgentToolInputError("Inline actions require threadAction, threadId and expectedHeadSha together.");
+          }
           const requestId = requireNonEmptyString(args, "requestId");
           const prNumber = args.prNumber;
           if (typeof prNumber !== "number" || !Number.isSafeInteger(prNumber) || prNumber < 1) throw new AgentToolInputError("prNumber must be a positive integer.");
           const ghCtx = await sessions.resolveRunGitHubContext(ctx.sessionId, ctx.runId, ctx.attemptId);
           const repo = resolveScopedRepo(undefined, ghCtx.repository);
           const prs = await sessions.listSessionPullRequests(ctx.sessionId);
-          if (!prs.some((pr) => pr.runId === ctx.runId && pr.repo === repo && pr.prNumber === prNumber)) {
+          const tracked = prs.find((pr) => pr.runId === ctx.runId && pr.repo === repo && pr.prNumber === prNumber);
+          if (!tracked) {
             throw new AgentToolScopeError("Reply target must be a PR created by this run.");
           }
           const intentId = await sessions.recordGitHubWrite({
             sessionId: ctx.sessionId, runId: ctx.runId, attemptId: ctx.attemptId,
             kind: "reply", repo, prNumber, requestId,
             payloadFingerprint: createHash("sha256").update(body).digest("hex"),
+            replyBody: redactor.redactForStorage(body),
+            ...(action ? { action, threadId, expectedHeadSha, branch: tracked.branch } : {}),
           });
-          sessions.assertActiveAttempt(ctx.sessionId, ctx.runId, ctx.attemptId);
-          const result = await github.replyToPullRequest({
+          const { write, firstDispatch } = await sessions.claimGitHubReplyDispatch(ctx.sessionId, ctx.runId, ctx.attemptId, intentId);
+          if (write.state === "confirmed") {
+            if (!write.url) throw new GitHubConflictError("Confirmed reply is missing its durable outcome; reconcile manually.");
+            return { ...(write.commentId !== undefined ? { commentId: write.commentId } : {}), url: write.url,
+              ...(write.threadId ? { threadId: write.threadId } : {}), ...(write.resolved ? { resolved: true } : {}) };
+          }
+          const input: import("../github/index.ts").PullRequestReplyInput = {
             repo, prNumber, intentId, body: redactor.redactForStorage(body),
             githubToken: ghCtx.githubToken, authorLogin: ghCtx.authorLogin,
+            ...(action ? { action, threadId, expectedHeadSha, branch: tracked.branch } : {}),
+          };
+          if (!firstDispatch) {
+            const found = await github.findPullRequestReply?.(input);
+            if (!found) throw new GitHubConflictError("Reply outcome remains unconfirmed. Reconcile before further writes; do not retry blindly.");
+            await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, intentId, found);
+            return found;
+          }
+          let sent = false;
+          const result = await github.replyToPullRequest({ ...input, beforeWrite: () => {
+            options.assertWritable?.();
+            sessions.assertActiveAttempt(ctx.sessionId, ctx.runId, ctx.attemptId);
+            sent = true;
+          } }).catch(async (error: unknown) => {
+            // Only a proven pre-send failure can be rejected. Once sent, even a
+            // GraphQL error/malformed response may hide an effect: keep pending.
+            if (!sent && action) await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, intentId, { rejected: true });
+            throw error;
           });
           await sessions.confirmGitHubWrite(ctx.sessionId, ctx.runId, ctx.attemptId, intentId, result);
           return result;

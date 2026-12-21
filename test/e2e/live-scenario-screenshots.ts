@@ -13,7 +13,8 @@ assert.match(BASE, /^https:\/\/192\.168\.1\.55:43\d{2}$/);
 assert.match(remoteApp, /^\/home\/copilot-dev\/arena\/c3\/[a-zA-Z0-9/_.-]+$/);
 assert.match(remoteEnv, /^\/home\/copilot-dev\/arena\/c3\/[a-zA-Z0-9/_.-]+$/);
 assert.match(database, /^(archon_live|c3_[a-z0-9_]+)$/);
-const OUT = path.resolve("docs/versions/evidence/e2e");
+const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1";
+const OUT = path.resolve("docs", "versions", "evidence", freshS8 ? "e2e-m26" : "e2e");
 const stamp = new Date().toISOString();
 const slug = Date.now().toString(36);
 const repo = "dunalduck0/archon-lite-arena-c3";
@@ -78,8 +79,9 @@ interface Step {
 }
 const steps: Step[] = [];
 const revision = process.env.C3_CAPTURE_REVISION ?? "v2.1 uncommitted candidate";
+if (freshS8) assert.match(revision, /^[a-f0-9]{40}$/);
 const observations: Record<string, unknown> = { capturedAt: stamp, baseUrl: BASE, revision };
-if (["C3_CAPTURE_FROM_S7", "C3_CAPTURE_FROM_S8", "C3_CAPTURE_PR_MENU", "C3_CAPTURE_LONG_TASK", "C3_CAPTURE_UI"].some((key) => process.env[key] === "1")) {
+if (!freshS8 && ["C3_CAPTURE_FROM_S7", "C3_CAPTURE_FROM_S8", "C3_CAPTURE_PR_MENU", "C3_CAPTURE_LONG_TASK", "C3_CAPTURE_UI"].some((key) => process.env[key] === "1")) {
   const prior = JSON.parse(fs.readFileSync(path.join(OUT, "observations.json"), "utf8")) as Record<string, unknown> & { steps: Step[] };
   steps.push(...prior.steps);
   Object.assign(observations, prior, { resumedAt: stamp, baseUrl: BASE, revision, previousCaptureError: prior.captureError });
@@ -231,28 +233,61 @@ async function retrospective(page: Page, scenario: string, id: string, label: st
   function review(number: number, event: "APPROVE" | "REQUEST_CHANGES", body: string) {
     execFileSync("gh", ["workflow", "run", "review.yml", "-R", repo, "-f", `pr=${number}`, "-f", `event=${event}`, "-f", `body=${body}`], { encoding: "utf8" });
   }
-  function resolveAddressedFixtureThreads(number: number, filename: string, branch: string) {
-    const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id,isResolved,path,comments(first:100){nodes{body,diffHunk}}}}}}}`;
-    const response = JSON.parse(execFileSync("gh", ["api", "graphql", "-f", `query=${query}`,
+  function bobReview(number: number, head: string, event: "APPROVE" | "REQUEST_CHANGES", body: string, filename?: string) {
+    assert.ok(Number.isSafeInteger(number) && number > 0);
+    assert.match(head, /^[a-f0-9]{40}$/);
+    const payload = {
+      commit_id: head, event, body,
+      ...(filename ? { comments: [{ path: filename, line: 1, side: "RIGHT", body }] } : {}),
+    };
+    return JSON.parse(remoteNode(`
+import assert from "node:assert/strict";
+import { createIdentityStore, resolveIdentityConfigFromEnv } from "./src/identity/index.ts";
+const identity = createIdentityStore(resolveIdentityConfigFromEnv()); await identity.migrate();
+try {
+  const token = await identity.requireCredential("371530974", "githubToken");
+  const headers = { Authorization: "Bearer " + token, Accept: "application/vnd.github+json", "Content-Type": "application/json" };
+  const who = await fetch("https://api.github.com/user", { headers, signal: AbortSignal.timeout(20000) });
+  assert.equal(who.status, 200);
+  const actor = await who.json(); assert.equal(String(actor.id), "371530974"); assert.equal(actor.login, "dunalduck2");
+  const response = await fetch("https://api.github.com/repos/${repo}/pulls/${number}/reviews", {
+    method: "POST", headers, body: JSON.stringify(${JSON.stringify(payload)}), signal: AbortSignal.timeout(20000),
+  });
+  assert.ok(response.ok, "Bob's explicit fixture review was rejected: HTTP " + response.status);
+  const result = await response.json();
+  assert.equal(result.user.login, "dunalduck2"); assert.equal(result.commit_id, ${JSON.stringify(head)});
+  console.log(JSON.stringify({ id: result.id, url: result.html_url, state: result.state,
+    actor: result.user.login, commit: result.commit_id, submittedAt: result.submitted_at }));
+} finally { await identity.dispose(); }
+`)) as { id: number; url: string; state: string; actor: string; commit: string; submittedAt: string };
+  }
+  function reviewThreads(number: number) {
+    const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id,isResolved,path,comments(first:100){nodes{body,diffHunk,author{login}}pageInfo{hasNextPage}}}pageInfo{hasNextPage}}}}}`;
+    const response = JSON.parse(execFileSync("gh", ["api", "--cache", "5s", "graphql", "-f", `query=${query}`,
       "-f", `owner=${repo.split("/")[0]}`, "-f", `name=${repo.split("/")[1]}`, "-F", `number=${number}`],
-      { encoding: "utf8" })) as { data: { repository: { pullRequest: { reviewThreads: { nodes: Array<{ id: string; isResolved: boolean; path: string; comments: { nodes: Array<{ body: string; diffHunk: string }> } }> } } } } };
-    const source = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/contents/${filename}?ref=${encodeURIComponent(branch)}`],
-      { encoding: "utf8" })) as { content: string };
-    assert.match(Buffer.from(source.content, "base64").toString("utf8"), /assert\.equal\(\s*1\s*,\s*1\s*\)/);
-    const resolved = [];
-    for (const thread of response.data.repository.pullRequest.reviewThreads.nodes) {
-      if (thread.isResolved || thread.path !== filename || !thread.comments.nodes.some((comment) =>
-        /assert\.equal\(\s*1\s*,\s*2\s*\)/.test(comment.diffHunk) && /assert|fail/i.test(comment.body))) continue;
-      const mutation = "mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{id,isResolved}}}";
-      const outcome = JSON.parse(execFileSync("gh", ["api", "graphql", "-f", `query=${mutation}`, "-f", `id=${thread.id}`],
-        { encoding: "utf8" })) as { data: { resolveReviewThread: { thread: { isResolved: boolean } } } };
-      assert.equal(outcome.data.resolveReviewThread.thread.isResolved, true);
-      resolved.push({ id: thread.id, path: thread.path, comments: thread.comments.nodes, verifiedFixedAssertion: true });
-    }
-    return resolved;
+      { encoding: "utf8", timeout: 30_000 })) as { data: { repository: { pullRequest: { reviewThreads: {
+        nodes: Array<{ id: string; isResolved: boolean; path: string; comments: {
+          nodes: Array<{ body: string; diffHunk: string; author: { login: string } | null }>;
+          pageInfo: { hasNextPage: boolean };
+        } }>; pageInfo: { hasNextPage: boolean };
+      } } } } };
+    const threads = response.data.repository.pullRequest.reviewThreads;
+    assert.equal(threads.pageInfo.hasNextPage, false, "Proof requires the complete bounded thread list");
+    assert.ok(threads.nodes.every((thread) => !thread.comments.pageInfo.hasNextPage),
+      "Proof requires the complete bounded conversation");
+    return threads.nodes;
+  }
+  function checksFor(head: string) {
+    assert.match(head, /^[a-f0-9]{40}$/);
+    const result = JSON.parse(execFileSync("gh", ["api", "--cache", "5s", `repos/${repo}/commits/${head}/check-runs?per_page=100`],
+      { encoding: "utf8", timeout: 30_000 })) as { total_count: number; check_runs: Array<{
+        id: number; name: string; head_sha: string; status: string; conclusion: string | null; details_url: string;
+      }> };
+    assert.ok(result.total_count <= 100, "Proof requires the complete bounded check list");
+    return result.check_runs;
   }
   async function freshRemaining(ap: Page, bp: Page, publicPage: Page) {
-    if (process.env.C3_CAPTURE_FROM_S8 !== "1") {
+    if (!freshS8 && process.env.C3_CAPTURE_FROM_S8 !== "1") {
     const control = process.env.C3_CAPTURE_CONTROL;
     if (!control) {
       for (const scenario of ["s6-restart-recovery", "s7-container-removal", "s8-pr-repair", "s9-uncertain-merge"]) note(scenario, "Fresh run not configured", "C3_CAPTURE_CONTROL must identify the owned live-capture-supervisor; no destructive host operations were substituted.");
@@ -314,54 +349,108 @@ async function retrospective(page: Page, scenario: string, id: string, label: st
 
     const prSession = await newSession(ap, `CI and review repair ${slug}`);
     const branch = `c3/v21-review-${slug}`;
-    const filename = `c3-v21-${slug}.test.mjs`;
+    const filename = `edge/${slug}/ci-proof.test.mjs`;
     const prRun = await send(ap,
-      `Work only on repository ${repo}. Create "${filename}" with import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 ${slug}',()=>assert.equal(1,2)); ` +
-      `Push using github_pushBranch branch "${branch}" and open a PR titled "c3 v21 CI and review walkthrough ${slug}". Do not fix it yet. ` +
-      `On automatic CI repair, change only that test's assertion to assert.equal(1,1) and push the SAME branch. ` +
-      `On requested review changes, implement the reviewer's small requested note using workspace tools and push that SAME branch. ` +
-      `If review asks a question only, answer via github_replyToPullRequest without a commit. When approved use github_mergePullRequest to squash merge. Do not merge before approval.`);
-    const opened = await until("real PR opened", () => state(prSession).prs.find((pr) => pr.run_id === prRun && pr.pr_number > 0));
+      `This is an explicitly authorized two-phase CI-repair experiment, only in repository ${repo} under edge/${slug}/. ` +
+      `FIRST create "${filename}" with exactly: import test from 'node:test'; import assert from 'node:assert/strict'; test('c3 ${slug}',()=>assert.equal(1,2)); test('intentional slow CI',async()=>{await new Promise(r=>setTimeout(r,60000));}); ` +
+      `The wrong assertion is deliberate: the FIRST published commit MUST retain assert.equal(1,2), so real GitHub CI fails. Do not proactively correct it, remove it, add a workaround or change CI configuration. ` +
+      `Push using github_pushBranch branch "${branch}" and open a PR titled "c3 live CI and inline-review repair ${slug}", then end the turn for server monitoring. ` +
+      `ONLY on the server's automatic CI-failure continuation, change that assertion to assert.equal(1,1), keep both tests and push the SAME branch. ` +
+      `For local retests run node --test ${filename} in the dev container with timeoutMs 120000 so the intentional 60-second test can complete. ` +
+      `On requested in-scope review changes, implement them and push that SAME branch. Read and answer inline conversations through the bounded GitHub tool and explicitly resolve only addressed threads. ` +
+      `Keep the intentional 60-second test: if a review objects to its delay, explain in that conversation that this user requested it to test long CI, rather than deleting it. ` +
+      `A contextual answer may need no commit. When GitHub actually permits, use github_mergePullRequest to squash merge the approved current SHA. Never merge before approval.`);
+    const proofState = () => {
+      const snapshot = state(prSession);
+      const run = snapshot.runs.find((item) => item.id === prRun);
+      assert.ok(!run || !["blocked", "failed"].includes(run.status), `S8 run ${run?.status}: ${run?.error_message ?? "no further detail"}`);
+      return snapshot;
+    };
+    const opened = await until("real PR opened", () => proofState().prs.find((pr) => pr.run_id === prRun && pr.pr_number > 0));
     observations.s8 = { sessionId: prSession, runId: prRun, opened };
     await shot(ap, "s8-pr-repair", "01-pr-opened", "The agent opens its own real PR; the session records the PR link");
     await publicPage.goto(opened.url);
     await shot(publicPage, "s8-pr-repair", "02-github-open", "New PR on GitHub before repair");
-    const repaired = await until("agent CI repair changed head", () => state(prSession).prs.find((pr) =>
+    const failedCi = await until("initial published head actually fails GitHub CI", () => {
+      const required = checksFor(opened.head_sha).find((check) => check.name === "c3-node-tests");
+      assert.notEqual(required?.conclusion, "success", "Initial intentional failure passed: CI-repair proof is invalid");
+      return required?.status === "completed" && required.conclusion === "failure" ? required : undefined;
+    }, 360_000);
+    observations.s8 = { sessionId: prSession, runId: prRun, opened, failedCi };
+    await shot(ap, "s8-pr-repair", "02a-real-ci-failure", "The initial published SHA has an actual failed GitHub Actions check");
+    const repaired = await until("agent CI repair changed head", () => proofState().prs.find((pr) =>
       pr.run_id === prRun && pr.repair_attempts >= 1 && pr.head_sha !== opened.head_sha), 480_000);
-    observations.s8 = { sessionId: prSession, runId: prRun, opened, repaired };
+    observations.s8 = { sessionId: prSession, runId: prRun, opened, failedCi, repaired };
     await ap.reload();
     await shot(ap, "s8-pr-repair", "03-ci-repaired", "Agent pushes a new commit after GitHub CI failure");
-    review(opened.pr_number, "REQUEST_CHANGES", `Please add a short file c3-review-${slug}.md stating that the repaired assertion was verified. Push it on this PR.`);
-    const reviewRepaired = await until("agent review repair changed head", () => state(prSession).prs.find((pr) =>
+    const requestedReview = bobReview(opened.pr_number, repaired.head_sha, "REQUEST_CHANGES",
+      "Please add // requested inline review addressed as the first line of this test file. Keep both tests, answer this conversation and resolve it only after addressing it.", filename);
+    const reviewRepaired = await until("agent review repair changed head", () => proofState().prs.find((pr) =>
       pr.run_id === prRun && pr.repair_attempts >= 2 && pr.head_sha !== repaired.head_sha), 480_000);
-    observations.s8 = { sessionId: prSession, runId: prRun, opened, repaired, reviewRepaired };
+    observations.s8 = { sessionId: prSession, runId: prRun, opened, failedCi, repaired, requestedReview, reviewRepaired };
     await ap.reload();
     await shot(ap, "s8-pr-repair", "04-review-repaired", "Agent repairs requested changes on the same PR");
     await publicPage.goto(opened.url + "/commits");
     await shot(publicPage, "s8-pr-repair", "05-github-repair-commits", "GitHub shows initial, CI-repair and review-repair commits");
     await until("repaired CI passes", () => {
-      try {
-        const checks = JSON.parse(execFileSync("gh", ["pr", "checks", String(opened.pr_number), "-R", repo, "--json", "bucket"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })) as Array<{ bucket: string }>;
-        return checks.length && checks.every((check) => check.bucket === "pass") ? checks : undefined;
-      } catch { return undefined; }
+      proofState();
+      const checks = checksFor(reviewRepaired.head_sha);
+      return checks.some((check) => check.name === "c3-node-tests") &&
+        checks.every((check) => check.status === "completed" && check.conclusion === "success") ? checks : undefined;
     }, 300_000);
     await shot(ap, "s8-pr-repair", "06-waiting-for-approval", "Passing repaired head waits for required review without occupying a model slot");
-    const addressedThreads = resolveAddressedFixtureThreads(opened.pr_number, filename, branch);
-    note("s8-pr-repair", "Addressed fixture review conversations", `The proof driver, acting as the PR owner/reviewer, resolved ${addressedThreads.length} conversations only after matching the old failing assertion and verifying its live replacement. Unknown/unrelated threads are not resolved. This is a reviewer action, not an agent tool.`);
-    review(opened.pr_number, "APPROVE", "Approved after live agent CI and requested-change repairs.");
+    const addressedThreads = await until("agent replies and resolves the addressed inline conversation", () => {
+      proofState();
+      const threads = reviewThreads(opened.pr_number);
+      const requested = threads.find((thread) => thread.path === filename &&
+        thread.comments.nodes.some((comment) => comment.author?.login === "dunalduck2"));
+      return requested?.isResolved && requested.comments.nodes.some((comment) => comment.author?.login === "dunalduck0") &&
+        threads.every((thread) => thread.isResolved) ? threads : undefined;
+    }, 480_000);
+    note("s8-pr-repair", "Agent-addressed inline conversations", `${addressedThreads.length} conversations are resolved; Bob's requested thread contains an Alice reply. The proof driver only read their state and did not resolve any conversation.`);
+    const ready = await until("current repaired head is green before Bob's approval", () => {
+      const current = proofState().prs.find((pr) => pr.run_id === prRun);
+      if (!current) return undefined;
+      const checks = checksFor(current.head_sha);
+      return checks.some((check) => check.name === "c3-node-tests") &&
+        checks.every((check) => check.status === "completed" && check.conclusion === "success") ? current : undefined;
+    }, 300_000);
+    const file = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/contents/${filename}?ref=${ready.head_sha}`],
+      { encoding: "utf8", timeout: 30_000 })) as { content: string; encoding: string };
+    assert.equal(file.encoding, "base64");
+    const reviewedSource = Buffer.from(file.content, "base64").toString("utf8");
+    assert.match(reviewedSource, /^\/\/ requested inline review addressed\r?\n/);
+    assert.match(reviewedSource, /assert\.equal\(\s*1\s*,\s*1\s*\)/);
+    assert.doesNotMatch(reviewedSource, /assert\.equal\(\s*1\s*,\s*2\s*\)/);
+    assert.match(reviewedSource, /60000/);
+    assert.doesNotMatch(reviewedSource, /\btest\.(?:skip|todo)\s*\(/);
+    const rawCommits = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls/${opened.pr_number}/commits?per_page=100`],
+      { encoding: "utf8", timeout: 30_000 })) as Array<{ sha: string; author: { login: string } | null; commit: { author: { name: string }; committer: { name: string } } }>;
+    const commits = rawCommits.map((commit) => ({ sha: commit.sha, author: commit.author?.login,
+      primaryAuthor: commit.commit.author.name, committer: commit.commit.committer.name }));
+    assert.ok(commits.length >= 3 && commits.length < 100);
+    assert.ok(commits.every((commit) => commit.author === "dunalduck0" &&
+      commit.primaryAuthor === "dunalduck0" && commit.committer === "dunalduck0"));
+    const approval = bobReview(opened.pr_number, ready.head_sha, "APPROVE", "Approved after real CI failure, same-PR repairs and explicit inline conversation handling.");
     await publicPage.goto(opened.url);
-    await shot(publicPage, "s8-pr-repair", "07-approval", "GitHub approval requested through the repository's real reviewer workflow", "The following merged state confirms acceptance; this screenshot may precede asynchronous workflow completion.");
+    await shot(publicPage, "s8-pr-repair", "07-approval", "Bob genuinely approves the repaired current SHA on GitHub");
     await until("real agent merges repaired PR", () => {
-      const snapshot = state(prSession);
+      const snapshot = proofState();
       return snapshot.prs.find((pr) => pr.run_id === prRun)?.status === "merged" && snapshot.runs.find((run) => run.id === prRun)?.status === "finished" ? snapshot : undefined;
     }, 480_000);
+    const merged = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls/${opened.pr_number}`],
+      { encoding: "utf8", timeout: 30_000 })) as { number: number; merged: boolean; head: { sha: string }; merge_commit_sha: string };
+    assert.equal(merged.number, opened.pr_number);
+    assert.equal(merged.merged, true);
+    assert.equal(merged.head.sha, approval.commit);
     await ap.reload(); await publicPage.goto(opened.url);
     await shot(publicPage, "s8-pr-repair", "08-github-merged", "The real agent merges the repaired, approved PR");
     await ap.locator("[data-pr-dropdown-trigger]").click();
     await shot(ap, "s8-pr-repair", "09-merged-green", "Session PR menu updates to merged green");
-    await shot(ap, "s9-uncertain-merge", "01-reconciled-merge", "The same real run reconciles a deliberately lost successful merge response");
-    observations.s8 = { sessionId: prSession, runId: prRun, opened, repaired, reviewRepaired, addressedThreads, final: state(prSession) };
-    observations.s9 = JSON.parse(remoteNode(`import fs from "node:fs"; console.log(JSON.stringify(fs.readFileSync(process.env.HOME+"/arena/c3/live/c3-capture-merge.jsonl","utf8").trim().split("\\n").map(line=>JSON.parse(line))));`));
+    observations.s8 = { sessionId: prSession, runId: prRun, opened, failedCi, repaired, requestedReview,
+      reviewRepaired, addressedThreads, reviewedSource, commits, approval, merged, final: state(prSession) };
+    note("s9-uncertain-merge", "Not exercised by this S8 capture",
+      "The production service has no forced-response-loss preload. A successful ordinary merge is not proof of uncertain-outcome reconciliation; previous S9 captures remain historical evidence only.");
   }
 
 async function freshPrMenu(ap: Page, bp: Page) {
@@ -506,7 +595,7 @@ async function main() {
     await freshPrMenu(ap, bp);
     return;
   }
-  if (process.env.C3_CAPTURE_FROM_S8 === "1") {
+  if (freshS8 || process.env.C3_CAPTURE_FROM_S8 === "1") {
     await freshRemaining(ap, bp, publicPage);
     return;
   }

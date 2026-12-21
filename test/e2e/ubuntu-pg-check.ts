@@ -39,6 +39,7 @@ import {
 import { createStandinDevContainerRunner } from "../helpers/standin-devcontainer.ts";
 import { createOfflineCopilotAdapter } from "../helpers/copilot-fixtures.ts";
 import { createStandinGitHubAdapter } from "../helpers/memory-github-backend.ts";
+import { createPostgresSessionPersistence } from "../../src/sessions/postgres-backend.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -1024,6 +1025,67 @@ async function verifyGitHubPrAndReconciliationPostgres(): Promise<void> {
   }
 }
 
+async function verifyInlineRepairPostgresRoundTrip(): Promise<void> {
+  const store = createSessionStore({ adapter: createOfflineCopilotAdapter(), databaseUrl });
+  let sessionId = "";
+  let runId = "";
+  try {
+    await store.migrate();
+    const author = { githubId: "1001", login: "alice" };
+    const session = await store.createSession(author, { title: "M26 JSON round-trip" });
+    const submitted = await store.submitPrompt(session.id, author, "M26 round-trip fixture");
+    sessionId = session.id; runId = submitted.run.id;
+    await waitForStatus(store, sessionId, runId, ["finished"]);
+  } finally { await store.dispose(); }
+  const first = createPostgresSessionPersistence(databaseUrl!);
+  const context = {
+    intentId: "c3-m26-intent", prNumber: 1, repo: "example/repository", branch: "c3-m26",
+    headSha: "a".repeat(40), status: "inline_feedback", feedback: "An intentional slow test.",
+    repairAttempt: 2,
+  };
+  const writes = [
+    { id: "c3-m26-reply", action: "reply" as const, state: "confirmed" as const },
+    { id: "c3-m26-resolution", action: "resolve" as const, state: "confirmed" as const, resolved: true as const },
+    { id: "c3-m26-uncertain-resolution", action: "resolve" as const, state: "pending" as const },
+  ].map((write) => ({
+    ...write, kind: "reply" as const, repo: context.repo, branch: context.branch, prNumber: 1,
+    requestId: write.id, payloadFingerprint: "b".repeat(64), expectedHeadSha: context.headSha,
+    attemptId: 1, createdAt: new Date().toISOString(), threadId: "PRRT_c3_m26",
+    replyBody: write.action === "reply" ? "The slow test is intentional." : "", dispatched: true,
+    ...(write.state === "confirmed" ? { confirmedAt: new Date().toISOString(), url: "https://example.invalid/thread" } : {}),
+  }));
+  try {
+    await first.migrate();
+    const session = (await first.loadAll()).sessions.find((item) => item.id === sessionId);
+    assert.ok(session);
+    const run = session.runs.find((item) => item.id === runId)!;
+    run.consumedPrFeedbackKeys = ["c3-m26-feedback"];
+    run.pendingPrRepairContext = context;
+    run.githubWrites = writes;
+    await first.saveSession(session, { changedRuns: [run] });
+  } finally { await first.dispose(); }
+
+  const second = createPostgresSessionPersistence(databaseUrl!);
+  try {
+    await second.migrate();
+    const session = (await second.loadAll()).sessions.find((item) => item.id === sessionId)!;
+    const run = session.runs.find((item) => item.id === runId)!;
+    assert.deepEqual(run.consumedPrFeedbackKeys, ["c3-m26-feedback"]);
+    assert.deepEqual(run.pendingPrRepairContext, context);
+    assert.deepEqual(run.githubWrites, writes);
+    delete run.consumedPrFeedbackKeys;
+    delete run.pendingPrRepairContext;
+    delete run.githubWrites;
+    await second.saveSession(session, { changedRuns: [run] });
+    const legacy = (await second.loadAll()).sessions.find((item) => item.id === sessionId)!
+      .runs.find((item) => item.id === runId)!;
+    assert.equal(legacy.consumedPrFeedbackKeys, undefined);
+    assert.equal(legacy.pendingPrRepairContext, undefined);
+    assert.equal(legacy.githubWrites, undefined);
+    console.log("M26_INLINE_REPAIR_POSTGRES_ROUND_TRIP_OK");
+  } finally { await second.dispose(); }
+}
+
 async function main(): Promise<void> {
   // 1. Fresh PostgreSQL identity store: initial cap 2, seeded owner 1001
   const store1 = createIdentityStore({
@@ -1169,6 +1231,7 @@ async function main(): Promise<void> {
 
   // 9c. Verify M-14 C-08 GitHub stand-in + C-02 sessions_pull_requests crash/restart reconciliation, 3-attempt repair cap, and SHA-pinned merge on PG
   await verifyGitHubPrAndReconciliationPostgres();
+  await verifyInlineRepairPostgresRoundTrip();
 
   // 10. Unready DB prevents startup and never falls back to memory
   const badApp = createApp({
@@ -1197,7 +1260,7 @@ async function main(): Promise<void> {
   console.log("UBUNTU_PG_CHECK_OK");
 }
 
-main().catch((err) => {
+(process.argv.includes("--inline-round-trip") ? verifyInlineRepairPostgresRoundTrip() : main()).catch((err) => {
   console.error(err);
   process.exit(1);
 });

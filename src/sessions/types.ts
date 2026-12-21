@@ -347,6 +347,8 @@ export interface PersistedRunRecord extends RunSnapshot {
   promptFingerprint?: string;
   recoveryPending?: boolean;
   githubWrites?: GitHubWriteRecord[];
+  consumedPrFeedbackKeys?: string[];
+  pendingPrRepairContext?: import("../copilot-adapter/index.ts").PrRepairContext;
 }
 
 export interface GitHubWriteRecord {
@@ -364,6 +366,11 @@ export interface GitHubWriteRecord {
   payloadFingerprint?: string;
   commentId?: number;
   url?: string;
+  action?: "reply" | "resolve";
+  threadId?: string;
+  replyBody?: string;
+  dispatched?: boolean;
+  resolved?: true;
 }
 
 export interface RecordGitHubWriteInput {
@@ -377,6 +384,9 @@ export interface RecordGitHubWriteInput {
   expectedHeadSha?: string;
   requestId?: string;
   payloadFingerprint?: string;
+  action?: "reply" | "resolve";
+  threadId?: string;
+  replyBody?: string;
 }
 
 export interface PersistedSessionRecord {
@@ -542,7 +552,8 @@ export interface DurableSessionStore extends SessionStore {
   recordPrIntent(input: RecordPrIntentInput): Promise<PullRequestRecord>;
   recordGitHubWrite(input: RecordGitHubWriteInput): Promise<string>;
   prepareGitHubWrite(sessionId: string, runId: string, attemptId: number, id: string, headSha: string): Promise<void>;
-  confirmGitHubWrite(sessionId: string, runId: string, attemptId: number, id: string, outcome: string | { commentId: number; url: string } | { rejected: true }): Promise<void>;
+  claimGitHubReplyDispatch(sessionId: string, runId: string, attemptId: number, id: string): Promise<{ write: GitHubWriteRecord; firstDispatch: boolean }>;
+  confirmGitHubWrite(sessionId: string, runId: string, attemptId: number, id: string, outcome: string | import("../github/index.ts").PullRequestReply | { rejected: true }): Promise<void>;
   updatePrIntent(input: UpdatePrIntentInput): Promise<PullRequestRecord>;
   listSessionPullRequests(sessionId: string): Promise<PullRequestRecord[]>;
   listSessionArtifacts(sessionId: string): Promise<SessionArtifactEntry[]>;
