@@ -12,6 +12,7 @@ import { requireOAuthArtifacts } from '../src/conversation/oauth-artifact-store.
 import { hostedAddress, hostedPort } from '../src/server/http.ts';
 import { http, origin } from './c4-hosted-support.ts';
 import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres.ts';
+import { attachHostedLauncher, isolateHostedApp } from './runner/hosted.ts';
 
 // Ubuntu: node tests/c4-oauth-supervisor.ts --controlled "$C4_TLS_DIR"
 // Use a staged candidate, private cert.pem/key.pem and free 4434/4435. Pass the
@@ -19,6 +20,7 @@ import { arenaScratch, assertFree, disposablePostgres, sql } from './c4-postgres
 const command = promisify(execFile);
 const [mode, tls, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
+const joined = mode === '--joined';
 const existingOnly = mode === '--queue-existing';
 const rehearsal = process.env.C4_OAUTH_REHEARSAL;
 const profileReopen = rehearsal === 'profile-reopen' || rehearsal === 'profile-reopen-headed';
@@ -27,7 +29,7 @@ const cancel = new AbortController();
 const stop = () => cancel.abort();
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);
-const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(controlled ? 240_000 : 1_200_000)]);
+const signal = AbortSignal.any([cancel.signal, AbortSignal.timeout(controlled || joined ? 240_000 : 1_200_000)]);
 const exists = async (path: string) => lstat(path).then(() => true, error => {
   if (error.code !== 'ENOENT') throw error;
   return false;
@@ -40,15 +42,24 @@ let inspectLiveGrants: (() => Promise<boolean>) | undefined;
 let retain = false;
 const confidential: string[] = [];
 
-function launch(args: string[], env: NodeJS.ProcessEnv) {
+function launch(args: string[], env: NodeJS.ProcessEnv, isolation?: {
+  filter: string;
+  mode: 'joined' | 'joined-ack';
+  observe: Parameters<typeof attachHostedLauncher>[3];
+}) {
   signal.throwIfAborted();
-  const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = isolation ? spawn('/usr/bin/setpriv',
+    ['--no-new-privs', '--seccomp-filter', isolation.filter, '--', process.execPath, ...args],
+    { env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'ipc'] }) :
+    spawn(process.execPath, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '', errors = '';
   let oversized = false;
   const exit = new Promise<number | null>(resolve => {
     child.once('error', () => resolve(null));
     child.once('close', resolve);
   });
+  const launcher = isolation && attachHostedLauncher(child, isolation.mode, signal, isolation.observe);
+  assert.ok(child.stdout && child.stderr);
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding('utf8').on('data', chunk => {
     if (output.length + errors.length + chunk.length > 16_384) oversized = true;
     else if (stream === child.stdout) output += chunk;
@@ -69,6 +80,7 @@ function launch(args: string[], env: NodeJS.ProcessEnv) {
         child.kill('SIGKILL');
         await exit;
       }
+      if (launcher) await launcher();
       assert.equal(result, 0, 'Child did not exit cleanly');
       lines();
     },
@@ -84,11 +96,11 @@ const checkpoints = ['ready', 'paused', 'paused-ok', 'admitted', 'restarted', 'r
   'access-ready', 'access-alice', 'access-alice-ok', 'access-bob', 'access-bob-ok', 'done', 'abort'];
 
 try {
-  assert.ok(process.platform === 'linux' && (controlled || existingOnly || mode === '--live') && tls && !extra.length);
+  assert.ok(process.platform === 'linux' && (joined || controlled || existingOnly || mode === '--live') && tls && !extra.length);
   assert.ok(rehearsal === undefined || (controlled && (profileReopen || rehearsal === 'existing' || rehearsal === 'existing-abort')));
   assert.ok(!process.env.NODE_DEBUG);
   const cli = process.env.C4_OAUTH_ACCESS_CLI;
-  assert.ok(controlled || (cli && isAbsolute(cli)));
+  assert.ok(joined || controlled || (cli && isAbsolute(cli)));
   const env = {
     PATH: process.env.PATH, HOME: process.env.HOME, C4_HOSTED_MODE: 'oauth',
     C4_TLS_CERT_FILE: join(tls, 'cert.pem'), C4_TLS_KEY_FILE: join(tls, 'key.pem'),
@@ -103,7 +115,7 @@ try {
   root = await arenaScratch('oauth-pair');
   const control = root;
   const runtime = join(control, 'runtime');
-  if (!controlled && !existingOnly) await mkdir(runtime, { mode: 0o700 });
+  if (!joined && !controlled && !existingOnly) await mkdir(runtime, { mode: 0o700 });
   const put = (name: string, value = '') => writeFile(join(control, name), value, { flag: 'wx', mode: 0o600 });
   async function waitFor(name: string) {
     for (;;) {
@@ -186,7 +198,7 @@ try {
   const bob = await reads.list('github-371530974');
   assert.ok(alice?.length === 1 && bob?.length === 1 && alice[0].id === bob[0].id);
   const sessionId = alice[0].id;
-  if (controlled && !rehearsal) {
+  if ((controlled || joined) && !rehearsal) {
     const installed = await run('src/server/oauth-provision.ts', childEnv, '--install-memory');
     assert.ok(installed.stdout === 'Private OAuth Memory installation confirmed.\n' && !installed.stderr);
     const empty = await sql(fixture.settings, async connection => {
@@ -230,7 +242,27 @@ try {
     NOT EXISTS (SELECT 1 FROM public.c4_oauth_grant WHERE disabled) AS active,
     (SELECT count(*)::int FROM public.c4_oauth_recovery) AS bindings,
     array(SELECT generation::text FROM public.c4_oauth_grant ORDER BY account_id) AS generations`)).rows[0]);
-  if (!controlled) inspectLiveGrants = async () => (await grantState()).accounts.length > 0;
+  if (!joined && !controlled) inspectLiveGrants = async () => (await grantState()).accounts.length > 0;
+  const filter = joined ? await isolateHostedApp(control) : undefined;
+  const dispatchPhases = () => sql(fixture.settings, async client => (await client.query<{ phase: string }>(
+    'SELECT phase FROM c4_oauth_dispatch.attempt ORDER BY ordinal')).rows.map(row => row.phase));
+  async function beginJoined(phase: 'joined' | 'joined-ack', replay = false) {
+    assert.ok(filter);
+    const child = app = launch(['tests/c4-oauth-controlled.ts', phase, runtime], childEnv, {
+      filter, mode: phase,
+      async observe(expected, id, operation) {
+        assert.ok(!replay);
+        const readPhase = () => sql(fixture.settings, async client => (await client.query<{ phase: string }>(
+          'SELECT phase FROM c4_oauth_dispatch.attempt WHERE attempt_id = $1', [id])).rows[0]?.phase);
+        assert.equal(await readPhase(), expected);
+        await put(`${phase}-${expected}`);
+        const deadline = AbortSignal.any([operation, AbortSignal.timeout(6_000)]);
+        while (!await exists(join(control, `${phase}-${expected}-read`))) await delay(50, undefined, { signal: deadline });
+        assert.equal(await readPhase(), expected);
+      },
+    });
+    return bound(child);
+  }
   async function begin(phase: string) {
     const child = app = launch(controlled ? ['tests/c4-oauth-controlled.ts', phase, runtime] : ['src/server/start-hosted.ts'],
       controlled ? childEnv : { ...childEnv, C4_OAUTH_ACCESS_CLI: cli, C4_OAUTH_ACCESS_DIR: runtime });
@@ -251,13 +283,14 @@ try {
   }
 
   stage = 'direct HTTPS readiness';
-  app = await begin(profileReopen ? 'profile-sign-in' : rehearsal ? 'existing-seed' : 'before');
+  app = joined ? await beginJoined('joined') :
+    await begin(profileReopen ? 'profile-sign-in' : rehearsal ? 'existing-seed' : 'before');
   if (!rehearsal || profileReopen) await ready();
   if (rehearsal && !profileReopen) {
     const ticket = await readFile(join(control, 'seed-ticket'), 'utf8');
     assert.match(ticket, /^[A-Za-z0-9_-]{43}$/);
     confidential.push(ticket);
-  } else if (controlled && !profileReopen) {
+  } else if ((joined || controlled) && !profileReopen) {
     for (const name of ['alice-fixture', 'bob-fixture', 'alice-independent-fixture']) {
       const secret = await readFile(join(control, name), 'utf8');
       assert.match(secret, /^[A-Za-z0-9_-]{43}$/);
@@ -266,7 +299,33 @@ try {
   }
   await put('ready', `${mode}\n${digest}\n${spki}\n${rehearsal ? `${rehearsal}\n` : ''}`);
   console.log(`OAuth direct HTTPS ready on ${origin}; ${digest}; run ID ${basename(control)}; SPKI ${spki}.`);
-  if (profileReopen) {
+  if (joined) {
+    stage = 'joined success and positive runtime retirement';
+    await waitFor('joined-complete');
+    assert.deepEqual(await dispatchPhases(), ['complete']);
+    assert.ok(!await exists(join(control, 'copilot-access-ownership')));
+    await app.close();
+    app = undefined;
+    await fixture.restart();
+    app = await beginJoined('joined-ack');
+    await ready();
+    await put('joined-next');
+    stage = 'joined lost SDK ACK and positive runtime retirement';
+    await waitFor('joined-ambiguous');
+    assert.deepEqual(await dispatchPhases(), ['complete', 'ambiguous']);
+    assert.ok(!await exists(join(control, 'copilot-access-ownership')));
+    assert.ok(app);
+    await app.close();
+    app = undefined;
+    await fixture.restart();
+    await beginJoined('joined-ack', true);
+    await ready();
+    await put('restarted');
+    stage = 'protected joined readback with no replay';
+    await waitFor('done');
+    assert.deepEqual(await dispatchPhases(), ['complete', 'ambiguous']);
+    assert.ok(!await exists(join(control, 'copilot-access-ownership')) && await candidate() === digest);
+  } else if (profileReopen) {
     const counts = () => sql(fixture.settings, async client => (await client.query(
       `SELECT (SELECT count(*)::int FROM public.c4_oauth_grant WHERE NOT disabled) AS grants,
         (SELECT count(*)::int FROM public.c4_oauth_recovery WHERE expires_ms > $1) AS valid,
@@ -741,7 +800,7 @@ try {
       for (const file of checkpoints) {
         await rm(join(root, file), { force: true });
       }
-    } else if (root && controlled && await exists(join(root, 'copilot-access-ownership'))) {
+    } else if (root && (controlled || joined) && await exists(join(root, 'copilot-access-ownership'))) {
       console.error('OAuth controlled ownership remains fenced; private run retained.');
       process.exitCode = 1;
     } else if (root) {

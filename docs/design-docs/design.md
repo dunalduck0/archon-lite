@@ -1,16 +1,16 @@
-# Archon-Lite arena c4 design — v0.30
+# Archon-Lite arena c4 design — v0.31
 
 ## Scope and assumptions
 
-Alice can explicitly check a pull request from a hosted OAuth Session. Only she sees the observed state and, when verified, a safe GitHub link. If the check cannot verify the result, she sees Unavailable.
+In disposable hosted OAuth, Alice submits newly eligible work. The app proves her authority and dispatches once to a real offline runner. Alice sees redacted status; uncertainty never triggers replay. Her explicit v0.30 PR check remains private: verified status and safe link, otherwise Unavailable.
 
 ### Decisions
 
-- **v0.30 is observation only.** No permission, Session association or CI claims; no writes or execution. [Existing metadata code](../../src/server/oauth-repository-metadata.ts) demonstrates a separate repository read, not PR observation.
-- **v0.29 is presentation only:** theme and responsive shell for hosted OAuth sign-in, Sessions list and detail. The [immutable target UI](../target/ui-v1.0.md#2-visual-reference) is visual guidance only; no copied assets or broader target features. [Current markup](../../src/web/oauth.html) demonstrates existing controls, not shell conformance.
-- **Start v0.28 from supplied `b0df558e3b9d5a43b8d737d1d157cb686c951dd5`.** Preserve flows 1–27 except for the explicit extension in flow 28; fixed sources, bindings, pins and separate legacy dispatch stay unchanged. [One-shot live evidence](../versions/report.md#v014--live-per-author-copilot-access) is separate from [controlled queue evidence](../exec-plans/active/oauth-validation.md#progress-log); the [queue live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) remains deferred.
-- **Keep v0.27 BYOK offline-only.** [M-27 evidence](../exec-plans/active/runner.md#progress-log) demonstrated one app send, correlation, volatility and retirement in the offline setup, not CAPI or durable integration. Its approved equivalent device check applies only at the volatile boundary, never to the [fixed resolver](../../src/model/copilot-access-linux.ts).
-- **Approve the strict author-bound lane, not live use.** Flow 28 is opt-in with a fresh marker and distinct CAPI profile. Controlled composition and runner evidence are separate. No live activation, new login profiles or consent in this task; no sudo or shared host changes.
+- **v0.31 starts from `7d8bdea0a738d1a30509c10ed4358ac5af774817`.** Join the actual disposable hosted browser, PostgreSQL and offline runner; no runner double. Preserve other flows, fixed sources, bindings, pins and separate legacy dispatch. No live use, new sign-in or consent, product PR, hosted writes outside the disposable fixture, sudo or shared host changes.
+- **v0.30 observes only:** no permission, association, CI, writes or execution. The [metadata code](../../src/server/oauth-repository-metadata.ts) demonstrates a separate read, not PR observation.
+- **v0.29 presents only:** theme and responsive OAuth sign-in/list/detail. [Target UI](../target/ui-v1.0.md#2-visual-reference) guides visuals, not copied assets or wider scope. [Markup](../../src/web/oauth.html) shows controls, not shell conformance.
+- **v0.28 started from `b0df558e3b9d5a43b8d737d1d157cb686c951dd5`.** Strict author-bound opt-in, fresh marker, distinct CAPI profile. [Live one-shot](../versions/report.md#v014--live-per-author-copilot-access) is separate from [controlled queue evidence](../exec-plans/active/oauth-validation.md#progress-log); [queue live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) deferred.
+- **v0.27 BYOK stays offline.** [M-27](../exec-plans/active/runner.md#progress-log) demonstrated one app send, correlation, volatility and retirement, not CAPI or durable integration. Equivalent device proof only at the volatile boundary, never the [fixed resolver](../../src/model/copilot-access-linux.ts).
 
 ### Assumptions and boundaries
 
@@ -24,35 +24,38 @@ The [offline investigation and subsequent run](../exec-plans/active/runner.md#pr
 
 ```mermaid
 flowchart TD
-  chat-ui --> local-web
-  local-web --> identity-gate
-  identity-gate --> provider-fixture
-  local-web --> conversation
-  local-web --> workspace-store
-  local-web --> delivery-fixture
-  local-web --> oauth-admission
-  local-web --> oauth-validation-queue
-  local-web --> oauth-validation-store
-  oauth-admission --> oauth-grant-store
-  oauth-admission --> oauth-validation-slot
-  oauth-admission --> oauth-repository-metadata
-  oauth-admission --> oauth-pending-requests
-  oauth-admission --> workspace-store
-  oauth-pending-requests --> oauth-grant-store
-  oauth-pending-dispatch --> oauth-grant-store
-  oauth-pending-dispatch --> oauth-validation-slot
-  oauth-pending-dispatch --> oauth-validation-store
-  oauth-provision --> oauth-grant-store
-  oauth-validation-queue --> oauth-grant-store
-  oauth-validation-queue --> oauth-validation-slot
-  oauth-validation-queue --> oauth-validation-store
-  oauth-validation-slot --> oauth-validation-store
-  oauth-validation-slot --> copilot-access
-  oauth-validation-store --> oauth-grant-store
-  conversation --> model-adapter
-  conversation --> workspace-store
-  transcript-import --> workspace-store
-  oauth-provision --> workspace-store
+  chat-ui-->local-web
+  local-web-->identity-gate
+  identity-gate-->provider-fixture
+  local-web-->conversation
+  local-web-->workspace-store
+  local-web-->delivery-fixture
+  local-web-->oauth-admission
+  local-web-->oauth-validation-queue
+  local-web-->oauth-validation-store
+  oauth-admission-->oauth-grant-store
+  oauth-admission-->oauth-validation-slot
+  oauth-admission-->oauth-repository-metadata
+  oauth-admission-->oauth-pending-requests
+  oauth-admission-->workspace-store
+  oauth-pending-requests-->oauth-grant-store
+  oauth-pending-dispatch-->oauth-grant-store
+  oauth-pending-dispatch-->oauth-validation-slot
+  oauth-pending-dispatch-->oauth-validation-store
+  oauth-pending-dispatch-->attempt-launcher
+  attempt-launcher-->offline-runner
+  offline-runner-->copilot-access
+  oauth-provision-->oauth-grant-store
+  oauth-validation-queue-->oauth-grant-store
+  oauth-validation-queue-->oauth-validation-slot
+  oauth-validation-queue-->oauth-validation-store
+  oauth-validation-slot-->oauth-validation-store
+  oauth-validation-slot-->copilot-access
+  oauth-validation-store-->oauth-grant-store
+  conversation-->model-adapter
+  conversation-->workspace-store
+  transcript-import-->workspace-store
+  oauth-provision-->workspace-store
   node-validation
   worktree-validation
 ```
@@ -61,29 +64,31 @@ flowchart TD
 
 Same-origin browser edge. Fixtures are injected, never imported from `tests/` by product code. The [v0.14 contracts](../versions/design-v0.14.md#components-and-contracts) remain the released baseline.
 
-| Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
+|Contract ID|Component|Owning file / path|Callers (allowed importers)|Public interface, inputs/outputs, and error behavior|
 |---|---|---|---|---|
-| C-01 | chat-ui | `src/web/` | Browser | Existing OAuth controls, theme and responsive shell; explicit, transient PR observation. Proposal: explicit Session artifact list and inert, transient preview. |
-| C-02 | local-web | `src/server/` | chat-ui | Protected OAuth routes and private, no-store PR observation. Proposal: validate artifact selectors and reauthorize before private, no-store disclosure. |
-| C-03 | conversation | `src/conversation/` | local-web | Released queue and controls, unchanged. |
-| C-04 | model-adapter | `src/model/` | conversation | Released restricted execution, unchanged. |
-| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web, oauth-admission, oauth-provision | Existing workspace, search, query and Memory; no fixture persistence. Proposal: verify isolated artifact storage and project bounded rows in a protected read-only snapshot. |
-| C-06 | transcript-import | `src/conversation/` | Operator | Released offline import. |
-| C-07 | identity-gate | `src/server/` | local-web | Released fixture admission and actor/session mapping. |
-| C-08 | provider-fixture | `tests/` | identity-gate by injection; harness | Synthetic sign-in only. |
-| C-09 | delivery-fixture | `tests/`; interface in `src/server/` | local-web by injection; harness | Synthetic evidence and receipt inputs only. |
-| C-10 | node-validation | `tests/` | Operator | Fixed workload and exact cleanup. |
-| C-11 | worktree-validation | `tests/` | Operator | Fixed target, replacement and teardown. |
-| C-12 | oauth-admission | `src/server/` | local-web | Browser authority and one-shot; server selects bindings. Protected reads reuse local numeric account proof without refresh or credential disclosure. |
-| C-13 | oauth-grant-store | `src/conversation/` | oauth-admission, oauth-validation-queue, oauth-pending-requests, oauth-validation-store, oauth-provision, oauth-pending-dispatch | Exact grant generation, hashed recovery records and shared fenced writer. |
-| C-14 | copilot-access | `src/model/` | oauth-validation-slot | Fixed runner unchanged. Flow 27 BYOK remains offline-only; flow 28 uses a distinct restricted CAPI profile. Only redacted result and retirement proof leave the runner. |
-| C-15 | oauth-validation-queue | `src/server/` | local-web | Fixed submission and FIFO worker; exact original authority, confirmed pre-send intent and settlement by the same attempt. |
-| C-16 | oauth-repository-metadata | `src/server/` | oauth-admission | One bounded authenticated metadata GET; flow 16 only. |
-| C-17 | oauth-pending-requests | `src/server/` | oauth-admission | Submission and preclaim controls; mark only newly eligible rows. Protected redacted status; no runner calls. |
-| C-18 | oauth-validation-slot | `src/server/oauth-validation-slot.ts` | oauth-admission, oauth-validation-queue, oauth-pending-dispatch | Shared admission and release for all three entries; fail closed on busy, fenced or unproven state. |
-| C-19 | oauth-validation-store | `src/server/oauth-validation-store.ts` | local-web, oauth-validation-queue, oauth-validation-slot, oauth-pending-dispatch | Existing fixed records and redacted status; common durable marker clearance, intent and settlement via the fenced writer. |
-| C-20 | oauth-provision | `src/server/oauth-provision.ts` | Operator | Offline Memory install and receipt upgrade. Proposal: separate empty artifact install; refuse unverified or conflicting storage. No runtime entry. |
-| C-21 | oauth-pending-dispatch | `src/server/` | Hosted OAuth worker entry | Claim only eligible new rows; reprove exact authority, use shared slot, and settle the same attempt. No replay. |
+|C-01|chat-ui|`src/web/`|Browser|Existing OAuth controls, theme and responsive shell; explicit, transient PR observation. Proposal: explicit Session artifact list and inert, transient preview.|
+|C-02|local-web|`src/server/`|chat-ui|Protected OAuth routes and private, no-store PR observation. Proposal: validate artifact selectors and reauthorize before private, no-store disclosure.|
+|C-03|conversation|`src/conversation/`|local-web|Released queue and controls, unchanged.|
+|C-04|model-adapter|`src/model/`|conversation|Released restricted execution, unchanged.|
+|C-05|workspace-store|`src/conversation/`|conversation, transcript-import, local-web, oauth-admission, oauth-provision|Existing workspace, search, query and Memory; no fixture persistence. Proposal: verify isolated artifact storage and project bounded rows in a protected read-only snapshot.|
+|C-06|transcript-import|`src/conversation/`|Operator|Released offline import.|
+|C-07|identity-gate|`src/server/`|local-web|Released fixture admission and actor/session mapping.|
+|C-08|provider-fixture|`tests/`|identity-gate by injection; harness|Synthetic sign-in only.|
+|C-09|delivery-fixture|`tests/`; interface in `src/server/`|local-web by injection; harness|Synthetic evidence and receipt inputs only.|
+|C-10|node-validation|`tests/`|Operator|Fixed workload and exact cleanup.|
+|C-11|worktree-validation|`tests/`|Operator|Fixed target, replacement and teardown.|
+|C-12|oauth-admission|`src/server/`|local-web|Browser authority and one-shot; server selects bindings. Protected reads reuse local numeric account proof without refresh or credential disclosure.|
+|C-13|oauth-grant-store|`src/conversation/`|oauth-admission, oauth-validation-queue, oauth-pending-requests, oauth-validation-store, oauth-provision, oauth-pending-dispatch|Exact grant generation, hashed recovery records and shared fenced writer.|
+|C-14|copilot-access|`src/model/`|oauth-validation-slot, offline-runner|Fixed runner unchanged; offline BYOK distinct from restricted CAPI. Redacted outcome only; runner status is not external retirement proof.|
+|C-15|oauth-validation-queue|`src/server/`|local-web|Fixed submission and FIFO worker; exact original authority, confirmed pre-send intent and settlement by the same attempt.|
+|C-16|oauth-repository-metadata|`src/server/`|oauth-admission|One bounded authenticated metadata GET; flow 16 only.|
+|C-17|oauth-pending-requests|`src/server/`|oauth-admission|Submission and preclaim controls; mark only newly eligible rows. Protected redacted status; no runner calls.|
+|C-18|oauth-validation-slot|`src/server/oauth-validation-slot.ts`|oauth-admission, oauth-validation-queue, oauth-pending-dispatch|Shared admission and release for all three entries; fail closed on busy, fenced or unproven state.|
+|C-19|oauth-validation-store|`src/server/oauth-validation-store.ts`|local-web, oauth-validation-queue, oauth-validation-slot, oauth-pending-dispatch|Existing fixed records and redacted status; common durable marker clearance, intent and settlement via the fenced writer.|
+|C-20|oauth-provision|`src/server/oauth-provision.ts`|Operator|Offline Memory install and receipt upgrade. Proposal: separate empty artifact install; refuse unverified or conflicting storage. No runtime entry.|
+|C-21|oauth-pending-dispatch|`src/server/`|Hosted OAuth worker entry|New eligible claims only; exact authority, shared slot, same-attempt intent and settlement. No replay.|
+|C-22|attempt-launcher|Disposable harness|oauth-pending-dispatch|Owns private stdio and exact child lifecycle; supplies independent retirement verdict, never authority or store access.|
+|C-23|offline-runner|`src/model/runner/`|attempt-launcher|Actual isolated runner; preflight before prompt when feasible, one send, redacted status only.|
 
 ### Why these boundaries
 
@@ -208,12 +213,13 @@ Preserve the [install, protected read and display contract](../exec-plans/active
 
 ### 28. Execute a newly eligible OAuth Session request
 
-The [full M-28 pending-dispatch milestone](../exec-plans/active/pending-dispatch.md#m-28--execute-a-newly-eligible-oauth-session-request) governs this lane. **Production opt-in is currently refused** by [hosted startup](../../src/server/start-oauth.ts), not merely off by default. [Controlled evidence is partial](../exec-plans/active/pending-dispatch.md#progress-log); qualified author runtime and approved transport remain unproven.
+[M-28 contract](../exec-plans/active/pending-dispatch.md#m-28--execute-a-newly-eligible-oauth-session-request); [partial evidence](../exec-plans/active/pending-dispatch.md#progress-log) used a substitute and did not join the hosted worker to the isolated runner. [Current startup](../../src/server/start-oauth.ts) refuses production opt-in; keep refusing pending separately authorized live CAPI transport and explicit-only source proof. Restricted CAPI remains distinct, with no fallback.
 
-1. Opt-in and a fresh verified install marker gate new holder submissions only. Preserve exact request and original authority; no promotion or authorship transfer.
-2. Recheck both gates at admission. Use flow 21's shared slot and durable clearance; confirm claim and exact-attempt intent. Stop/Resume ends at claim.
-3. Before one send, reprove original authority, binding and explicit-only credential source. Use the distinct restricted, volatile CAPI profile with no fallback.
-4. Never replay a possible send. Keep uncertainty fenced until positive retirement and confirmed same-attempt settlement. Disclose only authorized redacted status.
+1. Recheck opt-in and fresh verified install marker at admission; only new holder submissions qualify. Preserve exact request/original author; no promotion or transfer. Through flow 21's slot and durable clearance, confirm exact claim; Stop/Resume ends there.
+2. The launcher owns private per-attempt stdio to the separate `network=none`, zero-swap runner. No app Docker socket, process takeover, new listener or shared socket. Control plane, OAuth grants and database stay outside. Only controlled account and loopback BYOK fixtures with synthetic credentials; preserve pins, device and confinement validation.
+3. Qualify before prompt when feasible. The app rechecks exact original authority and binding and confirms durable intent before the only prompt-bearing frame. Bridge copies are memory-only; existing request storage is unchanged. No raw stdout/stderr, reply, grant or prompt diagnostics; only redacted statuses and bounded control metadata.
+4. **Proposal — framing:** versioned fixed header (type, fresh 128-bit attempt ID bound to claim and exact child, byte length), strict phase order, bounded deadlines and lengths (prompt ≤512 UTF-8 bytes). Reject wrong identity, duplicate, malformed, oversized or truncated frames; no resynchronization or retransmission. Runner rechecks confinement before its single send.
+5. Lost or uncertain ACK never replays; possible send is ambiguous. Launcher independently verifies the exact child and descendants retired; runner ACK, EOF or timeout cannot prove retirement. Unproven retirement or settlement keeps the fence across restart. Release only after positive retirement and confirmed same-attempt settlement; disclose authorized redacted status only.
 
 ### 29. Choose a theme and navigate Sessions
 
@@ -246,12 +252,13 @@ Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) 
 - **A-26 — Sessions query boundary.** Holder is a filter, not permission. No text matching, writes, execution, provider calls or private row disclosure; see [controlled proof](../exec-plans/active/session-query.md#progress-log).
 - **A-27 — Proposal: artifact isolation and inert disclosure.** Structurally exclude artifact writer, legacy fallback and active rendering paths. Use [controlled environments](../../AGENTS.md#environments) to demonstrate exact empty install, tamper refusal, scope and both authority checks, immutable bounded reads across restart, literal display and no side effects on the exact candidate.
 - **A-28 — Local guarantee only.** Require exact-candidate proof; no CAPI delivery count, remote retention or cancellation guarantee.
-- **A-29 — Separate controlled proofs.** On the exact candidate demonstrate real product composition, durable fencing and GitHub transport with controlled responses; separately demonstrate the actual offline runner. Neither establishes live credential source, credit use or CAPI acceptance. See [Environments](../../AGENTS.md#environments).
+- **A-29 — Joined offline proof.** On one exact candidate join real hosted worker, browser, PostgreSQL and offline runner under controlled egress; prove send ordering, privacy, retirement and durable fencing. Earlier split proofs do not count. No live source, credit or CAPI proof. See [Environments](../../AGENTS.md#environments).
 - **A-30 — Presentation is not authority.** Persist only theme; retain literal rendering and existing requests, authorization and dispatch restrictions. Text meets WCAG AA contrast in both themes.
 - **A-31 — Observation is not delivery authority.** No automatic fetch, persistence, dispatch, or repository writes. Status and link prove neither permission, association with a Session or request, nor CI or merge readiness.
 
 ## Open questions and risks
 
 - **Shell behavior unverified:** first paint, cross-tab updates and narrow keyboard navigation need browser evidence.
+- **Composition unverified:** preflight must not consume a prompt; if the runner cannot separate qualification from prompt intake without weakening guards, report the blocker. Launcher uncertainty costs availability, not a bypass.
 - **Live activation unproven and out of scope.** Requires separate authorization, actual positive preflight for the exact candidate in a permitted rootless runtime, and already-admitted exact authority with actual explicit-only source proof. No mocks, policy changes, new profiles or consent to fill gaps. Uncertain fences can block across restart; no manual unfence.
 - **Retained risks.** Artifact screening is not a guarantee; no ingestion outside approved synthetic seeding. [Memory diagnostics](../exec-plans/active/memory-saves.md#progress-log) and [query timings](../exec-plans/active/memory-query.md#progress-log) do not prove artifact behavior. Target redaction/tools, broader queries, live gates and [simulation risks](../versions/design-v0.10.md#open-questions-and-risks) remain.

@@ -21,12 +21,13 @@ import { admittedShell, armShellPaint, assertOnlyThemeStored, checkPaint, oauthS
 const command = promisify(execFile);
 const [mode, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
+const joined = mode === '--joined';
 const existingOnly = mode === '--queue-existing';
 const rehearsal = process.env.C4_OAUTH_REHEARSAL;
 const ownRun = process.env.C4_OAUTH_RUN_ID;
 const spki = process.env.C4_TLS_SPKI;
 const run = interruption();
-const signal = AbortSignal.any([run.signal, AbortSignal.timeout(controlled ? 210_000 : 1_140_000)]);
+const signal = AbortSignal.any([run.signal, AbortSignal.timeout(controlled || joined ? 210_000 : 1_140_000)]);
 const startPath = '/auth/device/start';
 const recoverPath = '/auth/device/recover';
 const dispatchReadbackId = '3746db30-1cc6-43a6-9245-2d55f2018595';
@@ -51,7 +52,8 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
   'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped' |
   'memory-created' | 'memory-before' | 'memory-after' | 'memory-saved' | 'memory-query-checked' |
   'artifacts-empty' | 'artifacts-checked' | 'dispatch-claimed-read' | 'dispatch-ambiguous-read' |
-  'pr-checked' | 'pr-wrong-proof' | 'pr-failed-proof' | 'release-pr',
+  'pr-checked' | 'pr-wrong-proof' | 'pr-failed-proof' | 'release-pr' |
+  'joined-complete' | 'joined-ambiguous' | `${'joined' | 'joined-ack'}-${'claimed' | 'send_intent'}-read`,
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -65,7 +67,8 @@ async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'acces
   'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked' |
   'memory-created-checked' | 'memory-before-checked' | 'memory-after-checked' | 'memory-saved-checked' |
   'memory-query-durable' | 'artifacts-seeded' | 'dispatch-claimed' | 'dispatch-ambiguous' |
-  'dispatch-readback-checked' | 'pr-ready' | 'pr-verified' | 'pr-sending', timeout: number) {
+  'dispatch-readback-checked' | 'pr-ready' | 'pr-verified' | 'pr-sending' |
+  'joined-next' | `${'joined' | 'joined-ack'}-${'claimed' | 'send_intent'}`, timeout: number) {
   const deadline = AbortSignal.timeout(timeout);
   const bounded = AbortSignal.any([signal, deadline]);
   try {
@@ -1624,8 +1627,109 @@ async function profileReopen(fixture: Parameters<Parameters<typeof withBrowser>[
   assert.equal(starts, 1);
 }
 
+async function joinedPair(a: BrowserContext, b: BrowserContext) {
+  const people = [{ context: a, fixture: 'alice-fixture', actor: 'github-51274745' },
+    { context: b, fixture: 'bob-fixture', actor: 'github-371530974' }] as const;
+  const content = 'Synthetic joined request 🐈';
+  let detail = '';
+  let external = 0;
+  for (const { context, fixture } of people) {
+    context.on('request', request => { if (!request.url().startsWith(`${origin}/`)) external++; });
+    const { stdout: value, stderr } = await remote(`cat ${fixture}`);
+    assert.ok(!stderr && /^[A-Za-z0-9_-]{43}$/.test(value));
+    await context.addCookies([{ name: authCookies[2], value, domain: new URL(origin).hostname, path: '/',
+      secure: true, httpOnly: true, sameSite: 'Strict' }]);
+  }
+  async function recoverJoined() {
+    for (const { context, actor } of people) {
+      const page = context.pages()[0];
+      await signInPage(page);
+      await recover(page).click();
+      await visible(page, '#viewer');
+      const listed = await read(page);
+      assert.ok(listed.status === 200 && listed.viewer === actor && listed.session);
+      const path = `/sessions/${listed.session}`;
+      assert.ok(!detail || detail === path);
+      detail = path;
+      await page.locator(`#sessions a[href="${detail}"]`).click();
+      await visible(page, '#viewer');
+    }
+  }
+  const inspect = async (label: string, outcome: string, id: string) => {
+    for (const [i, { context }] of people.entries()) {
+      const page = context.pages()[0];
+      const path = `/api${detail}/pending-requests`;
+      const [list] = await Promise.all([
+        page.waitForResponse(item => item.url() === `${origin}${path}` && item.request().method() === 'GET', { timeout: 5_000 }),
+        page.getByRole('button', { name: 'Refresh pending requests', exact: true }).click(),
+      ]);
+      assert.ok(list.status() === 200 && list.headers()['cache-control'] === 'private, no-store');
+      const { requests } = await list.json();
+      assert.deepEqual(requests.filter((entry: { status: string }) => entry.status === outcome),
+        [{ author: people[0].actor, content, status: outcome }]);
+      const row = page.locator('#pending-list li').filter({ has: page.getByText(label, { exact: true }) });
+      await row.waitFor({ timeout: 4_000 });
+      assert.equal(await row.getByRole('button').count(), 0);
+      const result = await page.evaluate(async ({ path, id }) => {
+        const response = await fetch(`${path}/status`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: id }), signal: AbortSignal.timeout(3_000) });
+        return { status: response.status, cache: response.headers.get('cache-control'), text: await response.text() };
+      }, { path, id });
+      assert.equal(result.cache, 'private, no-store');
+      if (i === 0) assert.ok(result.status === 200 && result.text === JSON.stringify({ status: outcome }));
+      else assert.ok(result.status === 404 && !result.text.includes(id) && !result.text.includes(outcome));
+    }
+  };
+  await recoverJoined();
+  const ids: string[] = [];
+  for (const phase of ['joined', 'joined-ack'] as const) {
+    stage = `${phase} exact protected prompt submission`;
+    const page = a.pages()[0];
+    const record = (context: BrowserContext) => context.pages()[0].getByRole('button',
+      { name: 'Record pending request', exact: true });
+    assert.ok(await record(b).isDisabled());
+    await page.getByLabel('Request text (1–512 UTF-8 bytes)', { exact: true }).fill(content);
+    const [post] = await Promise.all([
+      page.waitForResponse(item => item.url() === `${origin}/api${detail}/pending-requests` &&
+        item.request().method() === 'POST', { timeout: 5_000 }),
+      record(a).click(),
+    ]);
+    assert.ok(post.status() === 201, 'pending admission not confirmed');
+    const { requestId } = post.request().postDataJSON();
+    assert.ok(typeof requestId === 'string' && /^[a-f0-9-]{36}$/.test(requestId));
+    ids.push(requestId);
+    for (const [store, status, label] of [['claimed', 'claimed', 'Claimed for execution'],
+      ['send_intent', 'send_unconfirmed', 'Send not confirmed — do not resend']] as const) {
+      stage = `${phase} protected ${status}`;
+      await waitFor(`${phase}-${store}`, 12_000);
+      await inspect(label, status, requestId);
+      await send(`${phase}-${store}-read`);
+    }
+    const [label, outcome] = phase === 'joined'
+      ? ['Completion confirmed', 'complete'] : ['Outcome uncertain — do not resend', 'ambiguous'];
+    const settle = AbortSignal.any([signal, AbortSignal.timeout(26_000)]);
+    for (;;) {
+      const confirmed = await page.evaluate(async ({ path, id, outcome }) => {
+        const response = await fetch(`${path}/status`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ requestId: id }), signal: AbortSignal.timeout(3_000) });
+        return response.status === 200 && await response.text() === JSON.stringify({ status: outcome });
+      }, { path: `/api${detail}/pending-requests`, id: requestId, outcome });
+      if (confirmed) break;
+      await delay(50, undefined, { signal: settle });
+    }
+    await inspect(label, outcome, requestId);
+    await send(phase === 'joined' ? 'joined-complete' : 'joined-ambiguous');
+    await waitFor(phase === 'joined' ? 'joined-next' : 'restarted', 22_000);
+    await recoverJoined();
+  }
+  stage = 'joined same-attempt redacted readback after restart';
+  await inspect('Completion confirmed', 'complete', ids[0]);
+  await inspect('Outcome uncertain — do not resend', 'ambiguous', ids[1]);
+  assert.equal(external, 0);
+}
+
 async function pair() {
-  assert.ok(process.platform === 'win32' && (controlled || existingOnly || mode === '--live') && !extra.length);
+  assert.ok(process.platform === 'win32' && (joined || controlled || existingOnly || mode === '--live') && !extra.length);
   assert.ok(rehearsal === undefined || (controlled &&
     ['existing', 'existing-abort', 'profile-reopen', 'profile-reopen-headed'].includes(rehearsal)));
   assert.ok(ownRun && /^c4-oauth-pair-[A-Za-z0-9]{6}$/.test(ownRun) && spki && /^[A-Za-z0-9+/]{43}=$/.test(spki));
@@ -1668,6 +1772,7 @@ async function pair() {
         if (rehearsal === 'profile-reopen' || rehearsal === 'profile-reopen-headed') return profileReopen(fixture, bContext);
         if (rehearsal) return rehearseExisting(aContext, bContext);
         if (controlled) return controlledPair(aContext, bContext);
+        if (joined) return joinedPair(aContext, bContext);
         const [a, b] = [aContext.pages()[0], bContext.pages()[0]];
         const people = [{ page: a, context: aContext, label: 'Alice', actor: 'github-51274745' },
           { page: b, context: bContext, label: 'Bob', actor: 'github-371530974' }] as const;

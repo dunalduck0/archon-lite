@@ -6,9 +6,9 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { CopilotClient, RuntimeConnection } from '@microsoft/copilot-sdk';
+import { CopilotClient, RuntimeConnection, type CopilotClientOptions } from '@microsoft/copilot-sdk';
 import { resolveAccessRuntime } from '../../src/model/copilot-access-linux.ts';
-import { createVolatileRunner } from '../../src/model/runner/index.ts';
+import { attemptFrame, attemptReader, createPreparedOfflineRunner, createVolatileRunner } from '../../src/model/runner/index.ts';
 import { resolveVolatileRuntime, type HostEvidence } from '../../src/model/runner/linux.ts';
 
 const record = (input: unknown): Record<string, unknown> => {
@@ -65,7 +65,8 @@ if (mode === 'success') {
   ]) await assert.rejects(resolveVolatileRuntime(bad), { message: 'unqualified volatile runtime' });
 }
 assert.deepEqual(await readdir(scratch), []);
-const prompt = 'synthetic runner investigation prompt';
+const joined = mode === 'joined' || mode === 'joined-ack';
+const prompt = joined ? 'Synthetic joined request 🐈' : 'synthetic runner investigation prompt';
 const reply = 'synthetic runner investigation reply';
 const journalRoot = join(scratch, 'volatile-attempt/runtime/state');
 let attempts = 0;
@@ -114,16 +115,15 @@ const fixture = createServer(async (req, res) => {
   }
 }).listen(0, '127.0.0.1');
 await new Promise<void>(resolve => fixture.once('listening', resolve));
-const address = fixture.address();
-assert.ok(address && typeof address === 'object');
 function addressPort() {
   const bound = fixture.address();
   assert.ok(bound && typeof bound === 'object');
   return bound.port;
 }
 const report = join(scratch, 'wire-summary');
-try {
-  const run = createVolatileRunner({ ...config, providerPort: address.port, deadlineMs: mode === 'crash' ? 30_000 : 6_000 }, options => {
+async function exercise() {
+  const runnerConfig = { ...config, providerPort: addressPort(), deadlineMs: joined ? 20_000 : mode === 'crash' ? 30_000 : 6_000 };
+  const makeClient = (options: CopilotClientOptions) => {
     const original = options.runtime;
     assert.ok(original?.kind === 'spawned-stdio' && original.args && original.path);
     class TransportFault extends CopilotClient {
@@ -137,8 +137,40 @@ try {
     return new Client({ ...options, runtime: RuntimeConnection.forSpawnedStdio({
       ...original, args: [fileURLToPath(new URL('./wire.ts', import.meta.url)), mode, report, ...original.args],
     }) });
-  });
-  const result = await run({
+  };
+  if (mode === 'prepare' || joined) {
+    const identity = process.argv[4];
+    let prepared = false;
+    let received = false;
+    const prepare = createPreparedOfflineRunner(runnerConfig, makeClient);
+    const result = await prepare({
+      signal: authority.signal,
+      async readPrompt(signal) {
+        prepared = true;
+        const channel = attemptReader(process.stdin, identity, signal);
+        process.stdout.write(attemptFrame(identity, 'prepared'));
+        const prompt = await channel.prompt().catch(() => undefined);
+        received = prompt !== undefined;
+        return prompt;
+      },
+    });
+    const wire = record(JSON.parse(await readFile(report, 'utf8')));
+    assert.equal(prepared, true);
+    assert.ok(joined || !received);
+    const status = !received ? 'refused' : mode === 'joined-ack' ? 'ambiguous' : 'completed';
+    if (result.status !== status || wire.sends !== Number(received) || attempts !== Number(received) ||
+        (received && (wire.exact !== true || wire.acknowledgments !== 1 || wire.assistant !== true || wire.idle !== true))) {
+      console.error(`joined-runner phase=${result.status} received=${received} rpc=${Number(wire.sends)} provider=${attempts} exact=${wire.exact === true} ack=${Number(wire.acknowledgments)} assistant=${wire.assistant === true} idle=${wire.idle === true}`);
+    }
+    assert.deepEqual(result, { status, retirement: 'confirmed' });
+    assert.equal(wire.sends, received ? 1 : 0);
+    assert.equal(attempts, received ? 1 : 0);
+    if (received) assert.ok(wire.exact === true && wire.acknowledgments === 1 && wire.assistant === true && wire.idle === true);
+    assert.deepEqual(await readdir(scratch), ['wire-summary']);
+    process.stdout.write(attemptFrame(identity, status));
+    return;
+  }
+  const result = await createVolatileRunner(runnerConfig, makeClient)({
     prompt, signal: authority.signal,
     isCurrent: async () => mode !== 'authority' || !admitted,
     confirmSendIntent: async () => { admitted = true; return mode !== 'intent'; },
@@ -168,7 +200,7 @@ try {
     assert.equal(wire.idle, true);
   }
   if (mode === 'retirement') {
-    const next = await createVolatileRunner({ ...config, providerPort: address.port })({
+    const next = await createVolatileRunner({ ...config, providerPort: addressPort() })({
       prompt, signal: new AbortController().signal, isCurrent: async () => true,
       confirmSendIntent: async () => { throw Error('unconfirmed fence admitted a second intent'); },
     });
@@ -178,6 +210,9 @@ try {
   } else {
     assert.deepEqual(await readdir(scratch), ['wire-summary']);
   }
+}
+try {
+  await exercise();
 } finally {
   fixture.closeAllConnections();
   await new Promise<void>(resolve => fixture.close(() => resolve()));

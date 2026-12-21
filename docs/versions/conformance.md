@@ -1,6 +1,6 @@
 # v1.0 target conformance — interim matrix
 
-**2026-12-21 · Evidence baseline: v0.30 controlled checkpoint · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-28][C28] adds controlled worker, acknowledgment-loss and browser projection evidence but no hosted-to-isolated CAPI proof; production activation is refused. [M-29][C29] qualifies the OAuth theme and responsive shell. [M-30][C30] adds requester-only PR observation with controlled transport, not run association or live delivery.
+**2026-12-21 · Evidence through the M-31 controlled joined pair · Not release readiness.** The immutable [design target][D] and [UI target][U] are the requirements; the [full arena evidence report][R] and checkpoint logs are the evidence. v0.14 (`572d146`) is the last live-accepted release: two real authors each sent one fixed Copilot prompt, serially. Later controlled checkpoints do not extend that live claim. [M-29][C29] qualifies the OAuth theme and responsive shell. [M-30][C30] adds requester-only PR observation, not run association or live delivery. [M-31][C31] joins the hosted worker to the isolated SDK/CLI with synthetic identity and an offline provider; it does not qualify a real author-bound CAPI transport, and production activation is refused.
 
 - **Real** — the exact, bounded requirement in the row is implemented and supported by evidence of the actual mechanism. Controlled runs with real PostgreSQL, HTTPS, Edge or Docker can prove local behavior, not a live-provider claim.
 - **Stand-in** — the behavior exists only on a fixed, synthetic, legacy or operator-only path that substitutes for the target capability. A fixed prompt is still a stand-in for a general task even if the provider is real.
@@ -26,8 +26,8 @@ The **Controlled / source** column includes code inspection, fixtures and actual
 | A08 | Web → Identity → GitHub: verify the GitHub account, then admit before granting access | Real | [Admission][Identity] | [Two accounts][L13] |
 | A09 | Identity owns roster and distinct per-user grants | Real | [Admission][Identity], [grant storage][Grants] | [Grant persistence][L13] |
 | A10 | Web → Sessions: check holder and control rights for retained pending records | Real | [Claim][C18], [admission][C19], [controls][C20] | — |
-| A11 | Web → Sessions: acknowledge a general task only after atomically committing its message and executable queued run | Missing | [Pending record][C19] is not executable; [runner][C27] is unwired | — |
-| A12 | Sessions → Identity: original-author credentials, not holder credentials, with no fallback for general runs | Stand-in | [Fixed fence][C21]; no dispatch [C27] | [Fixed author probe][L14] |
+| A11 | Web → Sessions: acknowledge a general task only after atomically committing its message and executable queued run | Missing | [Pending record][C19] is executable only in the [controlled composition][C31] | — |
+| A12 | Sessions → Identity: original-author credentials, not holder credentials, with no fallback for general runs | Stand-in | [Fixed fence][C21], [joined synthetic author proof][C31] | [Fixed author probe][L14] |
 | A13 | Sessions owns retained history and per-session artifact read/list | Real | [History][C17], [artifact list][C26] (literal text only) | [Read-only workspace][L13] |
 | A14 | Sessions owns executable queues, SDK sessions, Stop/Resume and recovery for general tasks | Stand-in | [Legacy queue][C05], [fixed queue][C15], [undispatched controls][C20] | [Legacy queue][L05] |
 | A15 | Sessions tracks each run's worktree, GitHub actions, PR status and repair attempts; lists its PRs | Missing | [Operator worktree][C12], [synthetic PR status][C09] do not track real runs | — |
@@ -75,7 +75,7 @@ The **Controlled / source** column includes code inspection, fixtures and actual
 | F22 | Both model-facing domains filter before limits and expose only shared data, no raw SQL, credentials or private run state | Missing | [Browser Memory][C24], [Session projection][C17] only | — |
 | F23 | Agent writes acknowledge after commit and repeat of the same request cannot duplicate a write | Missing | [Human save reconciliation][C23], no agent writes | — |
 | F24 | Durable pending request retains exact original author and server-selected repository through handoff/restart | Real | [Pending admission][C19], [controls][C20]; no execution | — |
-| F25 | Each accepted task is an executing repository-bound run, sent via its author's SDK with progress saved for replay/recovery | Missing | [Pending][C19] + [volatile one-send probe][C27] do not compose at baseline | [One fixed prompt only][L14] |
+| F25 | Each accepted task is an executing repository-bound run, sent via its author's SDK with progress saved for replay/recovery | Missing | [Joined offline attempt][C31] proves protected status and no replay after possible send, not author-bound CAPI, SDK resume or repository work | [One fixed prompt only][L14] |
 | F26 | Work survives closing the browser | Stand-in | [Fixed queue disconnect/logout][C15], [legacy][C05] | [Legacy chat][L05] |
 | F27 | Queued: durable visible queue starts tasks when Session and host have capacity | Stand-in | [Pending list][C19], [legacy queue][C05], [fixed queue][C15] | [Legacy chat][L05] |
 | F28 | Running: only current execution may advance; stale callbacks cannot commit or initiate actions | Stand-in | [Legacy fences][C05], [shared fixed slot][C21] | — |
@@ -114,7 +114,7 @@ The **Controlled / source** column includes code inspection, fixtures and actual
 |---|---|---|---|---|
 | INV-1 | Shared workspace: every member reads Sessions/Memory/lists artifacts; holder submits; only submitter stops/resumes | Missing | [Workspace][C25], [Memory][C22], [artifacts][C26] and [pending-only controls][C20]; executable controls unproven | [Shared read only][L13] |
 | INV-2 | Independent build/runtime: no Archon code/history/schema/container/runtime; no Azure dependency, credentials or private feeds | Real | [Dependency manifest][Pkg], [CI][CI], independent [schema][C03] and [operator image][C11] | [Standalone deployment][L13] |
-| INV-3 | Immutable run author/repository and exclusively their GitHub credentials/per-user SDK including restart | Missing | [Durable binding][C19] stops at pending; [runner][C27] not connected | [Fixed serial probes][L14] |
+| INV-3 | Immutable run author/repository and exclusively their GitHub credentials/per-user SDK including restart | Missing | [Durable binding][C19], [joined synthetic proof][C31]; real author credentials do not enter the offline SDK | [Fixed serial probes][L14] |
 | INV-4 | Disconnect continuity, committed recovery or explained block, stopped runs stay stopped, no blind external retries | Missing | [Legacy queue][C05], [fixed fences][C21], [volatile no-resend][C27]; no real GitHub write recovery | [Legacy no replay][L05] |
 | INV-5 | Routine delivery without extra approvals; merges only tested commit under GitHub rules | Missing | [Manual confirmation simulation][C10] is not automated delivery | — |
 | INV-6 | Builds/tests only in dev container without control sockets, credentials or other worktrees | Stand-in | [Real operator-only container][C11] and [worktree check][C12]; no product workload path | — |
@@ -265,6 +265,7 @@ On a new published checkpoint, record the exact commit, release/checkpoint statu
 [C28]: ../exec-plans/active/pending-dispatch.md#progress-log
 [C29]: ../exec-plans/active/oauth-shell.md#progress-log
 [C30]: ../exec-plans/active/pr-observation.md#progress-log
+[C31]: ../exec-plans/active/joined-runner.md#progress-log
 [Ubuntu]: ../exec-plans/active/queue.md#progress-log
 [App]: ../../src/server/start-oauth.ts
 [Identity]: ../../src/server/oauth-admission.ts

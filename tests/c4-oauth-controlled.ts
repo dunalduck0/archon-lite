@@ -20,8 +20,10 @@ import { createCopilotAccessRunner, createCopilotAccessRuntime } from '../src/mo
 import { createOAuthValidationQueue } from '../src/server/oauth-validation-queue.ts';
 import { createOAuthValidationSlot } from '../src/server/oauth-validation-slot.ts';
 import { createOAuthValidationStore } from '../src/server/oauth-validation-store.ts';
+import { createOAuthPendingDispatch } from '../src/server/oauth-pending-dispatch.ts';
 import { oauthMetadataOptions, oauthRepositoryBinding, oauthValidationRoutes } from '../src/server/start-oauth.ts';
 import { sql } from './c4-postgres.ts';
+import { hostedPrepare } from './runner/hosted.ts';
 
 const accounts = [51274745, 371530974];
 const marker = (account: number) => `c4_synthetic_oauth_placeholder_${account}`;
@@ -30,8 +32,10 @@ const login = (account: number) => `fixture-${account}`;
 async function main() {
   const [phase, runtime] = process.argv.slice(2);
   const liveExisting = phase === 'queue-existing';
+  const joined = phase === 'joined' || phase === 'joined-ack';
   const profileReopen = phase === 'profile-sign-in' || phase === 'profile-reopened';
-  if (process.platform !== 'linux' || (!profileReopen && !['before', 'after', 'existing-seed', 'existing', 'queue-existing'].includes(phase)) ||
+  if (process.platform !== 'linux' || (!joined && !profileReopen &&
+      !['before', 'after', 'existing-seed', 'existing', 'queue-existing'].includes(phase)) ||
       !runtime || process.argv.length !== 4) {
     throw new Error('Invalid controlled invocation');
   }
@@ -269,6 +273,11 @@ async function main() {
   });
   const hour = 60 * 60_000;
   const existing = phase === 'existing' || liveExisting;
+  const dispatch = joined ? createOAuthPendingDispatch({
+    store, grants, slot: shared, account: provider.account, binding: oauthRepositoryBinding,
+    isAllowed: async (account, session) => accounts.includes(account) && !!await reads.read(oauthAccountActor(account), session),
+    prepare: await hostedPrepare(),
+  }) : undefined;
   const identity = oauthAdmission(existing ? {
     account: provider.account,
     async begin() { throw new Error('Existing-state device start refused'); },
@@ -282,7 +291,7 @@ async function main() {
     pause: (ms, signal) => delay(ms, undefined, { signal }),
   }, {
     slot: existing ? undefined : slot, observe: stage => console.log(`OAuth Copilot access: ${stage}`),
-  }, metadataEnabled ? oauthMetadataOptions(transport) : undefined, oauthRepositoryBinding);
+  }, metadataEnabled ? oauthMetadataOptions(transport) : undefined, oauthRepositoryBinding, joined);
   try {
     if (existing) {
       // The gate is for the initial validation, never startup dispatch or replay.
@@ -292,7 +301,7 @@ async function main() {
         assert.deepEqual(rows, []);
       });
     }
-    if (phase === 'before') {
+    if (phase === 'before' || phase === 'joined') {
       for (const [i, account] of accounts.entries()) {
         const { secret } = await grants.commit(account, marker(account));
         await mark(i === 0 ? 'alice-fixture' : 'bob-fixture', secret);
@@ -319,7 +328,7 @@ async function main() {
     } : routes);
     const stop = () => {
       stopping.abort();
-      const drained = queue.close();
+      const drained = Promise.all([queue.close(), dispatch?.close()]);
       void app.close().finally(async () => {
         try { await drained; } finally { await grants.close(); }
       }).then(async () => {
@@ -332,10 +341,12 @@ async function main() {
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
-    if (!existing) void queue.start();
+    if (!existing && !joined) void queue.start();
+    void dispatch?.start();
     console.log(oauthOrigin);
   } catch {
     identity.close();
+    await dispatch?.close();
     await queue.close();
     await grants.close();
     throw new Error('Controlled OAuth startup failed');

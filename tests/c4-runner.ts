@@ -91,7 +91,7 @@ test('only unaliased private tmpfs with effective scoped swap exclusion qualifie
 });
 
 if (process.platform === 'linux') {
-  test('actual Ubuntu rootless preflight', { timeout: 90_000 }, inRootlessContainer);
+  test('actual Ubuntu rootless preflight', { timeout: 90_000 }, () => inRootlessContainer());
 }
 
 const prompt = 'synthetic input';

@@ -72,11 +72,13 @@ test('stopped-app dispatch installation and acknowledgment-loss recovery', { tim
                 new Headers(init?.headers).get('authorization') === `Bearer ${token}`);
               return Response.json({ id: alice, login: 'synthetic-alice' });
             }).account,
-            async run(request) {
+            async prepare() {
               runs++;
-              const signal = AbortSignal.timeout(3000);
-              if (await request.confirmSendIntent(signal).catch(() => false) && await request.authorizeSend(signal)) sends++;
-              return { status: sends ? 'ambiguous' : 'refused', retirement: 'confirmed' };
+              return {
+                ready: true,
+                async send() { sends++; return 'ambiguous'; },
+                async retire() { return true; },
+              };
             },
           });
         const slot = createOAuthValidationSlot(parent, async () => ({ status: 'denied' }), store);
@@ -277,20 +279,26 @@ test('stopped-app dispatch installation and acknowledgment-loss recovery', { tim
           [sessionId, `github-${accountId}`]));
           return result.rowCount === 1;
         },
-        // Worker/storage check only. This double does not qualify the CAPI adapter.
-        async run(request) {
-          assert.ok(request.token === 'synthetic_dispatch_replacement' && request.login === 'synthetic-alice' &&
-            request.prompt === '  synthetic request 🐈\n');
+        // Worker/storage check only, separate from joined runner qualification.
+        async prepare(attemptId, signal) {
+          assert.match(attemptId, /^[0-9a-f]{32}$/);
           assert.equal(await store.clearToStart(), false);
           assert.deepEqual((await pending(authority, { kind: 'status', requestId: eligible }))?.value, { status: 'claimed' });
           assert.equal((await pending(authority, { kind: 'stop', requestId: eligible, version: '3' }))?.value, 'conflict');
-          assert.deepEqual(await slot.runProbe(request), { status: 'busy' });
-          const signal = AbortSignal.timeout(3000);
-          assert.equal(await request.confirmSendIntent(signal), true);
-          assert.equal(await request.confirmSendIntent(signal), false);
-          assert.equal(await request.authorizeSend(signal), true);
-          sends++;
-          return { status: 'ambiguous', retirement: 'confirmed' };
+          assert.deepEqual(await slot.runProbe({
+            token: 'synthetic_dispatch_replacement', login: 'synthetic-alice', signal, isCurrent: async () => true,
+          }), { status: 'busy' });
+          return {
+            ready: true,
+            async send(prompt) {
+              assert.equal(prompt, '  synthetic request 🐈\n');
+              assert.deepEqual((await pending(authority, { kind: 'status', requestId: eligible }))?.value,
+                { status: 'send_unconfirmed' });
+              sends++;
+              return 'ambiguous';
+            },
+            async retire() { return true; },
+          };
         },
       });
       void worker.start();

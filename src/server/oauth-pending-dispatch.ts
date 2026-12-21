@@ -1,6 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
-import type { createAuthorRunner } from '../model/runner/index.ts';
 import { validPendingContent, type PendingBinding } from './oauth-pending-requests.ts';
 import type { OAuthProvider } from './oauth-provider.ts';
 import { runtimeSafe, type createOAuthValidationSlot } from './oauth-validation-slot.ts';
@@ -13,10 +12,16 @@ type Options = {
   binding: PendingBinding;
   account: OAuthProvider['account'];
   isAllowed(accountId: number, sessionId: string): Promise<boolean>;
-  run: ReturnType<typeof createAuthorRunner>;
+  prepare: PreparePendingAttempt;
 };
 
-export function createOAuthPendingDispatch({ store, grants, slot, binding, account, isAllowed, run }: Options) {
+export type PreparePendingAttempt = (attemptId: string, signal: AbortSignal) => Promise<{
+  ready: boolean;
+  send(prompt: string, signal: AbortSignal): Promise<'completed' | 'ambiguous' | 'refused'>;
+  retire(): Promise<boolean>;
+}>;
+
+export function createOAuthPendingDispatch({ store, grants, slot, binding, account, isAllowed, prepare }: Options) {
   const shutdown = new AbortController();
   const { signal } = shutdown;
   let running: Promise<void> | undefined;
@@ -26,54 +31,50 @@ export function createOAuthPendingDispatch({ store, grants, slot, binding, accou
     let claimed: Awaited<ReturnType<Options['store']['claimPending']>>;
     let claimFailed = false;
     let intent: Promise<boolean> | undefined;
-    const check = (other: AbortSignal) => AbortSignal.any([signal, lifetime.signal, other]);
     return slot.runPending(signal, async () => {
       try { claimed = await store.claimPending(); } catch {
         claimFailed = true;
         return { status: 'fenced' };
       }
       if (!claimed || signal.aborted) return { status: 'denied' };
+      const deadline = AbortSignal.any([signal, lifetime.signal, AbortSignal.timeout(60_000)]);
       const { accountId, sessionId, generation, content, repositoryId, repository } = claimed.claim;
       const matches = () => {
         const repo = binding(accountId);
         return repo?.repositoryId === repositoryId && repo.repository === repository;
       };
-      async function exact(other: AbortSignal) {
-        const current = check(other);
-        if (current.aborted || !matches() || !await isAllowed(accountId, sessionId) || current.aborted) return;
+      async function exact() {
+        if (deadline.aborted || !matches() || !await isAllowed(accountId, sessionId) || deadline.aborted) return;
         const grant = await grants.selectGeneration(accountId, generation);
-        if (!current.aborted && matches()) return grant?.token;
+        if (!deadline.aborted && matches()) return grant?.token;
       }
-      if (!validPendingContent(content)) return { status: 'denied' };
-      const token = await exact(signal);
+      if (!validPendingContent(content) || !content.trim()) return { status: 'denied' };
+      const token = await exact();
       if (!token) return { status: 'denied' };
-      const proof = await account(token, signal);
-      if (proof.status !== 'verified' || proof.id !== accountId || !proof.login || signal.aborted) return { status: 'denied' };
+      const proof = await account(token, deadline);
+      if (proof.status !== 'verified' || proof.id !== accountId || !proof.login || deadline.aborted) return { status: 'denied' };
       const login = proof.login;
-      const provedAt = performance.now();
-      const isCurrent = async (other: AbortSignal) => performance.now() - provedAt < 300_000 &&
-        await exact(other) === token && performance.now() - provedAt < 300_000;
-      const result = await run({
-        prompt: content, token, login, signal, isCurrent,
-        async confirmSendIntent(other) {
-          if (!await isCurrent(other) || check(other).aborted || intent || !claimed) return false;
+      const channel = await prepare(claimed.attemptId, deadline);
+      let completed = false;
+      let retired = false;
+      try {
+        if (channel.ready && await exact() === token && !deadline.aborted) {
           intent = claimed.intent();
-          // Attach a handler even if the bounded runner stops waiting.
-          intent.catch(() => undefined);
-          return await intent && !check(other).aborted;
-        },
-        async authorizeSend(other) {
-          const current = check(other);
-          if (!await isCurrent(current)) return false;
-          const again = await account(token, current);
-          return again.status === 'verified' && again.id === accountId && again.login === login &&
-            await isCurrent(current) && !current.aborted;
-        },
-      });
-      if (result.retirement === 'unconfirmed') return { status: 'retirement-unconfirmed' };
-      if (result.status === 'fenced') return { status: 'fenced' };
-      return result.status === 'completed' && result.retirement === 'confirmed'
-        ? { status: 'completed', retirement: 'confirmed' } : { status: 'denied' };
+          if (await intent && !deadline.aborted) {
+            const again = await account(token, deadline);
+            if (again.status === 'verified' && again.id === accountId && again.login === login &&
+                await exact() === token && !deadline.aborted) {
+              completed = await channel.send(content, deadline) === 'completed' && !deadline.aborted;
+            }
+          }
+        }
+      } catch {
+        // The persisted intent determines ambiguity; never retry the channel.
+      } finally {
+        retired = await channel.retire();
+      }
+      if (!retired) return { status: 'retirement-unconfirmed' };
+      return completed ? { status: 'completed', retirement: 'confirmed' } : { status: 'denied' };
     }, async result => {
       lifetime.abort();
       if (claimFailed) return false;

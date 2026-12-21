@@ -5,7 +5,7 @@ import { Writable } from 'node:stream';
 const [mode, report, stdio, supervisor, role, control, , ...args] = process.argv.slice(2);
 const child = spawn(process.execPath, [stdio, supervisor, role, control, String(process.pid), ...args],
   { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
-const prompt = 'synthetic runner investigation prompt';
+const prompt = mode === 'joined' || mode === 'joined-ack' ? 'Synthetic joined request 🐈' : 'synthetic runner investigation prompt';
 const reply = 'synthetic runner investigation reply';
 let sends = 0, acknowledgments = 0, exact = true, user = false, assistant = false, idle = false;
 let sendId: unknown, pinId: unknown, restrictionId: unknown;
@@ -100,7 +100,7 @@ child.stdout.pipe(relay('out', process.stdout, message => {
   if (sendId !== undefined && message.id === sendId) {
     if (typeof record(message.result)?.messageId === 'string') acknowledgments++;
     publish();
-    if (mode === 'ack') return false;
+    if (mode === 'ack' || mode === 'joined-ack') return false;
   }
   if (message.method === 'session.event') {
     const event = record(record(message.params)?.event);

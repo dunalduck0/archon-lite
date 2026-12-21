@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { Writer } from '../conversation/snapshot-store.ts';
 import type { openOAuthGrantStore } from '../conversation/oauth-grant-store.ts';
 import { dispatchFence, dispatchInstalled, dispatchRows, requireDispatchDiagnostics } from './oauth-pending-install.ts';
@@ -105,7 +105,7 @@ export function createOAuthValidationStore(owner: Pick<Awaited<ReturnType<typeof
       });
     },
     async claimPending() {
-      const attemptId = randomUUID();
+      const attemptId = randomBytes(16).toString('hex');
       const claim = await run(async ({ query }) => {
         if (!await dispatchInstalled(query)) return;
         await requireDispatchDiagnostics(query);
@@ -129,6 +129,7 @@ export function createOAuthValidationStore(owner: Pick<Awaited<ReturnType<typeof
       const where = 'ordinal = $1 AND attempt_id = $2';
       return {
         claim,
+        attemptId,
         async intent() {
           return run(async ({ query, hasGeneration }) => {
             if (!await dispatchInstalled(query) || !await member(query, claim.accountId, claim.sessionId, true) ||

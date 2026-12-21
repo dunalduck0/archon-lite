@@ -234,3 +234,11 @@
 |---|---|
 | Does observing a PR associate it with a run or prove write authority? | No. Verify exact author, repository and PR once and expose only a requester-local status and canonical link. No persistence, CI or permission inference, polling, or repository writes. |
 | What does the checkpoint prove? | Actual controlled app boundaries with synthetic GitHub transport. Live provider observation and the delivery lifecycle remain separate. |
+
+## v0.31
+
+| Question | Arena proxy decision |
+|---|---|
+| How should the LAN worker reach the isolated runner? | Give one owned launcher a private per-attempt stdio stream. Qualify the SDK/CLI without the prompt, then send one bounded frame after durable intent and fresh exact author checks. No app Docker access, shared listener, inherited credential or fallback. |
+| Does runner completion release the slot? | No. Require independent positive retirement of the exact child and confirmed original-attempt settlement. Keep uncertain results fenced and never replay a possible send. |
+| Does this qualify production activation? | No. Publish only bounded offline composition evidence. Real author-bound CAPI and permitted egress, composed failure-injection gaps, and live acceptance remain separate. |

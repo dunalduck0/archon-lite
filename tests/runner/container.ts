@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { setTimeout } from 'node:timers/promises';
+import { attemptFrame, attemptReader } from '../../src/model/runner/index.ts';
 import { inspectHost } from '../../src/model/runner/linux.ts';
 
 const exec = promisify(execFile);
@@ -16,7 +18,15 @@ export const cliExecutable = '/c4-home/arena/c4/c4-tools/copilot';
 const cliSource = 'c4-tools/node_modules/@github/copilot-linux-x64/copilot';
 const libraryRoot = '/usr/lib/x86_64-linux-gnu';
 
-export async function inRootlessContainer() {
+type Exchange = {
+  identity: string;
+  mode: 'prepare' | 'joined' | 'joined-ack';
+  signal: AbortSignal;
+  prompt(signal: AbortSignal): Promise<string | undefined>;
+  retired?(): void;
+};
+
+async function rootlessContainer(exchange?: Exchange) {
   const arena = await realpath(join(homedir(), 'arena/c4'));
   const release = await readFile('/etc/os-release', 'utf8');
   const uid = process.getuid?.();
@@ -24,7 +34,7 @@ export async function inRootlessContainer() {
   const socket = `/run/user/${uid}/docker.sock`;
   assert.equal((await stat(socket)).uid, uid);
   const docker = (args: string[]) => exec('/usr/bin/docker', ['--host', `unix://${socket}`, ...args], {
-    env: { ...process.env, DOCKER_CONTEXT: undefined, DOCKER_CONFIG: join(tmpdir(), '.c4-offline-docker-config') },
+    env: { HOME: homedir(), PATH: '/usr/bin:/bin', DOCKER_CONFIG: join(tmpdir(), '.c4-offline-docker-config') },
     timeout: 20_000, maxBuffer: 128 * 1024,
   });
   const { stdout: info } = await docker(['info', '--format', '{{.CgroupVersion}} {{json .SecurityOptions}}']);
@@ -34,7 +44,9 @@ export async function inRootlessContainer() {
   assert.equal(id.trim(), image);
   const home = await mkdtemp(join(arena, 'c4-m27-'));
   const name = home.slice(arena.length + 1);
-  let owned = false;
+  let owned: string | undefined;
+  let scope: string | undefined;
+  let verifiedPreparation = false;
   try {
     const checkout = await realpath(process.cwd());
     assert.ok(checkout.startsWith(`${arena}/`), 'use a disposable readable candidate stage under the arena');
@@ -47,7 +59,7 @@ export async function inRootlessContainer() {
       { flag: 'wx', mode: 0o555 });
     await access(checkout, constants.R_OK);
     const bind = (source: string, dest: string) => ['--mount', `type=bind,src=${source},dst=${dest},readonly`];
-    await docker([
+    const { stdout: created } = await docker([
       'create', '--name', name, '--init', '--pull=never', '--network=none', '--read-only', '--memory=1g',
       '--memory-swap=1g', '--pids-limit=128', '--ulimit', 'core=0:0', '--security-opt', 'no-new-privileges',
       '--cap-drop=ALL', '--user', '1000:1000', '--env', 'HOME=/c4-home', '--workdir', candidate,
@@ -59,16 +71,57 @@ export async function inRootlessContainer() {
       '--tmpfs', `${scratch}:rw,exec,nosuid,nodev,size=512m,mode=0700,uid=1000,gid=1000`,
       image, 'sleep', '120',
     ]);
-    owned = true;
-    await docker(['start', name]);
-    const { stdout: initialLayer } = await docker(['diff', name]);
-    const { stdout: details } = await docker(['inspect', name, '--format',
+    assert.match(created.trim(), /^[a-f0-9]{64}$/);
+    owned = created.trim();
+    await docker(['start', owned]);
+    const { stdout: initialLayer } = await docker(['diff', owned]);
+    const { stdout: details } = await docker(['inspect', owned, '--format',
       '{{.Image}} {{.State.Running}} {{.State.Pid}} {{.HostConfig.NetworkMode}} {{.HostConfig.ReadonlyRootfs}} {{.Id}}']);
     const [runningImage, running, pid, network, readOnly, containerId] = details.trim().split(' ');
     assert.deepEqual([runningImage, running, network, readOnly], [image, 'true', 'none', 'true']);
+    assert.equal(containerId, owned);
     const evidence = async (target: string) => JSON.stringify(await inspectHost(Number(target), containerId),
       (_, value: unknown) => typeof value === 'bigint' ? `${value}n` : value);
     const encoded = await evidence(pid);
+    const cgroup = /^0::(\/[A-Za-z0-9_./@-]+)\n$/.exec(await readFile(`/proc/${pid}/cgroup`, 'utf8'))?.[1];
+    assert.ok(cgroup?.endsWith(`/docker-${owned}.scope`) && !cgroup.split('/').includes('..'));
+    scope = `/sys/fs/cgroup${cgroup}`;
+    if (exchange) {
+      const { identity } = exchange;
+      const deadline = AbortSignal.timeout(exchange.mode === 'prepare' ? 12_000 : 30_000);
+      const child = spawn('/usr/bin/docker', ['--host', `unix://${socket}`, 'exec', '-i', owned,
+        'node', 'tests/runner/worker.ts', encoded, exchange.mode, identity], {
+        signal: deadline, stdio: ['pipe', 'pipe', 'pipe'],
+        env: { DOCKER_CONFIG: join(home, 'docker-config') },
+      });
+      let failed = false;
+      const exited = new Promise<number | null>(resolve => {
+        child.on('error', () => { failed = true; });
+        child.once('close', resolve);
+      });
+      child.stdin.on('error', () => { failed = true; });
+      child.stderr.on('data', (chunk: Buffer) => {
+        failed = true;
+        if (chunk.length > 256) return;
+        const line = chunk.toString('utf8').trim();
+        if (/^joined-runner phase=[a-z-]+ received=(?:true|false) rpc=\d+ provider=\d+ exact=(?:true|false) ack=\d+ assistant=(?:true|false) idle=(?:true|false)$/.test(line)) console.error(line);
+      });
+      try {
+        const channel = attemptReader(child.stdout, identity, deadline);
+        await channel.prepared();
+        const prompt = await exchange.prompt(AbortSignal.any([deadline, exchange.signal]));
+        if (prompt === undefined || exchange.signal.aborted) child.stdin.end();
+        else child.stdin.end(attemptFrame(identity, 'prompt', prompt));
+        const verdict = await channel.verdict();
+        assert.equal(await exited, 0);
+        assert.equal(failed, false);
+        verifiedPreparation = exchange.mode === 'prepare' && verdict === 'refused';
+        return verdict;
+      } finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        await exited;
+      }
+    }
     const run = async (mode: string, proof = encoded) => {
       const result = await docker(['exec', name, 'node', 'tests/runner/worker.ts', proof, mode]).catch((error: unknown) => {
         const stderr = error && typeof error === 'object' && 'stderr' in error && typeof error.stderr === 'string'
@@ -127,10 +180,67 @@ export async function inRootlessContainer() {
     }
   } finally {
     if (owned) {
-      await docker(['rm', '-f', name]);
-      const { stdout } = await docker(['ps', '-a', '--filter', `name=^/${name}$`, '--format', '{{.ID}}']);
+      await docker(['rm', '-f', owned]);
+      const { stdout } = await docker(['ps', '-a', '--no-trunc', '--filter', `id=${owned}`, '--format', '{{.ID}}']);
       assert.equal(stdout.trim(), '');
+      if (scope) {
+        const events = await readFile(join(scope, 'cgroup.events'), 'utf8').catch((error: unknown) => {
+          if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return '';
+          throw error;
+        });
+        assert.ok(!events || /^populated 0$/m.test(events), 'owned cgroup retired or empty');
+      }
+        }
+        await rm(home, { recursive: true, force: true });
+        if (owned && scope) exchange?.retired?.();
+        if (verifiedPreparation) console.log('prompt-free stdio preparation; exact container removed and scope retired');
+      }
     }
-    await rm(home, { recursive: true, force: true });
-  }
+
+    export async function inRootlessContainer() {
+      const identity = randomBytes(16).toString('hex');
+      assert.equal(await rootlessContainer({
+        identity, mode: 'prepare', signal: AbortSignal.timeout(15_000), async prompt() { return undefined; },
+      }), 'refused');
+      await rootlessContainer();
+    }
+
+    export function prepareJoinedContainer(mode: 'joined' | 'joined-ack') {
+      return async (identity: string, signal: AbortSignal) => {
+        const ready = Promise.withResolvers<boolean>();
+        const input = Promise.withResolvers<string | undefined>();
+        let sent = false;
+        let retired = false;
+        const result = rootlessContainer({
+          identity, mode, signal,
+          retired() { retired = true; },
+          async prompt(signal) {
+            if (signal.aborted) return;
+            const cancel = () => input.resolve(undefined);
+            signal.addEventListener('abort', cancel, { once: true });
+            ready.resolve(true);
+            try { return await input.promise; } finally { signal.removeEventListener('abort', cancel); }
+          },
+        }).then(verdict => {
+          ready.resolve(false);
+          return verdict;
+        }, () => {
+          ready.resolve(false);
+          return undefined;
+        });
+        return {
+          ready: await ready.promise,
+          async send(prompt: string, signal: AbortSignal) {
+            if (sent || signal.aborted) return 'refused' as const;
+            sent = true;
+            input.resolve(prompt);
+            return await result ?? 'ambiguous';
+          },
+          async retire() {
+            input.resolve(undefined);
+            await result;
+            return retired;
+          },
+        };
+      };
 }

@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { CopilotClient, RuntimeConnection, type CopilotClientOptions, type CopilotSession } from '@microsoft/copilot-sdk';
 import { accessEnvironment } from '../copilot-access-linux.ts';
 import { denyPermission } from '../copilot.ts';
+import { promptLimit } from './attempt-channel.ts';
 import { resolveVolatileRuntime } from './linux.ts';
 import { oneTurn } from './turn.ts';
+
+export { attemptFrame, attemptReader } from './attempt-channel.ts';
 
 export type RunnerAttempt = {
   prompt: string;
@@ -73,9 +76,21 @@ type AuthorAttempt = RunnerAttempt & {
 };
 type Profile = { kind: 'offline'; providerPort: number } |
   { kind: 'author'; token: string; login: string; authorizeSend: AuthorAttempt['authorizeSend'] };
+type PreparedAttempt = {
+  signal: AbortSignal;
+  readPrompt(signal: AbortSignal): Promise<string | undefined>;
+};
+
+function validPrompt(prompt: unknown, limit: number): prompt is string {
+  return typeof prompt === 'string' && prompt.isWellFormed() && !!prompt.trim() && Buffer.byteLength(prompt) <= limit;
+}
 
 export function createVolatileRunner(config: Config & { providerPort: number }, makeClient: MakeClient = makeSDK) {
   return (attempt: RunnerAttempt) => runVolatile(config, makeClient, { kind: 'offline', providerPort: config.providerPort }, attempt);
+}
+
+export function createPreparedOfflineRunner(config: Config & { providerPort: number }, makeClient: MakeClient = makeSDK) {
+  return (attempt: PreparedAttempt) => runVolatile(config, makeClient, { kind: 'offline', providerPort: config.providerPort }, attempt);
 }
 
 export function createAuthorRunner(config: Config, makeClient: MakeClient = makeSDK) {
@@ -89,21 +104,23 @@ function matchesAuthor(value: { host?: string; login?: string } | null | undefin
 }
 
 async function runVolatile(config: Config, makeClient: MakeClient, profile: Profile,
-  { prompt, signal: authority, isCurrent, confirmSendIntent }: RunnerAttempt): Promise<Result> {
+  attempt: RunnerAttempt | PreparedAttempt): Promise<Result> {
+    const authority = attempt.signal;
     const deadlineMs = config.deadlineMs ?? 60_000;
     if ((profile.kind === 'offline' ? !Number.isSafeInteger(profile.providerPort) ||
           profile.providerPort < 1 || profile.providerPort > 65535 :
         !/^[A-Za-z0-9_]{1,2048}$/.test(profile.token) || !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(profile.login)) ||
         !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 60_000 ||
-        typeof prompt !== 'string' || !prompt.isWellFormed() || !prompt.trim() ||
-        Buffer.byteLength(prompt) > 16_384 || authority.aborted) {
+        ('readPrompt' in attempt ? profile.kind !== 'offline' : !validPrompt(attempt.prompt, 16_384)) ||
+        authority.aborted) {
       return { status: 'refused', retirement: 'not-started' };
     }
     const expires = performance.now() + deadlineMs;
     const signal = AbortSignal.any([authority, AbortSignal.timeout(deadlineMs)]);
     const current = async () => {
       signal.throwIfAborted();
-      return await bounded(signal, isCurrent(signal)) === true && performance.now() < expires;
+      return ('readPrompt' in attempt || await bounded(signal, attempt.isCurrent(signal)) === true) &&
+        performance.now() < expires;
     };
     const fence = join(config.scratch, 'volatile-attempt');
     let runtime: Awaited<ReturnType<typeof resolveVolatileRuntime>>;
@@ -193,12 +210,23 @@ async function runVolatile(config: Config, makeClient: MakeClient, profile: Prof
           }
         }
         if (session.sessionId === sessionId && await bounded(signal, restricted(session, workspace, signal))) {
-          status = await oneTurn(session, prompt, signal, async () => {
-            if (!await current() || await bounded(signal, confirmSendIntent(signal)) !== true) return false;
-            if (profile.kind === 'author' && await bounded(signal, profile.authorizeSend(signal)) !== true) return false;
+          if ('readPrompt' in attempt) {
             await bounded(signal, runtime.verifyRoots(root, dirs));
-            return await current();
-          });
+            const prompt = await bounded(signal, attempt.readPrompt(signal));
+            if (validPrompt(prompt, promptLimit)) {
+              status = await oneTurn(session, prompt, signal, async () => {
+                await bounded(signal, runtime.verifyRoots(root, dirs));
+                return current();
+              });
+            }
+          } else {
+            status = await oneTurn(session, attempt.prompt, signal, async () => {
+              if (!await current() || await bounded(signal, attempt.confirmSendIntent(signal)) !== true) return false;
+              if (profile.kind === 'author' && await bounded(signal, profile.authorizeSend(signal)) !== true) return false;
+              await bounded(signal, runtime.verifyRoots(root, dirs));
+              return await current();
+            });
+          }
           if (status === 'completed' && performance.now() >= expires) status = 'ambiguous';
         }
       }

@@ -226,3 +226,12 @@
 - **Adds:** An explicit OAuth Session action checks one PR number in the requester's bound repository. After fresh numeric account proof it makes one bounded GET; verified results show only a known status and canonical link. No persistence, shared association, CI inference or repository mutation.
 - **Verification:** Both package gates and actual Ubuntu PostgreSQL/direct pinned Windows Edge passed on the 135-input candidate with synthetic upstream transport. Failed account proof made no PR request; logout and navigation withheld obsolete responses; database and write counters stayed unchanged.
 - **Deferred:** Live provider observation, run-to-PR binding, CI/review/merge lifecycle and independent review.
+
+## v0.31 — Joined hosted worker and offline runner (partial controlled checkpoint)
+
+- **Window:** 2026-12-21, implementation underway by 09:43 PST; joined proof completed by 10:01 PST (UTC−08:00).
+- **Artifacts:** [Flow 28.4 and A-29](../design-docs/design.md#28-execute-a-newly-eligible-oauth-session-request) (2,870 words) and [M-31](../exec-plans/active/joined-runner.md#progress-log) (2,018 words); release snapshots deferred.
+- **Adds:** The real hosted worker can prepare a separately isolated runner with an attempt ID but no prompt. It sends once only after the durable intent and fresh exact author checks; only positive retirement and same-attempt settlement release ownership.
+- **Evidence:** On the [138-input candidate](../exec-plans/active/joined-runner.md#progress-log), real Ubuntu PostgreSQL, the actual offline SDK/CLI and two pinned disposable Windows Edge profiles showed `complete` and a separate lost-ACK `ambiguous`, with protected readback and no replay after restart. Separate exact-input package, runner, PostgreSQL, fixed OAuth and localhost checks passed.
+- **Blocker:** Three ordinary paired regressions did not finish, and a fresh unchanged baseline also failed at a different checkpoint. The full ordinary browser regression is not qualified.
+- **Deferred:** Lost PostgreSQL settlement ACK and interrupted retirement-observation proof composed with the real joined child; production CAPI source, author credential and permitted egress qualification; independent review and live acceptance. Production pending dispatch still refuses activation. Alice’s separate diagnostic recovery window logged no outcome; no new consent or model send.
