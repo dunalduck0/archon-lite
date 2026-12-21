@@ -33,6 +33,12 @@ const searchQuery = field('search-query');
 const searchStatus = field('search-status');
 const searchResults = field('search-results');
 let searchAttempt;
+const memoryPanel = field('workspace-memory');
+const memoryOpen = field('open-memory');
+const memoryResults = field('memory-results');
+const memoryStatus = field('memory-status');
+const memoryCreator = field('memory-creator');
+let memoryAttempt;
 const metadataButton = field('repository-metadata');
 const metadataResult = field('metadata-result');
 const metadataLifetime = new AbortController();
@@ -131,6 +137,7 @@ async function load() {
     field('validation').hidden = false;
   } else {
     searchForm.hidden = false;
+    memoryOpen.hidden = false;
     for (const session of data) {
       const item = document.createElement('li');
       const link = document.createElement('a');
@@ -151,8 +158,97 @@ function leave() {
   clearValidation();
   clearMetadata();
   clearSearch();
+  clearMemory();
+  memoryOpen.hidden = true;
   clearClaim();
 }
+
+function clearMemory() {
+  memoryAttempt?.abort();
+  memoryAttempt = undefined;
+  memoryPanel.hidden = true;
+  memoryCreator.value = '';
+  memoryStatus.textContent = '';
+  memoryResults.replaceChildren();
+}
+
+function memoryButton(label, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  button.addEventListener('click', action);
+  return button;
+}
+
+function renderMemoryNote(note) {
+  const article = document.createElement('article');
+  for (const [tag, text] of [
+    ['h4', note.title],
+    ['p', `Created by ${note.creator}; revision ${note.revision} saved by ${note.actor} at ${note.savedAt}`],
+    ['pre', note.body],
+  ]) {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    article.append(node);
+  }
+  return article;
+}
+
+async function loadMemory(kind, input) {
+  if (detail || memoryPanel.hidden) return;
+  memoryAttempt?.abort();
+  const attempt = memoryAttempt = new AbortController();
+  const current = () => memoryAttempt === attempt && !attempt.signal.aborted && !memoryPanel.hidden;
+  memoryResults.replaceChildren();
+  memoryStatus.textContent = 'Reading Memory…';
+  try {
+    const { status, body } = await request(`/api/oauth/memory/${kind}`, { ...post, signal: attempt.signal,
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+    if (!current()) return;
+    if (status === 404 && body.error?.code === 'memory_missing') {
+      memoryStatus.textContent = 'Note not found.';
+      return;
+    }
+    if (status !== 200) throw new Error('Memory refused');
+    const result = document.createDocumentFragment();
+    if (kind === 'detail') {
+      result.append(renderMemoryNote(body.note), memoryButton('Read revision history', () =>
+        void loadMemory('history', { id: input.id })));
+    } else {
+      for (const note of body.items) {
+        const article = renderMemoryNote(note);
+        if (kind === 'list') article.append(memoryButton('Read note', () => void loadMemory('detail', { id: note.id })));
+        result.append(article);
+      }
+      if (body.next !== null) result.append(memoryButton('Next page', () =>
+        void loadMemory(kind, { ...input, before: body.next })));
+    }
+    memoryResults.replaceChildren(result);
+    memoryStatus.textContent = kind === 'detail' || body.items.length ? 'Memory read complete.'
+      : kind === 'list' ? 'No notes.' : 'No revisions.';
+  } catch {
+    if (current()) {
+      memoryResults.replaceChildren();
+      memoryStatus.textContent = 'Memory unavailable.';
+    }
+  }
+}
+
+memoryOpen.addEventListener('click', () => {
+  if (memoryOpen.hidden || detail) return;
+  memoryOpen.hidden = true;
+  memoryPanel.hidden = false;
+  void loadMemory('list', {});
+});
+field('close-memory').addEventListener('click', () => {
+  clearMemory();
+  memoryOpen.hidden = false;
+});
+field('memory-filter').addEventListener('submit', event => {
+  event.preventDefault();
+  const creator = memoryCreator.value;
+  void loadMemory('list', creator ? { creator } : {});
+});
 
 function showHolder(claimant) {
   const known = typeof claimant === 'string' && /^github-[1-9]\d{0,15}$/.test(claimant) &&

@@ -238,6 +238,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
       get textContent() { return this.text ?? ''; },
       set textContent(value) { this.text = value; this.children.length = 0; },
       append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
       addEventListener(_name, listen) { this.click = listen; } });
     const field = id => {
       if (!fields.has(id)) fields.set(id, node());
@@ -250,7 +251,7 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     const controlReplies = [];
     const location = { pathname, replace() {}, reload() {} };
     runInNewContext(script, {
-      document: { getElementById: field, createElement: node }, location, addEventListener() {},
+      document: { getElementById: field, createElement: node, createDocumentFragment: node }, location, addEventListener() {},
       AbortController, TextEncoder, crypto, setTimeout, clearTimeout,
       async fetch(path, options) {
         if (path.endsWith('/pending-requests') && options.method !== 'POST')
@@ -274,6 +275,8 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     return { button: field('copilot-access'), metadata: field('repository-metadata'),
       search: field('session-search'), query: field('search-query'), results: field('search-results'),
       searchStatus: field('search-status'),
+      openMemory: field('open-memory'), memoryPanel: field('workspace-memory'), memoryStatus: field('memory-status'),
+      memoryResults: field('memory-results'),
       claim: field('claim-session'), claimPanel: field('session-claim'), holder: field('session-holder'),
       readHolder: field('read-holder'), claimStatus: field('claim-status'), holderReply: holder,
       pendingPanel: field('pending-requests'), record: field('record-pending'),
@@ -293,8 +296,27 @@ test('only an authorized detail exposes the opt-in action and the browser discar
     assert.equal(view.calls.length, 1);
   }
   const view = await page(detail, true);
+  assert.equal(view.openMemory.hidden, true);
   assert.equal(view.pendingPanel.hidden, false, 'authorized members see the pending list');
   assert.equal(view.record.disabled, true, 'nonholder cannot submit');
+  const memory = await page('/', true);
+  assert.equal(memory.openMemory.hidden, false);
+  assert.deepEqual(memory.calls.map(call => call.path), ['/api/sessions']);
+  await memory.openMemory.click();
+  assert.equal(memory.memoryPanel.hidden, false);
+  const memoryRead = memory.calls.at(-1);
+  assert.equal(memoryRead.path, '/api/oauth/memory/list');
+  assert.equal(memoryRead.options.method, 'POST');
+  assert.equal(memoryRead.options.body, '{}');
+  const leavingMemory = memory.signOut.click();
+  assert.equal(memoryRead.options.signal.aborted, true);
+  assert.equal(memory.memoryPanel.hidden, true);
+  memory.reply.resolve(Response.json({ items: [{ id: 1, title: '<b>private</b>', body: 'private' }], next: null }));
+  memory.logout.resolve(Response.json({ ok: true }));
+  await leavingMemory;
+  await setImmediate();
+  assert.deepEqual(memory.memoryResults.children, []);
+  assert.equal(memory.memoryStatus.textContent, '');
   const nonholder = await page(detail, true, 'github-2', [
     { author: 'github-1', content: 'literal 🐈', status: 'pending', requestId: '01234567-abcd-4567-8abc-012345678901', version: '1' },
     { author: 'github-2', content: 'peer', status: 'stopped' },

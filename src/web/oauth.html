@@ -24,6 +24,18 @@
       <button id="logout" type="button">Sign out</button>
       <h2 id="title">Sessions</h2>
       <a id="back" href="/" hidden>All Sessions</a>
+      <button id="open-memory" type="button" hidden>Open Workspace Memory</button>
+      <section id="workspace-memory" aria-labelledby="memory-heading" hidden>
+        <h3 id="memory-heading">Workspace Memory</h3>
+        <button id="close-memory" type="button">Close Memory</button>
+        <form id="memory-filter" autocomplete="off">
+          <label for="memory-creator">Creator account (optional)</label>
+          <input id="memory-creator" type="text" maxlength="23" placeholder="github-123">
+          <button type="submit">List notes</button>
+        </form>
+        <p id="memory-status" role="status"></p>
+        <div id="memory-results"></div>
+      </section>
       <form id="session-search" autocomplete="off" hidden>
         <label for="search-query">Search retained Sessions</label>
         <input id="search-query" type="text" maxlength="1024" required>

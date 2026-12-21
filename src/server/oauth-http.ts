@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createServer } from 'node:https';
 import type { Duplex } from 'node:stream';
+import { decodeMemoryInput } from '../conversation/note-store.ts';
 import { type openOAuthWorkspaceReads, sessionIdPattern } from '../conversation/workspace-store.ts';
 import { clearOAuthCookies, decodePendingControl, decodePendingInput, maxPendingEnvelope, newOAuthBrowser, oauthCookies,
   oauthSessionCookies, type oauthAdmission, type PendingAction } from './oauth-admission.ts';
@@ -23,6 +24,7 @@ const pendingRequests = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/pending-requests
 const copilotValidation = /^\/api\/sessions\/([A-Za-z0-9_-]{24})\/copilot-validation(\/reconcile)?$/;
 const maxValidationBytes = 256;
 const searchPath = '/api/sessions/search';
+const memoryPath = /^\/api\/oauth\/memory\/(list|detail|history)$/;
 const maxSearchBytes = 1024;
 const searchType = 'text/plain; charset=utf-8';
 const headers = {
@@ -86,9 +88,10 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const path = req.url ?? '';
     const metadataId = method === 'POST' ? repositoryMetadata.exec(path)?.[1] : undefined;
     const searchRoute = path.split('?', 1)[0] === searchPath;
+    const memoryRoute = memoryPath.exec(path.split('?', 1)[0]);
     const claimRoute = sessionClaim.exec(path.split('?', 1)[0]);
     const pendingRoute = pendingRequests.exec(path.split('?', 1)[0]);
-    if (metadataId || searchRoute || claimRoute || pendingRoute) res.setHeader('Cache-Control', 'private, no-store');
+    if (metadataId || searchRoute || memoryRoute || claimRoute || pendingRoute) res.setHeader('Cache-Control', 'private, no-store');
     const origins = request.origin ?? [];
     if (request.host?.length !== 1 || request.host[0] !== authority.host || origins.length > 1 ||
         (origins.length === 1 && origins[0] !== oauthOrigin) || (method === 'POST' && origins.length !== 1) ||
@@ -98,6 +101,43 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
     const queued = copilotValidation.exec(path);
     const queuedPost = queued && method === 'POST';
     const lengths = request['content-length'] ?? [];
+    if (memoryRoute) {
+      if (method !== 'POST' || path !== memoryRoute[0]) return fail(res, 404, 'invalid_request');
+      const length = Number(lengths[0]);
+      if (request['transfer-encoding'] || request['content-encoding'] || lengths.length !== 1 ||
+          !/^[1-9]\d{0,2}$/.test(lengths[0]) || length > 256 ||
+          request['content-type']?.length !== 1 || request['content-type'][0] !== 'application/json')
+        return fail(res, 400, 'invalid_request');
+      const abort = new AbortController();
+      res.once('close', () => abort.abort());
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(10_000)]);
+      const body = await readBody(req, length);
+      if (res.destroyed) return;
+      const kind = memoryRoute[1];
+      if (!body || (kind !== 'list' && kind !== 'detail' && kind !== 'history')) return fail(res, 400, 'invalid_request');
+      const operation = decodeMemoryInput(kind, body);
+      if (!operation) return fail(res, 400, 'invalid_request');
+      const state = oauthCookies(request.cookie ?? []);
+      if (!state?.browser || !state.session || !state.recovery) return fail(res, 401, 'unauthorized');
+      const { browser, session, recovery } = state;
+      const authorize = () => identity.authorizeSearch(browser, session, recovery, signal);
+      try {
+        const before = await authorize();
+        if (res.destroyed) return;
+        if (!before?.current()) return fail(res, 403, 'memory_denied');
+        const value = await reads.memory(before.actor, operation);
+        if (res.destroyed) return;
+        if (value === undefined || !before.current()) return fail(res, 403, 'memory_denied');
+        const after = await authorize();
+        if (res.destroyed) return;
+        if (!before.current() || !after?.current() || before.actor !== after.actor ||
+            before.generation !== after.generation) return fail(res, 403, 'memory_denied');
+        return value === null ? fail(res, 404, 'memory_missing') : json(res, 200, value);
+      } catch {
+        if (!res.destroyed) return fail(res, 503, 'memory_unavailable');
+      }
+      return;
+    }
     if (pendingRoute) {
       const [exact, id, operation] = pendingRoute;
       if (exact !== path || (method !== 'POST' && (method !== 'GET' || operation)))

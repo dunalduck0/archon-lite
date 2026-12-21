@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { validTranscriptText, type Writer } from './snapshot-store.ts';
 
 export const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -63,8 +64,17 @@ export async function installNotes(writer: Writer, origin: 'init' | 'upgrade', t
       workspace_id integer PRIMARY KEY REFERENCES public.c4_workspace(id) CHECK (workspace_id = 1),
       origin text NOT NULL CHECK (origin IN ('init', 'upgrade')),
       token uuid NOT NULL
-    );
-    CREATE TABLE public.c4_note (
+    )`);
+  await createNoteTables(writer, 'public');
+  await writer.query('INSERT INTO public.c4_notes_upgrade (workspace_id, origin, token) VALUES (1, $1, $2)', [origin, token]);
+}
+
+const memorySchema = 'c4_oauth_memory';
+const memoryNote = `${memorySchema}.c4_note`;
+const memoryRevision = `${memorySchema}.c4_note_revision`;
+
+async function createNoteTables(writer: Writer, schema: 'public' | typeof memorySchema) {
+  await writer.query(`CREATE TABLE ${schema}.c4_note (
       id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY CHECK (id > 0),
       workspace_id integer NOT NULL CHECK (workspace_id = 1),
       creator text NOT NULL,
@@ -74,7 +84,7 @@ export async function installNotes(writer: Writer, origin: 'init' | 'upgrade', t
       UNIQUE (workspace_id, creator, request_id),
       FOREIGN KEY (workspace_id, creator) REFERENCES public.c4_membership(workspace_id, actor)
     );
-    CREATE TABLE public.c4_note_revision (
+    CREATE TABLE ${schema}.c4_note_revision (
       note_id integer NOT NULL,
       revision integer NOT NULL CHECK (revision BETWEEN 1 AND 50),
       actor text NOT NULL,
@@ -82,11 +92,154 @@ export async function installNotes(writer: Writer, origin: 'init' | 'upgrade', t
       title text NOT NULL CHECK (char_length(title) BETWEEN 5 AND 120),
       body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4096),
       PRIMARY KEY (note_id, revision),
-      FOREIGN KEY (note_id, actor) REFERENCES public.c4_note(id, creator)
+      FOREIGN KEY (note_id, actor) REFERENCES ${schema}.c4_note(id, creator)
     );
-    ALTER TABLE public.c4_note ADD FOREIGN KEY (id, revision)
-      REFERENCES public.c4_note_revision(note_id, revision) DEFERRABLE INITIALLY DEFERRED`);
-  await writer.query('INSERT INTO public.c4_notes_upgrade (workspace_id, origin, token) VALUES (1, $1, $2)', [origin, token]);
+    ALTER TABLE ${schema}.c4_note ADD FOREIGN KEY (id, revision)
+      REFERENCES ${schema}.c4_note_revision(note_id, revision) DEFERRABLE INITIALLY DEFERRED`);
+}
+
+type Connection = Pick<Writer, 'query'>;
+const unavailable = () => new Error('Private OAuth Memory unavailable');
+const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+
+// Stable structural descriptors, not data, role names, or database-specific OIDs.
+export async function oauthMemoryCatalog(connection: Connection, schema: 'public' | typeof memorySchema) {
+  const { rows: [state] } = await connection.query<{ shape: string; identity: string; marker: string | null }>(`SELECT
+    (SELECT jsonb_agg(jsonb_build_array(c.relname, c.relkind, c.relpersistence, c.relrowsecurity,
+      c.relforcerowsecurity, c.relispartition, c.reloptions, c.relacl IS NULL, c.relowner = owner.relowner,
+      (SELECT jsonb_agg(jsonb_build_array(a.attname, format_type(a.atttypid, a.atttypmod),
+        a.attnotnull, a.attisdropped, a.attidentity, a.attgenerated, a.attacl IS NULL,
+        a.attcollation = t.typcollation, pg_get_expr(d.adbin, d.adrelid)) ORDER BY a.attnum)
+        FROM pg_attribute a LEFT JOIN pg_type t ON t.oid = a.atttypid
+        LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+        WHERE a.attrelid = c.oid AND a.attnum > 0),
+      (SELECT jsonb_agg(jsonb_build_array(k.conname, pg_get_constraintdef(k.oid), k.convalidated)
+        ORDER BY k.conname COLLATE "C") FROM pg_constraint k WHERE k.conrelid = c.oid),
+      (SELECT jsonb_build_array(pg_get_indexdef(c.oid), i.indisvalid, i.indisready, i.indislive,
+        i.indimmediate) FROM pg_index i WHERE i.indexrelid = c.oid),
+      (SELECT jsonb_build_array(format_type(s.seqtypid, NULL), s.seqstart, s.seqincrement, s.seqmax,
+        s.seqmin, s.seqcache, s.seqcycle,
+        (SELECT jsonb_agg(jsonb_build_array(d.deptype, d.refobjid::regclass::text, d.refobjsubid)
+          ORDER BY d.deptype, d.refobjid, d.refobjsubid)
+          FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid
+          AND d.refclassid = 'pg_class'::regclass))
+        FROM pg_sequence s WHERE s.seqrelid = c.oid),
+      EXISTS (SELECT FROM pg_trigger WHERE tgrelid = c.oid AND NOT tgisinternal),
+      EXISTS (SELECT FROM pg_rewrite WHERE ev_class = c.oid),
+      EXISTS (SELECT FROM pg_inherits WHERE inhparent = c.oid OR inhrelid = c.oid)
+    ) ORDER BY c.relname COLLATE "C")::text FROM pg_class c WHERE c.relnamespace = n.oid) AS shape,
+    n.oid::text || ':' || owner.oid::text || ':' ||
+      (SELECT string_agg(oid::text, ':' ORDER BY relname COLLATE "C") FROM pg_class WHERE relnamespace = n.oid) AS identity,
+    obj_description(n.oid, 'pg_namespace') AS marker
+    FROM pg_namespace n JOIN pg_class owner ON owner.oid = to_regclass('public.c4_oauth_provision')
+    WHERE n.nspname = $1 AND ($1 = 'public' OR (n.nspacl IS NULL AND n.nspowner = owner.relowner))
+      AND current_setting('server_encoding') = 'UTF8'
+      AND NOT EXISTS (SELECT FROM pg_event_trigger)`, [schema]);
+  if (!state?.shape || !/^[0-9:]+$/.test(state.identity)) throw unavailable();
+  return { fingerprint: hash(state.shape), marker: state.marker, identity: state.identity };
+}
+
+function memoryMarker(identity: string, fingerprint: string) {
+  return `OAuth Workspace Memory v1 ${hash(`${identity}:${fingerprint}`)}`;
+}
+
+export async function installOAuthMemory(writer: Writer) {
+  await writer.query(`CREATE SCHEMA ${memorySchema}`);
+  await createNoteTables(writer, memorySchema);
+  const { identity, fingerprint } = await oauthMemoryCatalog(writer, memorySchema);
+  await writer.query(`COMMENT ON SCHEMA ${memorySchema} IS '${memoryMarker(identity, fingerprint)}'`);
+  await requireOAuthMemory(writer);
+  const { rows } = await writer.query<{ empty: boolean }>(`SELECT
+    NOT EXISTS (SELECT FROM ${memoryNote}) AND NOT EXISTS (SELECT FROM ${memoryRevision}) AND
+    (SELECT last_value = 1 AND NOT is_called FROM ${memorySchema}.c4_note_id_seq) AS empty`);
+  if (rows[0]?.empty !== true) throw unavailable();
+}
+
+async function requireOAuthMemory(connection: Connection) {
+  const { identity, marker, fingerprint } = await oauthMemoryCatalog(connection, memorySchema);
+  // Exact descriptor of the private, released-compatible PostgreSQL 17 DDL above.
+  if (fingerprint !== '864e32783ae7849a2a35655ec453c543877301656744d32d979460bb4896ad9c' ||
+      marker !== memoryMarker(identity, fingerprint)) throw unavailable();
+}
+
+export type MemoryAction =
+  | { kind: 'list'; before: number | null; creator: string | null }
+  | { kind: 'detail'; id: number }
+  | { kind: 'history'; id: number; before: number | null };
+export type MemoryKind = MemoryAction['kind'];
+
+const canonicalActor = (value: unknown): value is string =>
+  typeof value === 'string' && /^github-[1-9]\d{0,15}$/.test(value) && Number.isSafeInteger(Number(value.slice(7)));
+
+export function decodeMemoryInput(kind: MemoryKind, body: Buffer): MemoryAction | undefined {
+  // Exact flat JSON subset: no duplicate keys, selectors, escapes or coercion.
+  const pair = String.raw`"(id|before|creator)"[ \t\r\n]*:[ \t\r\n]*(null|[1-9]\d{0,9}|"github-[1-9]\d{0,15}")`;
+  const text = body.toString('utf8');
+  const space = String.raw`[ \t\r\n]*`;
+  if (!new RegExp(`^${space}\\{${space}(?:${pair}(?:${space},${space}${pair})*)?${space}\\}${space}$`).test(text)) return;
+  const pairs = [...text.matchAll(new RegExp(pair, 'g'))];
+  if (new Set(pairs.map(match => match[1])).size !== pairs.length) return;
+  const raw = (key: string) => pairs.find(match => match[1] === key)?.[2];
+  const before = raw('before') == null || raw('before') === 'null' ? null : Number(raw('before'));
+  if (before !== null && !integer(before)) return;
+  if (kind === 'list') {
+    if (raw('id') !== undefined) return;
+    const creator = raw('creator') == null || raw('creator') === 'null' ? null : raw('creator')?.slice(1, -1);
+    if (creator !== null && !canonicalActor(creator)) return;
+    return { kind, before, creator };
+  }
+  const id = Number(raw('id'));
+  if (!integer(id) || raw('creator') !== undefined) return;
+  if (kind === 'history') return { kind, id, before };
+  if (raw('before') === undefined) return { kind, id };
+}
+
+const memoryField = (field: 'title' | 'body', bytes: number) =>
+  `CASE WHEN octet_length(r.${field}) <= ${bytes} THEN r.${field} END AS ${field}`;
+const memoryFields = `n.id, CASE WHEN octet_length(n.creator) <= 23 THEN n.creator END AS creator,
+  r.revision, CASE WHEN octet_length(r.actor) <= 23 THEN r.actor END AS actor,
+  CASE WHEN r.saved_at >= '0001-01-01 UTC'::timestamptz AND r.saved_at < '10000-01-01 UTC'::timestamptz
+  THEN to_char(r.saved_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') END AS "savedAt",
+  ${memoryField('title', 480)}, ${memoryField('body', 16384)}`;
+
+function memoryItem(row: Record<string, unknown>) {
+  const { id, creator, revision, actor, savedAt, title, body } = row;
+  if (!integer(id) || !canonicalActor(creator) || actor !== creator ||
+      !integer(revision) || revision > revisionLimit ||
+      typeof savedAt !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(savedAt) ||
+      !Number.isFinite(Date.parse(savedAt)) ||
+      typeof title !== 'string' || !bounded(title, 5, 120) || typeof body !== 'string' ||
+      !bounded(body, 1, 4096) || hasSecret({ title, body })) throw unavailable();
+  return { id, creator, revision, actor: creator, savedAt, title, body };
+}
+
+export async function readOAuthMemory(connection: Connection, operation: MemoryAction) {
+  // Hold the relations for the snapshot; reject incompatible storage before selecting note fields.
+  await connection.query(`LOCK TABLE ONLY ${memoryNote}, ONLY ${memoryRevision} IN ACCESS SHARE MODE`);
+  await requireOAuthMemory(connection);
+  const heads = `SELECT ${memoryFields} FROM ${memoryNote} n LEFT JOIN ${memoryRevision} r
+    ON (r.note_id, r.revision) = (n.id, n.revision) WHERE n.workspace_id = 1`;
+  if (operation.kind === 'detail') {
+    const { rows: [note] } = await connection.query(`${heads} AND n.id = $1`, [operation.id]);
+    return note ? { note: memoryItem(note) } : null;
+  }
+  let rows: Record<string, unknown>[];
+  if (operation.kind === 'list') {
+    ({ rows } = await connection.query(`${heads}
+      AND ($1::text IS NULL OR n.creator COLLATE "C" = $1) AND ($2::int IS NULL OR n.id < $2)
+      ORDER BY n.id DESC LIMIT ${pageSize + 1}`, [operation.creator, operation.before]));
+  } else {
+    if (!(await connection.query(`SELECT 1 FROM ${memoryNote} WHERE workspace_id = 1 AND id = $1`,
+      [operation.id])).rowCount) return null;
+    ({ rows } = await connection.query(`SELECT ${memoryFields} FROM ${memoryNote} n
+      JOIN ${memoryRevision} r ON r.note_id = n.id WHERE n.workspace_id = 1 AND n.id = $1
+      AND ($2::int IS NULL OR r.revision < $2) ORDER BY r.revision DESC LIMIT ${pageSize + 1}`,
+    [operation.id, operation.before]));
+  }
+  const checked = rows.map(memoryItem);
+  const tail = checked[pageSize - 1];
+  return { items: checked.slice(0, pageSize), next: checked.length > pageSize
+    ? operation.kind === 'list' ? tail.id : tail.revision : null };
 }
 
 export async function notesMarker(writer: Writer) {

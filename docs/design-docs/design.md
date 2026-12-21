@@ -2,19 +2,21 @@
 
 ## Scope and assumptions
 
-Alice starts a fixed Copilot access test while Bob has queued fixed validation, or vice versa. Both use the same execution boundary. If the other entry still owns the slot, the fixed-queue marker is unconfirmed, or safety cannot be established, the next runtime does not start. Pending Session requests remain record-only.
+Alice opens Workspace Memory from OAuth Sessions. Bob can read the same notes and revisions while Alice holds the turn. If Bob loses access mid-read, he gets no note data. Before offline installation, Memory is unavailable; after installation it starts empty.
 
 ### Decisions
 
-- **v0.21 starts from the proxy-supplied controlled checkpoint `04b8c79a2dfa8290b70b9c112a24ac26afebf950`.** The [v0.20 record](../exec-plans/active/request-controls.md#progress-log) demonstrates undispatched controls, restart and protected readback, not dispatch. Keep earlier contracts and the [immutable target](../target/README.md).
-- **Fence the two existing fixed entry points only.** Preserve the fixed queue's durable `send_intent` / `retirement_unconfirmed` marker and existing filesystem ownership. The one-shot must check the same marker under shared ownership before the runner starts. Keep ownership through local retirement and, for the fixed queue, settlement. No new prompt types or pending-lane dependency; pending execution stays off. The pinned real runtime's non-retention and no-retry behavior for free text is not established.
-- **Keep the fixed execution contracts.** Keep SDK `2.0.13-preview.3`, CLI `1.0.129`, protocol `4`, exact credential-source proof and separate legacy dispatch. [Released v0.14](../versions/report.md#v014--live-per-author-copilot-access) demonstrates two real authors and fixed sends with local retirement. [v0.15 `51bd0f6`](../exec-plans/active/oauth-validation.md#progress-log) demonstrates controlled queued validation, not the strengthened boundary, free text or live queued execution. The [v0.15 live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) remains deferred and unaccepted.
-- **Preserve fixed queue binding.** Alice `51274745`: `dunalduck0/archon-lite-arena` (`1504639944`); Bob `371530974`: `dunalduck2/archon-lite-arena-bob` (`1504658988`). Keep the exact recorded generation and fresh numeric account proof regardless of browser or holder; repository binding is attribution only. No new scopes, permission claims or saved entitlement.
-- **Controlled milestone only.** No live provider, consent, Git or release activity, or change to Windows localhost, existing CI or the [no-PR workflow](../pr-workflow.md). No synthetic result counts as live evidence. This save changes only this design and the map.
+- **Independent increment from proxy-supplied arena v0.22, `831bfe18c546a2f31adc123f8aa0ebcccfb450e8`.** The [fixed-fence record](../exec-plans/active/fixed-fence.md#progress-log) demonstrates earlier controlled fencing on its recorded candidate, not verification of this SHA or of Memory. Preserve flows 1–21 and the [immutable target](../target/README.md).
+- **Read-only OAuth Workspace Memory.** The proxy approved the saved bounded reads and actual workspace membership only, never Session membership or turn ownership. [Released v0.6](../versions/report.md#v06--shared-attributed-notes) demonstrated bounded attributed notes and history in the earlier mode, not OAuth compatibility or authorization.
+- **Explicit offline installation only.** Add fresh private, empty note tables to the existing verified OAuth-only provision using [released note DDL](../../src/conversation/note-store.ts) where safe. No unrelated schema or version changes; no automatic setup, repair, import or legacy adoption. The harness alone seeds synthetic notes; real create/edit is future work.
+- **No runtime note writes, dispatch, provider calls or cross-mode data.** No ambient or localhost fallback or secret logging. No live activity, consent, Git, release or changes to Windows localhost, CI or the [no-PR workflow](../pr-workflow.md). Require controlled real PostgreSQL and bounded pinned two-profile Edge proof, not live credit.
+- **Keep fixed execution unchanged.** [v0.14](../versions/report.md#v014--live-per-author-copilot-access) demonstrates live one-shot access; preserve exact credential source, SDK `2.0.13-preview.3`, CLI `1.0.129`, protocol `4` and separate legacy dispatch. Preserve the [fixed queue contract](fixed-oauth-validation.md#15-queue-fixed-copilot-validation-and-check-its-status), [exact account/repository records](../../src/server/start-oauth.ts), exact generation and fresh numeric proof; repository binding is attribution only. [v0.15 `51bd0f6`](../exec-plans/active/oauth-validation.md#progress-log) demonstrated controlled queued validation, not live queue execution. The [live gate](../exec-plans/active/oauth-validation.md#t-24--separate-limited-live-release-gate) remains deferred. Pending dispatch stays off.
 
 ### Assumptions and boundaries
 
 Preserve [released trust boundaries](../versions/design-v0.13.md#assumptions-and-boundaries) and [runtime and consent policy](../versions/decisions.md#v014). Retain bounded same-browser recovery for 24-hour continuity, subject to provider/recovery expiry, not a longer eight-hour app session or restoration after logout. Future device flow requires a real GitHub HTTP 401 or named target scenario and advance coordinator warning. Browser input, names and ambient credentials prove nothing. Account proof alone proves neither Copilot access nor credential source.
+
+Memory trusts only a verified OAuth provision and its workspace scope. Retained note text and attribution are data, not instructions or authority; table names alone do not prove provenance.
 
 ## Component dependency diagram
 
@@ -33,6 +35,7 @@ flowchart TD
   oauth-admission --> oauth-validation-slot
   oauth-admission --> oauth-repository-metadata
   oauth-admission --> oauth-pending-requests
+  oauth-admission --> workspace-store
   oauth-pending-requests --> oauth-grant-store
   oauth-validation-queue --> oauth-grant-store
   oauth-validation-queue --> oauth-validation-slot
@@ -43,6 +46,7 @@ flowchart TD
   conversation --> model-adapter
   conversation --> workspace-store
   transcript-import --> workspace-store
+  oauth-provision --> workspace-store
   node-validation
   worktree-validation
 ```
@@ -53,33 +57,32 @@ Same-origin browser edge. Fixtures are injected, never imported from `tests/` by
 
 | Contract ID | Component | Owning file / path | Callers (allowed importers) | Public interface, inputs/outputs, and error behavior |
 |---|---|---|---|---|
-| C-01 | chat-ui | `src/web/` | Browser | OAuth detail: member status, private author controls and reconciliation. |
-| C-02 | local-web | `src/server/` | chat-ui | OAuth gates; private, non-cacheable results in flows 16–21. |
+| C-01 | chat-ui | `src/web/` | Browser | OAuth detail: member status, private author controls and reconciliation. Explicit Workspace Memory on Sessions home; inert, transient list/detail/history. |
+| C-02 | local-web | `src/server/` | chat-ui | OAuth gates; private, non-cacheable results in flows 16–22. OAuth-only Memory reads; no legacy write routes. |
 | C-03 | conversation | `src/conversation/` | local-web | Released queue and controls, unchanged. |
 | C-04 | model-adapter | `src/model/` | conversation | Released restricted execution, unchanged. |
-| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web | Released PostgreSQL workspace and bounded search snapshot; no fixture persistence. |
+| C-05 | workspace-store | `src/conversation/` | conversation, transcript-import, local-web, oauth-admission, oauth-provision | Released workspace and bounded search; no fixture persistence. Read-only Memory projection verifies exact storage and workspace membership; shared note DDL where safe. |
 | C-06 | transcript-import | `src/conversation/` | Operator | Released offline import. |
 | C-07 | identity-gate | `src/server/` | local-web | Released fixture admission and actor/session mapping. |
 | C-08 | provider-fixture | `tests/` | identity-gate by injection; harness | Synthetic sign-in only. |
 | C-09 | delivery-fixture | `tests/`; interface in `src/server/` | local-web by injection; harness | Synthetic evidence and receipt inputs only. |
 | C-10 | node-validation | `tests/` | Operator | Fixed workload and exact cleanup. |
 | C-11 | worktree-validation | `tests/` | Operator | Fixed target, replacement and teardown. |
-| C-12 | oauth-admission | `src/server/` | local-web | Browser authority and one-shot; server selects bindings. No credential disclosure. |
+| C-12 | oauth-admission | `src/server/` | local-web | Browser authority and one-shot; server selects bindings. Memory reuses local-only authority. No credential disclosure. |
 | C-13 | oauth-grant-store | `src/conversation/` | oauth-admission, oauth-validation-queue, oauth-pending-requests, oauth-validation-store | Exact grant generation, hashed recovery records and shared fenced writer. |
 | C-14 | copilot-access | `src/model/` | oauth-validation-slot | Fixed restricted runner; redacted result, per-attempt filesystem fence and local retirement proof. |
 | C-15 | oauth-validation-queue | `src/server/` | local-web | Fixed submission and FIFO worker; exact original authority, confirmed pre-send intent and settlement by the same attempt. |
 | C-16 | oauth-repository-metadata | `src/server/` | oauth-admission | One bounded authenticated metadata GET; flow 16 only. |
 | C-17 | oauth-pending-requests | `src/server/` | oauth-admission | Record-only submission, controls and status. No worker access. |
 | C-18 | oauth-validation-slot | `src/server/oauth-validation-slot.ts` | oauth-admission, oauth-validation-queue | Owns cross-entry admission and release; fails closed on a busy or fenced slot or unprovable admission or retirement. |
-| C-19 | oauth-validation-store | `src/server/oauth-validation-store.ts` | local-web, oauth-validation-queue, oauth-validation-slot | Fixed-queue records, redacted status and durable marker. **Proposal:** narrowly expose a positive marker-clear check to the slot via the existing writer. |
+| C-19 | oauth-validation-store | `src/server/oauth-validation-store.ts` | local-web, oauth-validation-queue, oauth-validation-slot | Fixed-queue records, redacted status and positive marker-clear check via the existing writer; see flow 21. |
+| C-20 | oauth-provision | `src/server/oauth-provision.ts` | Operator | Explicit offline additive Memory install; refuses unverified or conflicting storage. No runtime entry. |
 
 ### Why these boundaries
 
-Browser actions do not call the runner directly. The worker uses persisted original bindings; metadata proof is not an execution prerequisite. Neither fixed entry accepts arbitrary text.
+The [fixed fence](../exec-plans/active/fixed-fence.md#m-21--fence-the-fixed-one-shot-and-fixed-queue) retains short transactions on the existing fenced grant writer, never across runtime work. Neither fixed entry accepts arbitrary text; metadata proof is not required for execution.
 
-**Feasibility (source inspection, not proof):** Hosted [startup](../../src/server/start-oauth.ts) already shares one [filesystem slot](../../src/server/oauth-validation-slot.ts) and one [fixed validation store](../../src/server/oauth-validation-store.ts). The store checks the existing marker on queue selection and intent; the one-shot does not. The slot can release as soon as the runner returns, while the [queue](../../src/server/oauth-validation-queue.ts) still awaits a possibly late intent and settles it outside ownership.
-
-**Proposal:** Extend the existing slot to check the store after acquiring filesystem ownership and to cover the queue's post-run settlement. Reuse the store's short `validationTransaction` calls on the existing fenced grant writer; do not hold a database transaction across runtime work. No second writer, new schema or separate one-shot row is needed for this design.
+Use [OAuth workspace reads](../../src/conversation/workspace-store.ts) and [local search authority](../../src/server/oauth-admission.ts), not legacy note execution or provider refresh. Inspected code maps numeric accounts to `github-<id>` and checks `c4_membership(workspace_id, actor)`. Share compatible table definitions, not the legacy installer or its version changes.
 
 ## End-to-end flows
 
@@ -170,22 +173,31 @@ Browser actions do not call the runner directly. The worker uses persisted origi
 3. If runtime never started and there is no intent in flight or uncertainty from this attempt, the attempt need not leave a new ownership fence. After entry into the runner, release requires proof of no runtime start or positive local retirement, and no outstanding, unconfirmed or unsettled intent from the attempt. Unknown retirement or settlement keeps the boundary closed; neither restart, writer loss, browser disconnect, elapsed time nor scratch replacement proves safety. Local retirement is not remote cancellation.
 4. Preserve existing fixed prompts, authority rechecks, redacted outcomes and browser/status contracts. Do not report completion without the existing reply and retirement evidence and, for the queue, confirmed settlement. Pending controls and reads never enter or wake the fixed slot.
 
+### 22. Read OAuth Workspace Memory
+
+1. **Install offline.** The operator verifies the existing OAuth-only provision, exact baseline schema and workspace membership, then adds fresh `c4_note` and `c4_note_revision` with compatible released DDL. Verify OAuth ownership and exact schema, including columns, constraints, indexes and identity sequence, before confirming installation. Refuse partial, conflicting or unproved storage; never adopt preexisting legacy rows or install `c4_notes_upgrade`. Preserve workspace/provision versions and unrelated state. Only the controlled harness seeds rows after proving empty installation.
+2. **Entry.** Open Memory explicitly on OAuth Sessions home; no polling or prefetch. Use exact same-origin, bounded JSON read requests (`POST /api/oauth/memory/{list,detail,history}`; POST keeps selectors out of URLs, not a mutation). Reuse strict Host, Origin and cookie rules, reject forwarded authority, unexpected fields and query strings, and return private, no-store responses. No Session selector.
+3. **Authority.** After input validation and before note access, verify current browser/session/recovery binding, roster, fresh existing account proof and exact active grant generation without refresh or recovery. Scope every query to the verified OAuth workspace; check the actor's current `c4_membership` row within the read-only snapshot. No per-Session fallback. Independently recheck authority and membership outside the snapshot before disclosing any note result, including not-found; fail closed on expiry, revocation, ambiguity, disconnect or failed recheck. Claim, repository binding and note authorship confer no read authority.
+4. **Reads.** List current heads, optionally by canonical creator, newest creation ID first. Detail uses a positive 32-bit note ID and returns the current revision; history uses that ID and returns revisions newest first. List/history return at most 20 rows with an exclusive `before` ID or revision cursor (read at most 21); no totals. Show validated creator/revision attribution and save time; no request IDs, edit flags or write controls. Follow the [released read conventions](../versions/design-v0.6.md#5-share-a-workspace-note-in-sessions) except defer title/body filtering so matches cannot reveal unsafe retained text.
+5. **Safe projection.** Verify exact OAuth-owned note schema before reading; use qualified bounded queries and deadlines in a short PostgreSQL read-only transaction. Check complete projected fields against type, text and byte bounds before response assembly; use the released 5–120/1–4,096 character limits for title/body and existing secret-shape rules. Refuse the entire affected page or detail generically if a returned field is unsafe; never truncate, excerpt, echo or log it. Keep note data, selectors and credentials out of diagnostics and browser persistence. Distinguish authorized empty/missing from unavailable/refused. Render text inertly; clear prior results on denial, errors, logout or leaving Memory and discard late responses.
+
 ## Architecture invariants
 
 Keep released [A-01–A-09](../versions/design-v0.9.md#architecture-invariants) and [A-10–A-13](../versions/design-v0.12.md#architecture-invariants).
 
-- **A-14 — Current OAuth authorization.** Protected browser calls require roster (at most ten numeric IDs), membership, unambiguous binding and proof no older than five minutes. Flows 17–20 do not refresh proof. Worker proof is separate. Only flows 14 and 15 send to the model in OAuth mode; flow 21 governs their shared boundary.
+- **A-14 — Current OAuth authorization.** Protected browser calls require roster (at most ten numeric IDs), membership, unambiguous binding and proof no older than five minutes. Flows 17–20 and 22 do not refresh proof. Worker proof is separate. Only flows 14 and 15 send to the model in OAuth mode; flow 21 governs their shared boundary.
 - **A-15 — Live admission proof stays separate.** Preserve [v0.13 paired criteria](../versions/design-v0.13.md#architecture-invariants).
 - **A-16 — Released one-shot proof stays separate.** Preserve [v0.14 account, source, reply and retirement criteria](../versions/design-v0.14.md#architecture-invariants).
 - **A-17 — Durable execution and shared status.** Keep fixed-validation proof separate; demonstrate exact binding, lost acknowledgment, authority changes, restart/no replay and no overlap on the exact candidate.
-- **A-18 — Live gate stays deferred.** Existing limited Alice-only send allowance is historical, not permission for v0.21. No live access now.
+- **A-18 — Live gate stays deferred.** Existing limited Alice-only send allowance is historical, not permission for this increment. No live access now.
 - **A-19 — Metadata stays explicit and private.** Only flow 16 can make the repository GET; metadata never feeds execution.
 - **A-20 — Search stays local and read-only.** No provider, persistence or query/excerpt logging.
 - **A-21 — Undispatched controls stay local and author-bound.** Demonstrate stale-version refusal, handoff, same-account readback and uncertainty without replay. No control request calls a provider or runner.
 - **A-22 — Fixed runtime admission and retirement share a fence.** Demonstrate both entry orders without overlap; durable marker refusal before runner start even without an existing ownership directory; and blocking across late intent, uncertain settlement or retirement, writer loss and restart. Demonstrate release after safe retirement and confirmed settlement when required, without replay or changing pending controls. Use the controlled [environments](../../AGENTS.md#environments); this is not live proof.
+- **A-23 — Only offline installation adds Memory storage.** Prove exact empty installation, refusal of incompatible storage and unchanged unrelated schema/state. Reads leave schema and state unchanged. Demonstrate matching member reads across Claim handoff, anonymous/stale/nonmember denial, mid-read authority loss, stable pages and safe refusal. No fallback, recovery rotation, queue wake, slot entry, provider or runner calls. Use [controlled environments](../../AGENTS.md#environments) and harness-only synthetic rows.
 
 ## Open questions and risks
 
-- **Fail-closed recovery:** The reuse proposal is feasible from source inspection, but the boundary is not proved yet. A retained filesystem fence can block both fixed paths after restart, even if the database is clear. No manual unfence procedure is defined here.
-- **Future work — pending dispatch (not implemented or approved):** The previous opt-in proposal for original-author free-text dispatch, claim ordering and status-only settlement does not ship in v0.21. A fixed-prompt pass or controlled double does not show that the pinned SDK/CLI avoids retaining free text or replies in scratch or diagnostics, or avoids internal retries. Private scratch and post-run deletion are not proof. Revisit only with evidence for non-retention and no retry, and a separate design decision; pending execution remains off.
-- Structured Query, Memory, target redaction/tools, v0.16 live observation and the v0.15 live gate stay outstanding. [Released simulation risks](../versions/design-v0.10.md#open-questions-and-risks) still apply.
+- **Compatibility not yet demonstrated.** The inspected [OAuth provision](../../src/server/oauth-provision.ts) starts without notes; [OAuth validation](../../src/conversation/workspace-store.ts) rejects the legacy marker. Demonstrate the additive install on the named baseline; prebuilt fixture tables do not prove compatibility.
+- **Refusal tradeoff.** Secret-shape detection is not a guarantee of absence, and one unsafe item can block a page. No skipped rows, leaked match positions or partial bytes.
+- **Prior risks remain.** Retained filesystem fences can block both fixed paths after restart even with clear SQL; no manual unfence. Pending free-text execution requires separate approval and proof of no retention or retries; fixed prompts, controlled doubles and scratch deletion are not proof. Structured Query, target redaction/tools, v0.16 live observation and the v0.15 live gate remain outstanding. [Released simulation risks](../versions/design-v0.10.md#open-questions-and-risks) still apply.

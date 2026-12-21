@@ -70,7 +70,7 @@ test('explicit provisioning seeds exactly one shared Session and refuses reiniti
 
     await t.test('both numeric actors read only the shared provision; current membership and marker are required', async () => {
       const workspace = await openOAuthWorkspaceReads(settings);
-      assert.deepEqual(Object.keys(workspace).sort(), ['isMember', 'list', 'read', 'search']);
+      assert.deepEqual(Object.keys(workspace).sort(), ['isMember', 'list', 'memory', 'read', 'search']);
       const id: string = before.sessions[0].id;
       for (const actor of [`github-${alice}`, `github-${bob}`]) {
         assert.equal(await workspace.isMember(actor), true);
@@ -277,6 +277,7 @@ test('released workspace cannot be opened or reprovisioned as OAuth', { timeout:
     await assert.rejects(openOAuthGrantStore(db.settings, randomBytes(32)), grantUnavailable);
     assert.deepEqual(provision(db.settingsFile, keyFile), refused);
     assert.deepEqual(offline(db.settingsFile, ['src/server/oauth-provision.ts', '--upgrade-validation'], keyFile), refused);
+    assert.deepEqual(offline(db.settingsFile, ['src/server/oauth-provision.ts', '--install-memory'], keyFile), refused);
     assert.deepEqual(await inspectWorkspace(db.settings), before);
     await sql(db.settings, async client => {
       assert.equal((await client.query("SELECT to_regclass('public.c4_oauth_provision') AS marker")).rows[0].marker, null);

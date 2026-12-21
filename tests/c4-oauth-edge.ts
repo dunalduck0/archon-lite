@@ -45,7 +45,8 @@ function remote(args: string, operation = signal) {
 async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' | 'access-bob' | 'done' | 'abort' |
   'release-alice' | 'release-probe' | 'validations-complete' | 'age-eight' | 'age-day' |
   'seeded' | 'existing-absent' | 'existing-stop' | 'existing-authorized' | 'existing-result' | 'eligible' |
-  'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped',
+  'profile-authorize' | 'profile-closed' | 'profile-unauthorized' | 'release-metadata' | 'claim-transferred' | 'claim-returned' | 'control-stopped' |
+  'memory-before' | 'memory-after',
   operation?: AbortSignal) {
   try {
     await remote(`umask 077; set -C; : > ${file}; result=$?; test $result -eq 0`, operation);
@@ -56,7 +57,8 @@ async function send(file: 'paused' | 'admitted' | 'recovered' | 'access-alice' |
 }
 async function waitFor(file: 'paused-ok' | 'restarted' | 'access-ready' | 'access-alice-ok' | 'access-bob-ok' |
   'alice-sending' | 'probe-sending' | 'metadata-sending' | 'absent-ok' | 'profile-recovery-ready' |
-  'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked', timeout: number) {
+  'profile-recovery-ok' | 'claim-checked' | 'controls-checked' | 'pending-checked' |
+  'memory-before-checked' | 'memory-after-checked', timeout: number) {
   const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
   try {
     for (;;) {
@@ -479,6 +481,85 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   await send('admitted');
   await waitFor('access-ready', 12_000);
 
+  const memoryReads = async (phase: 'before' | 'after') => {
+    stage = `explicit nonholder and holder Memory views ${phase} Claim`;
+    const inspect = async (page: Page) => {
+      const paths: string[] = [];
+      const base = `${origin}/api/oauth/memory/`;
+      page.on('request', req => {
+        if (req.url().startsWith(base)) paths.push(req.url().slice(base.length));
+      });
+      await visit(page, '/');
+      const open = page.getByRole('button', { name: 'Open Workspace Memory', exact: true });
+      const panel = page.locator('#workspace-memory');
+      const results = panel.locator('#memory-results');
+      const choose = async (name: string, operation: string, body: object) => {
+        const [response] = await Promise.all([
+          page.waitForResponse(item => item.url() === `${base}${operation}`, { timeout: 8_000 }),
+          page.getByRole('button', { name, exact: true }).click(),
+        ]);
+        assert.ok(response.status() === 200 && response.headers()['cache-control'] === 'private, no-store');
+        assert.equal(response.request().method(), 'POST');
+        assert.deepEqual(response.request().postDataJSON(), body);
+        const complete = await response.text();
+        assert.ok(!/requestId|request_id|canEdit|sessionId/.test(complete));
+        await result(page, 'Memory read complete.');
+        return complete;
+      };
+      await open.waitFor();
+      assert.deepEqual(paths, []);
+      const list = await choose('Open Workspace Memory', 'list', {});
+      const note = await choose('Read note', 'detail', { id: 1 });
+      const history = await choose('Read revision history', 'history', { id: 1 });
+      assert.deepEqual(await results.locator('pre').allTextContents(), ['Current <b>literal</b> 🐈', 'Old <b>literal</b> 🐈']);
+      assert.equal(await results.locator('b').count(), 0);
+      assert.equal(await panel.locator('textarea, [contenteditable]').count(), 0);
+      assert.deepEqual(await page.evaluate(() => [localStorage.length, sessionStorage.length]), [0, 0]);
+      assert.deepEqual(paths, ['list', 'detail', 'history']);
+      if (phase === 'after') {
+        const read = `${base}list`;
+        await page.route(read, route => route.abort());
+        await panel.getByRole('button', { name: 'List notes', exact: true }).click();
+        await result(page, 'Memory unavailable.');
+        assert.equal(await results.textContent(), '');
+        await page.unroute(read);
+        const held = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        await page.route(read, async route => {
+          held.resolve();
+          await release.promise;
+          await route.fulfill({ contentType: 'application/json', body: list }).catch(error => {
+            if (!(error instanceof Error) || !/abort|closed|invalid interception/i.test(error.message)) throw error;
+          });
+        });
+        await panel.getByRole('button', { name: 'List notes', exact: true }).click();
+        await Promise.race([held.promise, delay(4_000, undefined, { ref: false }).then(() => assert.fail('Memory request did not start'))]);
+        try {
+          await panel.getByRole('button', { name: 'Close Memory', exact: true }).click();
+          assert.equal(await results.textContent(), '');
+        } finally { release.resolve(); }
+        await page.unrouteAll({ behavior: 'wait' });
+        assert.equal(await results.textContent(), '');
+      } else {
+        await panel.getByRole('button', { name: 'Close Memory', exact: true }).click();
+        assert.equal(await results.textContent(), '');
+      }
+      await visit(page, detail);
+      assert.equal(await panel.isVisible(), false);
+      assert.equal(await results.textContent(), '');
+      return [list, note, history];
+    };
+    const pages = await Promise.all([aContext.newPage(), bContext.newPage()]);
+    try {
+      const [left, right] = await Promise.all(pages.map(inspect));
+      assert.ok(JSON.stringify(left) === JSON.stringify(right), 'both members must see the same Memory projection');
+      return left;
+    } finally { await Promise.all(pages.map(page => page.close())); }
+  };
+  const beforeMemory = await memoryReads('before');
+  await send('memory-before');
+  await waitFor('memory-before-checked', 8_000);
+
   stage = 'explicit transfer, withheld HTTP response, current holder and explicit return';
   const claimPath = `/api${detail}/oauth-claim`;
   const holderPath = `/api${detail}/oauth-holder`;
@@ -563,6 +644,9 @@ async function controlledPair(aContext: BrowserContext, bContext: BrowserContext
   assert.deepEqual(claims, [{ posts: 0, reads: 1 }, { posts: 1, reads: 1 }], 'readback must not resend');
   await send('claim-transferred');
   await waitFor('claim-checked', 8_000);
+  assert.ok(JSON.stringify(await memoryReads('after')) === JSON.stringify(beforeMemory));
+  await send('memory-after');
+  await waitFor('memory-after-checked', 8_000);
   stage = 'lost nonholder Stop acknowledgment, shared stopped status and protected readback';
   assert.ok(requestId && /^[a-f0-9-]{36}$/.test(requestId));
   assert.equal(await controlButton(b, 'Stop').count(), 0);

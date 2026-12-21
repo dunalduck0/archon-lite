@@ -1,20 +1,37 @@
+import { installOAuthMemory, oauthMemoryCatalog } from '../conversation/note-store.ts';
 import { installOAuthGrantSchema, readOAuthGrantKey, requireOAuthGrantSchema } from '../conversation/oauth-grant-store.ts';
 import { readDatabaseSettings } from '../conversation/private-input.ts';
 import { acquireWriter } from '../conversation/snapshot-store.ts';
-import { requireOAuthWorkspace, requirePristineDatabase, seedOAuthWorkspace } from '../conversation/workspace-store.ts';
-import { installOAuthControlsSchema, installOAuthPendingSchema, requireOAuthPendingSchema } from './oauth-pending-requests.ts';
+import { oauthAccountActor, requireOAuthWorkspace, requirePristineDatabase, seedOAuthWorkspace } from '../conversation/workspace-store.ts';
+import { installOAuthControlsSchema, installOAuthPendingSchema, requireOAuthControlsSchema, requireOAuthPendingSchema } from './oauth-pending-requests.ts';
 import { installOAuthValidationSchema } from './oauth-validation-store.ts';
 
 try {
   const validation = process.argv.length === 3 && process.argv[2] === '--upgrade-validation';
   const pending = process.argv.length === 3 && process.argv[2] === '--upgrade-pending';
   const controls = process.argv.length === 3 && process.argv[2] === '--upgrade-controls';
-  if (!validation && !pending && !controls && process.argv.length !== 2) throw new Error('Unexpected operands');
+  const memory = process.argv.length === 3 && process.argv[2] === '--install-memory';
+  if (!validation && !pending && !controls && !memory && process.argv.length !== 2) throw new Error('Unexpected operands');
   const key = await readOAuthGrantKey();
   const writer = await acquireWriter(await readDatabaseSettings());
   try {
     await writer.query('BEGIN ISOLATION LEVEL SERIALIZABLE');
-    if (validation || pending || controls) {
+    if (memory) {
+      await writer.query('LOCK TABLE ONLY public.c4_membership IN SHARE MODE');
+      await requireOAuthWorkspace(writer);
+      await requireOAuthGrantSchema(writer, key);
+      const { fingerprint } = await oauthMemoryCatalog(writer, 'public');
+      // Exact PostgreSQL 17 catalog after frozen provision, pending and controls.
+      if (fingerprint !== '8a0fb4334bdbc64486ff1d34ba362aae7a6489b89ba7d40ee2c7ac7722c4088f') {
+        throw new Error('Incompatible OAuth Memory baseline');
+      }
+      await requireOAuthControlsSchema(writer.query);
+      const { rows } = await writer.query<{ valid: boolean }>(`SELECT
+        count(*) = 2 AND bool_and(workspace_id = 1 AND actor = ANY($1::text[])) AS valid
+        FROM public.c4_membership`, [[51274745, 371530974].map(oauthAccountActor)]);
+      if (rows[0]?.valid !== true) throw new Error('Incompatible OAuth Memory membership');
+      await installOAuthMemory(writer);
+    } else if (validation || pending || controls) {
       await requireOAuthWorkspace(writer);
       await requireOAuthGrantSchema(writer, key);
       const { rows } = await writer.query<{ name: string; permanent: boolean; columns: string | null }>(`SELECT relname AS name,
@@ -99,12 +116,13 @@ try {
       await installOAuthPendingSchema(writer.query);
       await requireOAuthPendingSchema(writer.query);
     } else if (controls) await installOAuthControlsSchema(writer.query);
-    else await installOAuthValidationSchema(writer);
+    else if (!memory) await installOAuthValidationSchema(writer);
     if ((await writer.query('COMMIT')).command !== 'COMMIT') throw new Error('Unconfirmed provision');
   } finally {
     await writer.close();
   }
-  console.log(controls ? 'Private OAuth controls upgrade confirmed.' : pending ? 'Private OAuth pending upgrade confirmed.' :
+  console.log(memory ? 'Private OAuth Memory installation confirmed.' :
+    controls ? 'Private OAuth controls upgrade confirmed.' : pending ? 'Private OAuth pending upgrade confirmed.' :
     validation ? 'Private OAuth validation upgrade confirmed.' : 'Private OAuth provision confirmed.');
 } catch {
   console.error('Private OAuth provision could not be confirmed.');

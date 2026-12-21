@@ -157,3 +157,11 @@
 - **Adds:** Both existing fixed Copilot paths check durable clearance while owning the shared slot. Queue ownership now spans retirement, late intent and settlement; uncertain settlement keeps both paths fenced. Pending tasks still do not dispatch.
 - **Verification:** The [114-input candidate](../exec-plans/active/fixed-fence.md#progress-log) passed both package gates, Windows localhost Edge and the actual Ubuntu hosted (39), serial OAuth (35) and runner (12) checks. The first pinned Edge pair timed out at readiness; the unchanged bounded rerun passed on both hosts. Disposable resources were removed. No live provider activity.
 - **Deferred:** Free-text runtime dispatch, live acceptance and independent review. Fixed prompts and controlled edges do not establish free-text non-retention or no-retry behavior in the real runtime.
+
+## v0.22 — OAuth Workspace Memory reads (controlled checkpoint)
+
+- **Window:** 2026-12-21, approximately 03:45–04:11 PST (UTC−08:00).
+- **Artifacts:** [Design](../design-docs/design.md#22-read-oauth-workspace-memory) (2,593 words) and [M-22](../exec-plans/active/workspace-memory.md) (1,662 words); release snapshots deferred.
+- **Adds:** Current OAuth workspace members can list shared notes and read current and historical revisions regardless of who holds the turn. An explicit offline command installs empty storage; the application does not adopt legacy notes.
+- **Verification:** The [115-input candidate](../exec-plans/active/workspace-memory.md#progress-log) passed real Ubuntu PostgreSQL and HTTPS checks for installation refusal, bounded reads, unsafe-field refusal and mid-read authority loss. Two disposable pinned Windows Edge profiles showed matching reads across Claim handoff. Regression suites passed; owned resources were cleaned up.
+- **Deferred:** Product Memory writes, model-facing Memory, live acceptance and independent review.

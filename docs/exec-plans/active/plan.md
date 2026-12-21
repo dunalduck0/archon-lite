@@ -1,6 +1,6 @@
 # Archon-Lite arena c4
 
-**Goal:** [Fence the fixed one-shot and fixed queue](../../design-docs/design.md#21-fence-the-fixed-one-shot-and-fixed-queue) on frozen v0.20. Pending requests stay record-only.
+**Goal:** [Read OAuth Workspace Memory](../../design-docs/design.md#22-read-oauth-workspace-memory) on the frozen v0.22 input. Keep pending requests record-only and fixed execution unchanged.
 
 ## Execution policy
 
@@ -10,7 +10,7 @@ Use exact-candidate arena evidence, not production named CI or review gates. Hos
 
 ## Test approach
 
-Use the [controlled fixed execution checks](fixed-fence.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
+Use the [controlled Memory checks](workspace-memory.md#test-approach) under [Environments](../../../AGENTS.md#environments). Earlier controlled evidence and outstanding live assignments remain separate.
 
 ## Roadmap
 
@@ -79,6 +79,9 @@ flowchart TD
   subgraph Fence["Round 2 · controlled fixed execution"]
     M21["M-21 Fence the fixed one-shot and fixed queue"]
   end
+  subgraph Memory["Round 2 · controlled workspace reads"]
+    M22["M-22 Read OAuth Workspace Memory"]
+  end
   M01 --> M02
   M02 --> M03
   M03 --> M04
@@ -119,7 +122,8 @@ flowchart TD
 - M-18 — [Claim an OAuth Session](session-claim.md#milestones), [controlled evidence only](session-claim.md#progress-log), independent review unresolved. No milestone prerequisites.
 - M-19 — [Record a pending OAuth Session request](pending-requests.md#milestones), [controlled evidence only](pending-requests.md#progress-log), review unresolved. No milestone prerequisites.
 - M-20 — [Stop or Resume an undispatched OAuth request](request-controls.md#milestones), [controlled evidence only](request-controls.md#progress-log), review unresolved. No milestone prerequisites.
-- M-21 — [Fence the fixed one-shot and fixed queue](fixed-fence.md#milestones), independent on frozen v0.20. No milestone prerequisites.
+- M-21 — [Fence the fixed one-shot and fixed queue](fixed-fence.md#milestones), [controlled evidence only](fixed-fence.md#progress-log), review and named CI unresolved. No milestone prerequisites.
+- M-22 — [Read OAuth Workspace Memory](workspace-memory.md#milestones), planned independently on frozen v0.22. No milestone prerequisites.
 
 ## Progress log
 
@@ -163,3 +167,4 @@ flowchart TD
 - 2026-12-21 — PLAN UPDATED IN PLACE. Linked controlled Claim evidence and added independent M-19. No change to prior review or live status; no implementation approval.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-19 controlled evidence and independent M-20. Design and planning only; earlier review and live gaps remain open.
 - 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-20 controlled evidence and independent M-21. No implementation approval or change to prior review or live holds.
+- 2026-12-21 — PLAN UPDATED IN PLACE. Indexed M-21 controlled evidence and independent M-22. Prior holds unchanged; no execution authorized.

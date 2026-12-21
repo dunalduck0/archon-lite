@@ -283,7 +283,7 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
       if (!fresh() || !await isMember(actor) || !fresh()) return undefined;
       const validUntil = await grants.searchValidUntil(recovery, accountId, generation);
       const current = () => validUntil !== undefined && Date.now() < validUntil && fresh();
-      return current() ? { actor, current } : undefined;
+      return current() ? { actor, generation, current } : undefined;
     },
     async claimSession(browser: string, token: string, recovery: string, id: string, signal: AbortSignal) {
       const authority = localAuthority(browser, token, recovery, signal);

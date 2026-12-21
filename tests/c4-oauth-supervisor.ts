@@ -184,9 +184,20 @@ try {
   assert.ok(alice?.length === 1 && bob?.length === 1 && alice[0].id === bob[0].id);
   const sessionId = alice[0].id;
   if (controlled && !rehearsal) {
+    const installed = await run('src/server/oauth-provision.ts', childEnv, '--install-memory');
+    assert.ok(installed.stdout === 'Private OAuth Memory installation confirmed.\n' && !installed.stderr);
+    const empty = await reads.memory(`github-${aliceID}`, { kind: 'list', creator: null, before: null });
+    assert.deepEqual(empty, { items: [], next: null });
     await sql(fixture.settings, async client => {
+      await client.query('BEGIN');
       await client.query(`INSERT INTO public.c4_turn VALUES (1,$1,1,$2,$3,$4,'complete',NULL,NULL,false)`,
         [sessionId, 'github-51274745', 'Shared passage [.*] <b>literal</b> 🐈', 'Shared passage reply']);
+      await client.query(`INSERT INTO c4_oauth_memory.c4_note (workspace_id, creator, request_id, revision)
+        VALUES (1,$1,'5ecf2df4-3258-41dd-bf1c-f4dc32eb1f24',2)`, [`github-${aliceID}`]);
+      await client.query(`INSERT INTO c4_oauth_memory.c4_note_revision (note_id, revision, actor, title, body)
+        VALUES (1,1,$1,'Synthetic Memory history','Old <b>literal</b> 🐈'),
+          (1,2,$1,'Synthetic Memory head','Current <b>literal</b> 🐈')`, [`github-${aliceID}`]);
+      await client.query('COMMIT');
     });
   }
   const snapshot = () => sql(fixture.settings, async client => {
@@ -365,7 +376,30 @@ try {
     assert.deepEqual(admissionCalls, ['Controlled fixed queue select.',
       ...[aliceID, bobID].map(account => `Controlled OAuth identity ${account} 1.`)]);
     assert.deepEqual(await pending(), []);
+    const memoryState = () => sql(fixture.settings, async connection => {
+      const state = [];
+      for (const table of ['c4_note', 'c4_note_revision']) {
+        state.push((await connection.query(`SELECT to_jsonb(t) FROM c4_oauth_memory.${table} t ORDER BY 1`)).rows);
+      }
+      state.push((await connection.query('SELECT last_value, is_called FROM c4_oauth_memory.c4_note_id_seq')).rows);
+      state.push((await connection.query('SELECT encode(digest, \'hex\'), account_id, expires_ms FROM public.c4_oauth_recovery ORDER BY digest')).rows);
+      return JSON.stringify(state);
+    });
+    const memoryBefore = await memoryState();
+    const assertMemoryOnly = async (pendingState: unknown) => {
+      assert.ok(await memoryState() === memoryBefore);
+      assert.deepEqual(await grantState(), admitted);
+      assert.deepEqual(await pending(), pendingState);
+      assert.deepEqual(await validations(), []);
+      assert.deepEqual(app?.lines(), admissionCalls);
+      assert.ok((await readdir(runtime)).length === 0 && !await exists(join(control, 'copilot-access-ownership')));
+    };
     await put('access-ready');
+    stage = 'explicit member Memory reads before the Claim';
+    await waitFor('memory-before');
+    assert.ok(await snapshot() === before);
+    await assertMemoryOnly([]);
+    await put('memory-before-checked');
     stage = 'pending acknowledgment loss, claim transfer and author-only readback';
     await waitFor('claim-transferred');
     assert.equal((await reads.read(alice[0].claimant, sessionId))?.claimant, `github-${bobID}`);
@@ -373,7 +407,13 @@ try {
     assert.deepEqual(await validations(), []);
     assert.deepEqual(await pending(), expectedPending('pending', '1'));
     assert.deepEqual(app.lines(), admissionCalls);
+    stage = 'explicit member Memory reads after the Claim';
+    const afterClaim = await snapshot();
     await put('claim-checked');
+    await waitFor('memory-after');
+    assert.ok(await snapshot() === afterClaim);
+    await assertMemoryOnly(expectedPending('pending', '1'));
+    await put('memory-after-checked');
     stage = 'one confirmed Stop with dropped HTTP response and no external effects';
     await waitFor('control-stopped');
     assert.deepEqual(await pending(), expectedPending('stopped', '2'));

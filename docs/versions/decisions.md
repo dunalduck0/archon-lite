@@ -165,3 +165,11 @@
 | Enable free-text dispatch now? | No. Keep it off until runtime non-retention and no-retry behavior can be substantiated. Harden the existing fixed paths without changing their prompts. |
 | Release the shared slot as soon as the runner returns? | No. Require proven retirement, no unresolved intent and confirmed settlement when needed. Preserve the fence on uncertainty. |
 | Approve implementation and publication? | Yes, for fixed fencing with controlled verification only. Use public locked dependency reads if private offline metadata is incomplete; no live provider or release. |
+
+## v0.22
+
+| Question | Arena proxy decision |
+|---|---|
+| Can OAuth reuse existing legacy data or install during startup? | No. Explicitly install fresh, verified empty storage within the OAuth-only provision. No automatic repair, import, startup migration or fallback. |
+| Who reads Memory? | Current verified workspace members only, not just the turn holder. Keep projections bounded and refuse unsafe retained fields before disclosure. |
+| Approve implementation and publication? | Yes, read-only product behavior with synthetic harness seeds and controlled verification only. |

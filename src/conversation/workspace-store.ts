@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { runProjection, workspaceQueue, type QueueSummary, type RunStatus } from './queue-store.ts';
-import { hasSecret, notesMarker, workspaceNotes } from './note-store.ts';
+import { hasSecret, type MemoryAction, notesMarker, readOAuthMemory, workspaceNotes } from './note-store.ts';
 import { artifactMarker, workspaceArtifacts } from './artifact-store.ts';
 import { acquireWriter, readLegacySnapshot, validTranscriptText, type DatabaseSettings, type Writer } from './snapshot-store.ts';
 
@@ -318,6 +318,12 @@ export async function openOAuthWorkspaceReads(settings: DatabaseSettings) {
   return {
     isMember(actor: string) {
       return readOnly(connection => isWorkspaceMember(connection, actor));
+    },
+    memory(actor: string, operation: MemoryAction) {
+      return readOnly(async connection => {
+        if (!await isWorkspaceMember(connection, actor)) return undefined;
+        return readOAuthMemory(connection, operation);
+      });
     },
     list(actor: string) {
       return readOnly(async connection => {
