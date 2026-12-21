@@ -799,8 +799,10 @@ export function createSessions(
         r.pendingTool = null;
         target.epoch += 1;
         // Its question was saved, so its execution's end makes it wait for the answer (C-03, A-33).
-        if (target.question !== undefined) target.state = "waiting";
-        else if (++target.recoveries >= NO_PROGRESS_LIMIT) block(r, target, "no-progress");
+        if (target.question !== undefined) {
+          target.state = "waiting";
+          r.partial = null;
+        } else if (++target.recoveries >= NO_PROGRESS_LIMIT) block(r, target, "no-progress");
         r.eventSeq++;
         return fence;
       },

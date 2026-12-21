@@ -541,6 +541,7 @@ test("a run cut off after its question was saved waits after the restart instead
     assert.deepEqual(store.saved.get(asked.id)?.messages.at(-1), { role: "assistant", text: "asked", runId: askedRun.id }, "the partial reply is kept");
     const view = runOf(sessions, asked.id, askedRun.id);
     assert.equal(view?.status, "waiting");
+    assert.equal(sessions.get(asked.id)?.partial, null, "no reply shows in progress");
     assert.equal(sessions.get(asked.id)?.runs[0]?.blocked, null);
     if (!resumable) continue;
     assert.equal(await sessions.answer(asked.id, askedRun.id, OWNER_ID, "this one"), "ok");
