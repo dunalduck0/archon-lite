@@ -95,7 +95,7 @@ export async function listenOAuth(reads: Reads, identity: ReturnType<typeof oaut
         (path === '/auth/device/start' || path === '/auth/device/recover'))) {
       const result = path.endsWith('/status') ? identity.status(browser)
         : path.endsWith('/start') ? await identity.start(browser)
-        : state.recovery ? await identity.recover(browser, state.recovery) : { status: 'denied' as const };
+        : await identity.recover(browser, state.recovery);
       if (res.destroyed) return;
       if (result.status === 'signed_in') {
         res.setHeader('Set-Cookie', oauthSessionCookies(result));

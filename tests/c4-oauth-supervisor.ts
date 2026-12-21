@@ -19,7 +19,7 @@ const [mode, tls, ...extra] = process.argv.slice(2);
 const controlled = mode === '--controlled';
 const existingOnly = mode === '--queue-existing';
 const rehearsal = process.env.C4_OAUTH_REHEARSAL;
-const profileReopen = rehearsal === 'profile-reopen';
+const profileReopen = rehearsal === 'profile-reopen' || rehearsal === 'profile-reopen-headed';
 const cancel = new AbortController();
 const stop = () => cancel.abort();
 process.once('SIGINT', stop);
@@ -82,7 +82,7 @@ const checkpoints = ['ready', 'paused', 'paused-ok', 'admitted', 'restarted', 'r
 
 try {
   assert.ok(process.platform === 'linux' && (controlled || existingOnly || mode === '--live') && tls && !extra.length);
-  assert.ok(rehearsal === undefined || (controlled && ['existing', 'existing-abort', 'profile-reopen'].includes(rehearsal)));
+  assert.ok(rehearsal === undefined || (controlled && (profileReopen || rehearsal === 'existing' || rehearsal === 'existing-abort')));
   assert.ok(!process.env.NODE_DEBUG);
   const cli = process.env.C4_OAUTH_ACCESS_CLI;
   assert.ok(controlled || (cli && isAbsolute(cli)));

@@ -56,6 +56,9 @@ export async function startOAuth() {
   const identity = oauthAdmission(provider, grants, roster, reads.isMember, undefined, {
     slot,
     observe: stage => console.log(`OAuth Copilot access: ${stage}`),
+    observeRecovery: process.env.C4_OAUTH_RECOVERY_DIAGNOSTICS === '1'
+      ? stage => console.log(`OAuth browser recovery: ${stage}`)
+      : undefined,
   });
   try {
     const server = await listenOAuth(reads, identity, cert, key, queue && oauthValidationRoutes(queue, store));

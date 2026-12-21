@@ -636,7 +636,8 @@ async function profileReopen(fixture: Parameters<Parameters<typeof withBrowser>[
 
 async function pair() {
   assert.ok(process.platform === 'win32' && (controlled || existingOnly || mode === '--live') && !extra.length);
-  assert.ok(rehearsal === undefined || (controlled && ['existing', 'existing-abort', 'profile-reopen'].includes(rehearsal)));
+  assert.ok(rehearsal === undefined || (controlled &&
+    ['existing', 'existing-abort', 'profile-reopen', 'profile-reopen-headed'].includes(rehearsal)));
   assert.ok(ownRun && /^c4-oauth-pair-[A-Za-z0-9]{6}$/.test(ownRun) && spki && /^[A-Za-z0-9+/]{43}=$/.test(spki));
   assert.ok(!process.env.DEBUG && !process.env.PWDEBUG && !process.env.NODE_DEBUG);
   const profile = existingOnly ? await retainedProfile(process.env.C4_OAUTH_EXISTING_PROFILE) : undefined;
@@ -674,7 +675,7 @@ async function pair() {
       await withBrowser(signal, async ({ context: bContext, root: other }) => {
         roots.push(other);
         assert.ok(root !== other);
-        if (rehearsal === 'profile-reopen') return profileReopen(fixture, bContext);
+        if (rehearsal === 'profile-reopen' || rehearsal === 'profile-reopen-headed') return profileReopen(fixture, bContext);
         if (rehearsal) return rehearseExisting(aContext, bContext);
         if (controlled) return controlledPair(aContext, bContext);
         const [a, b] = [aContext.pages()[0], bContext.pages()[0]];
@@ -811,7 +812,7 @@ async function pair() {
         assert.ok(!external && counts.every(({ starts, recovers, accesses }) =>
           starts === 1 && recovers === 2 && accesses === 1));
       }, undefined, options);
-    }, undefined, options);
+    }, undefined, { ...options, headed: rehearsal === 'profile-reopen-headed' });
   } finally {
     if (TEMP === undefined) delete process.env.TEMP; else process.env.TEMP = TEMP;
     if (TMP === undefined) delete process.env.TMP; else process.env.TMP = TMP;

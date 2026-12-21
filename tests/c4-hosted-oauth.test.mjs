@@ -381,7 +381,8 @@ test('cancellation during storage commit leaves no usable late grant', async () 
 });
 
 test('restart needs explicit browser recovery and outages do not revoke the grant', async () => {
-  const lab = harness();
+  const stages = [];
+  const lab = harness({}, { observeRecovery: stage => stages.push(stage) });
   const first = lab.create();
   const restarted = lab.create();
   try {
@@ -391,12 +392,15 @@ test('restart needs explicit browser recovery and outages do not revoke the gran
     first.close();
     assert.equal(session.status, 'signed_in');
     assert.equal((await restarted.authorize('a', session.session, signal)).status, 'denied');
+    assert.equal((await restarted.recover('a', undefined)).status, 'denied');
+    assert.equal((await restarted.recover('a', 'unknown')).status, 'denied');
     lab.answer({ status: 'unavailable' });
     assert.equal((await restarted.recover('a', session.recovery)).status, 'unavailable');
     assert.equal((await lab.grants.recover(session.recovery)).accountId, alice);
     lab.answer({ status: 'verified', id: alice });
     const replacement = await restarted.recover('a', session.recovery);
     assert.equal(replacement.status, 'signed_in');
+    assert.deepEqual(stages, ['missing-recovery-cookie', 'recovery-record-unavailable', 'provider-unavailable', 'session-issued']);
     lab.advance(300_000);
     lab.answer({ status: 'rejected' });
     assert.equal((await restarted.authorize('a', replacement.session, signal)).status, 'denied');

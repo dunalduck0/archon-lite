@@ -33,7 +33,7 @@ export async function withBrowser(
     reopenBrowser: () => ReturnType<typeof chromium.launchPersistentContext>;
   }) => Promise<void>,
   chat?: Parameters<typeof listenConversation>[0],
-  hosted?: { origin: string; spki: string },
+  hosted?: { origin: string; spki: string; headed?: boolean },
 ) {
   if (process.platform !== 'win32') throw new Error('Edge acceptance requires Windows');
   signal.throwIfAborted();
@@ -59,7 +59,7 @@ export async function withBrowser(
     const launchBrowser = async () => {
       phase = 'Edge launch';
       const launched = context = await chromium.launchPersistentContext(profile, {
-        channel: 'msedge', headless: true, timeout: 15_000, artifactsDir: root,
+        channel: 'msedge', headless: !hosted?.headed, timeout: 15_000, artifactsDir: root,
         env: { ...process.env, TMP: root, TEMP: root },
         args: ['--enable-automation', '--disable-background-networking', '--no-first-run',
           ...(hosted ? [`--ignore-certificate-errors-spki-list=${hosted.spki}`, '--no-proxy-server'] : [])],
@@ -77,11 +77,11 @@ export async function withBrowser(
       const { arguments: browserArguments } = await session.send('Browser.getBrowserCommandLine');
       await session.detach();
       if (!browserArguments.includes(`--user-data-dir=${profile}`) ||
-          !browserArguments.some(argument => /^--headless(?:=|$)/.test(argument)) ||
+          browserArguments.some(argument => /^--headless(?:=|$)/.test(argument)) === !!hosted?.headed ||
           browserArguments.some(argument => /^(--ignore-certificate-errors|--allow-insecure-localhost)(=|$)/.test(argument)) ||
           (hosted && browserArguments.filter(arg => arg.startsWith('--ignore-certificate-errors-spki-list=')).join() !==
             `--ignore-certificate-errors-spki-list=${hosted.spki}`)) {
-        throw new Error('Disposable headless profile not confirmed');
+        throw new Error('Disposable Edge profile not confirmed');
       }
       const version = /^[\w -]+\/(\d+(?:\.\d+)+)$/.exec(product)?.[1];
       if (!version) throw new Error('Edge version unavailable');

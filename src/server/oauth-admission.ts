@@ -7,11 +7,15 @@ import { verificationUrl, type OAuthProvider } from './oauth-provider.ts';
 import type { createOAuthValidationSlot } from './oauth-validation-slot.ts';
 
 type Grants = Omit<Awaited<ReturnType<typeof openOAuthGrantStore>>, 'close'>;
+type RecoveryStage = 'missing-recovery-cookie' | 'attempt-limited' | 'recovery-record-unavailable' |
+  'membership-denied' | 'provider-unavailable' | 'provider-rejected' | 'account-mismatch' |
+  'authority-changed' | 'cancelled' | 'storage-unavailable' | 'session-issued' | 'session-limited';
 type AccessOptions = {
   slot?: Pick<ReturnType<typeof createOAuthValidationSlot>, 'runProbe'>;
   // Only the controlled harness substitutes the external SDK boundary.
   run?: (attempt: AccessAttempt) => Promise<AccessResult>;
   observe?: (stage: 'account-verified' | `runtime-${AccessResult['status']}`) => void;
+  observeRecovery?: (stage: RecoveryStage) => void;
 };
 type AccessOutcome = { status: 'completed'; current: () => boolean } |
   { status: 'denied' | 'busy' | 'unavailable' };
@@ -182,29 +186,40 @@ export function oauthAdmission(provider: OAuthProvider, grants: Grants, roster: 
         await grants.invalidate(recovery);
       }
     },
-    async recover(browser: string, secret: string): Promise<Result> {
+    async recover(browser: string, secret: string | undefined): Promise<Result> {
+      const finish = (stage: RecoveryStage, result: Result) => {
+        access.observeRecovery?.(stage);
+        return result;
+      };
+      if (!secret) return finish('missing-recovery-cookie', { status: 'denied' });
       if (shutdown.signal.aborted || recoveries.has(browser) || recoveries.size >= 16 || attempts.has(browser))
-        return { status: 'limited' };
+        return finish('attempt-limited', { status: 'limited' });
       const controller = new AbortController();
       recoveries.set(browser, controller);
       const signal = AbortSignal.any([shutdown.signal, controller.signal]);
       try {
         const record = await grants.recover(secret);
-        if (!record || signal.aborted || !await allowed(record.accountId)) return { status: 'denied' };
+        if (signal.aborted) return finish('cancelled', { status: 'denied' });
+        if (!record) return finish('recovery-record-unavailable', { status: 'denied' });
+        if (!await allowed(record.accountId)) return finish('membership-denied', { status: 'denied' });
         const proof = await provider.account(record.token, signal);
-        if (signal.aborted) return { status: 'denied' };
-        if (proof.status === 'unavailable') return { status: 'unavailable' };
+        if (signal.aborted) return finish('cancelled', { status: 'denied' });
+        if (proof.status === 'unavailable') return finish('provider-unavailable', { status: 'unavailable' });
         if (proof.status !== 'verified' || proof.id !== record.accountId) {
           revokeSessions(record.accountId, record.generation);
           await grants.disable(record.accountId, record.generation);
-          return { status: 'denied' };
+          return finish(proof.status === 'verified' ? 'account-mismatch' : 'provider-rejected', { status: 'denied' });
         }
         const current = await grants.recover(secret);
-        if (!current || signal.aborted || current.generation !== record.generation ||
-            !await allowed(record.accountId) || signal.aborted) return { status: 'denied' };
-        return issue(browser, record.accountId, record.generation, secret, record.expiresAt);
+        if (signal.aborted) return finish('cancelled', { status: 'denied' });
+        if (!current || current.generation !== record.generation)
+          return finish('authority-changed', { status: 'denied' });
+        if (!await allowed(record.accountId)) return finish('membership-denied', { status: 'denied' });
+        if (signal.aborted) return finish('cancelled', { status: 'denied' });
+        const result = issue(browser, record.accountId, record.generation, secret, record.expiresAt);
+        return finish(result.status === 'signed_in' ? 'session-issued' : 'session-limited', result);
       } catch {
-        return { status: 'unavailable' };
+        return finish('storage-unavailable', { status: 'unavailable' });
       } finally {
         if (recoveries.get(browser) === controller) recoveries.delete(browser);
       }
