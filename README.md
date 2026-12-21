@@ -1,6 +1,8 @@
 # archon-lite
 Shared Sessions saves text conversations in PostgreSQL. Two initial members share history; the owner can expand the roster to ten.
 
+c2's scratch repository is [`dunalduck0/archon-lite-arena-c2`](https://github.com/dunalduck0/archon-lite-arena-c2). Recreate steps and scenario coverage are in [docs/versions/scratch-c2.md](docs/versions/scratch-c2.md). Do not add c2 files to `dunalduck0/archon-lite-arena`.
+
 ## Product sign-in
 
 `npm start` without stand-in variables starts GitHub device flow. The public client is `Ov23lir7EqEd0valI9UY`, the scope is `read:user repo`, and there is no client secret or refresh. Identity calls GitHub; the browser shows `https://github.com/login/device` and a one-time user code, then polls Lite only. The access token stays in Identity-owned PostgreSQL. Initial logins are `dunalduck0` (owner) and `dunalduck2`. This is not a live fake and cannot be switched to one.
