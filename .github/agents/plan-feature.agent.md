@@ -76,6 +76,7 @@ Play the milestones and the release test back and revise them with the user unti
 Write only when the user says go. Discussion alone never writes files.
 
 - If the plan is missing, copy the template; for a first plan, keep only release 1's section and mark it current. If an existing plan doesn't follow the template, propose restructuring it first, keeping completed milestones and the progress log as they are.
+- Move to the next release only as part of this user-authorized save. Remove the completed release's `### Release N (current)` heading and fold the rest unchanged between `<details><summary>Release N (done)</summary>` and `</details>`, each on its own line followed by a blank line. Mark its roadmap row done and the next release current.
 - Fill in the template's sections and follow its comments. Keep the plan short enough for the user to read in one sitting: link the design rather than copy it, and leave out what the coder can decide.
 - The progress log is append-only. For a revision, append a `PLAN UPDATED IN PLACE` entry.
 - Link the plan from the map. Never edit the design; report each defect you find in it.
@@ -94,7 +95,7 @@ Approval covers the plan as written. Any later change needs approval again.
 
 ## The next release
 
-When you are called after a release is done, fold its section so it shows collapsed: remove its `### Release N (current)` heading, put the rest unchanged between `<details><summary>Release N (done)</summary>` and `</details>`, each on its own line followed by a blank line, and mark its roadmap row done. Milestone numbers keep counting across releases.
+When you are called after a release is done, continue milestone numbering across releases. Leave the saved plan unchanged until the user says go in step 5, including the completed section and roadmap status.
 
 Read everything before proposing anything, so you plan the next release and the deferred items together with full knowledge:
 
