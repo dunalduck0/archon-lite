@@ -204,4 +204,4 @@ Verify per-user identity and credential isolation before enabling unattended wri
 
 - [Member removal](https://github.com/dunalduck0/archon-lite/issues/56): decide what happens to queued, active and waiting work before the first planned removal. Neither continuation nor automatic cancellation is assumed here.
 - [Repository-derived content](https://github.com/dunalduck0/archon-lite/issues/57): revisit the shared audience if the roster or repositories no longer support the disclosure assumption. No additional access model is part of this release.
-- Memory design: what memory holds and how entries are written and listed, including by author without a search term, awaits the user's research. Until then §3 fixes only search and write.
+- Memory design: what memory holds and how entries are written and listed, including by author without a search term, awaits the user's research. Until then §3 fixes only search and write.
