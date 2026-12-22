@@ -5,7 +5,7 @@ import { GitHubClient } from '../../dist/identity/github.js';
 import { Identity } from '../../dist/identity/identity.js';
 import { IdentityStore } from '../../dist/identity/store.js';
 import { createWebHandler } from '../../dist/web/server.js';
-import { listen, query, startFakeGitHub, temporaryDatabase, waitFor } from '../identity/helpers.mjs';
+import { listen, query, startFakeGitHub, temporaryDatabase } from '../identity/helpers.mjs';
 
 const session = '__Host-archon_session';
 const signIn = '__Host-archon_signin';
@@ -161,6 +161,12 @@ test('sign-out ends only this browser and another site cannot trigger it', async
   await store.admit(583231, 2);
   const first = browser();
   const second = browser();
+  // Another tab of `first` started a sign-in before this browser signed in.
+  await first.get('/auth/github');
+  const pendingCookie = first.cookies.get(signIn);
+  const pendingCode = (await first.get('/auth/github/device')).body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
+  assert.ok(pendingCookie && pendingCode);
+  first.cookies.delete(signIn);
   await signInAs(first, { id: 583231, login: 'octocat' });
   await signInAs(second, { id: 583231, login: 'octocat' });
   const firstToken = csrf(await first.get('/'));
@@ -182,12 +188,9 @@ test('sign-out ends only this browser and another site cannot trigger it', async
   assert.equal(get.status, 405);
   assert.equal(get.headers.get('allow'), 'POST');
 
-  // A sign-in this browser started and approved before signing out cannot complete afterwards.
-  await first.get('/auth/github');
-  const pendingCode = (await first.get('/auth/github/device')).body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
-  assert.ok(pendingCode);
+  // That earlier sign-in, approved before signing out, cannot complete afterwards.
+  first.cookies.set(signIn, pendingCookie);
   fake.approve(pendingCode, { id: 583231, login: 'octocat' });
-  const pendingCookie = first.cookies.get(signIn);
 
   const oldCookie = first.cookies.get(session);
   const signedOut = await first.post('/auth/sign-out', { csrf: firstToken }, { origin: new URL(first.base).origin });
@@ -205,35 +208,36 @@ test('sign-out ends only this browser and another site cannot trigger it', async
   assert.match((await second.get('/')).body, /Sign out/);
 });
 
-test('sign-out also stops sign-ins this browser is still starting or saving', async t => {
+test('a signed-in browser starts no new sign-in, and sign-out stops one still saving its session', async t => {
   const { config, store, fake, signInAs, browser } = await setup(t);
   await store.admit(583231, 2);
   const octocat = { id: 583231, login: 'octocat' };
-  const edge = browser();
-  const signOut = token => edge.post('/auth/sign-out', { csrf: token });
+  const codeOn = page => page.body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
 
-  // A start still waiting for GitHub when the browser signs out installs no sign-in.
-  await signInAs(edge, octocat);
+  // Signed in, "Sign in with GitHub" only returns home: nothing is started that could outlast sign-out.
+  const other = browser();
+  await signInAs(other, octocat);
   const startsBefore = fake.requestsTo('/login/device/code').length;
-  const release = fake.hold('/login/device/code');
-  const starting = edge.get('/auth/github');
-  await waitFor(() => fake.requestsTo('/login/device/code').length > startsBefore);
-  assert.equal((await signOut(csrf(await edge.get('/')))).status, 303);
-  release();
-  const started = await starting;
-  for (const userCode of fake.state.devices.values()) fake.approve(userCode, octocat);
-  await edge.get('/auth/github/device');
-  assertSignedOut(await edge.get('/'));
-  assert.equal(started.location, '/');
-  assert.ok(!edge.cookies.has(signIn));
+  const again = await other.get('/auth/github');
+  assert.equal(again.status, 303);
+  assert.equal(again.location, '/');
+  assert.equal(fake.requestsTo('/login/device/code').length, startsBefore);
+  assert.ok(!other.cookies.has(signIn));
+  assert.match((await other.get('/')).body, /Sign out/);
 
-  // A session still being saved when the browser signs out is revoked, never handed to the browser.
-  await signInAs(edge, octocat);
-  const token = csrf(await edge.get('/'));
+  // Two tabs start sign-in before either has the pending cookie; the second finishes first, then the
+  // first tab's approved sign-in is still saving its session when the browser signs out.
+  const edge = browser();
   await edge.get('/auth/github');
-  const userCode = (await edge.get('/auth/github/device')).body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
-  assert.ok(userCode);
+  const firstTab = edge.cookies.get(signIn);
+  const userCode = codeOn(await edge.get('/auth/github/device'));
+  assert.ok(firstTab && userCode);
+  edge.cookies.delete(signIn);
+  assert.equal((await signInAs(edge, octocat)).location, '/');
+  edge.cookies.set(signIn, firstTab);
   fake.approve(userCode, octocat);
+  const token = csrf(await edge.get('/'));
+  assert.ok(token);
   const lock = new pg.Client(config);
   await lock.connect();
   let finishing, signingOut;
@@ -249,7 +253,7 @@ test('sign-out also stops sign-ins this browser is still starting or saving', as
     };
     finishing = edge.get('/auth/github/device');
     await waiting(1);
-    signingOut = signOut(token);
+    signingOut = edge.post('/auth/sign-out', { csrf: token });
     await waiting(2);
     await lock.query('COMMIT');
   } finally {
@@ -258,8 +262,9 @@ test('sign-out also stops sign-ins this browser is still starting or saving', as
   const [finished, signedOut] = await Promise.all([finishing, signingOut]);
   assert.equal(signedOut.status, 303);
   assert.ok(!finished.headers.getSetCookie().some(header => header.startsWith(`${session}=`) && !/Max-Age=0\b/.test(header)));
-  assert.equal((await query(config, 'SELECT count(*)::int AS n FROM identity_sessions')).rows[0].n, 0);
+  assert.equal((await query(config, 'SELECT count(*)::int AS n FROM identity_sessions')).rows[0].n, 1); // only the other browser's
   assertSignedOut(await edge.get('/'));
+  assert.match((await other.get('/')).body, /Sign out/);
 });
 
 test('refused, failed or unavailable sign-in grants nothing and leaks no credentials', async t => {
