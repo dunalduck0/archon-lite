@@ -16,11 +16,9 @@
 
 ## Releases
 
-<!-- One section per started release, oldest first. Each release section has its own milestones and its own release test. A done release stays unchanged but folded between <details><summary>Release N (done)</summary> and </details>, each on its own line followed by a blank line. Only the current release is open and gets built. Planned releases have no section. Milestone numbers keep counting across releases. -->
+<!-- One section per started release, oldest first. Each release section has its own milestones and its own release test. A done release loses its "### Release N (current)" heading and the rest stays unchanged but folded between <details><summary>Release N (done)</summary> and </details>, each on its own line followed by a blank line. Only the current release is open and gets built. Planned releases have no section. Milestone numbers keep counting across releases. -->
 
 <details><summary>Release 1 (done)</summary>
-
-### Release 1
 
 #### M-01 — <outcome>
 
