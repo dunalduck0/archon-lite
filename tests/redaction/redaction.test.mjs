@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RedactionLimitError } from 'redact';
-import { redact, redactJSON, redactText, redactedLogger } from '../../dist/redaction/index.js';
+import { redactJSON, redactText, redactedLogger } from '../../dist/redaction/index.js';
 
 test('shared text API masks upstream cases once and preserves harmless metadata', () => {
   const input = 'PGPASSWORD=postgres-secret; session_token=session-secret; tokenCount=2';
@@ -17,7 +17,6 @@ test('shared text API masks upstream cases once and preserves harmless metadata'
   ];
   for (const [value, expected] of cases) assert.equal(redactText(value), expected, value);
   assert.equal(redactText('literal literal', { exactSecrets: ['literal'] }), '[REDACTED] [REDACTED]');
-  assert.equal(redact('literal literal', ['literal']), '[REDACTED] [REDACTED]');
   assert.equal(redactText('safe', { maxInputLength: 4 }), 'safe');
   assert.throws(() => redactText('safe!', { maxInputLength: 4 }), RedactionLimitError);
   assert.throws(() => redactText('safe', { exactSecrets: [''] }), TypeError);
