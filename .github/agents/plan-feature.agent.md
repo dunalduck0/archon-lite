@@ -83,6 +83,7 @@ The current release is the first one not done. Break it into milestones `M-XX`, 
 Then write the **release test**. For each scenario the release delivers, write a predefined interaction: the agent uses the running system through its real interface (browser, command line or API), not through test code. Give the starting state, the steps, and what the agent must see after each step, including at least one failure case from the scenario. Name where it runs, the real services and accounts it uses, and who provides them. Optionally add an exploratory session: the agent tries variations around the scenarios, within stated limits, and reports anything that breaks. The release is done only when every predefined interaction passes.
 
 - Use real services from the start. Fakes belong only in automated tests, never in the release test. Never make a simulation, probe or spike a milestone.
+- Direct future operator steps to `docs/operations.md`; link them from the plan rather than duplicating procedures there. Keep each prerequisite's owner explicit.
 - Check risky assumptions of future releases cheaply inside current milestones.
 - Each prerequisite needs baseline evidence or a named owner. Keep one-time setup, fresh-worktree setup and live or operator-only steps separate.
 - Size each milestone so an agent can implement, verify and take it through review with little help. Split where a reviewer could accept two results separately; never split by layer.

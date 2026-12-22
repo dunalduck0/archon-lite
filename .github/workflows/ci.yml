@@ -14,9 +14,11 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+      mirror: ${{ steps.image.outputs.mirror }}
     steps:
       - name: Log in to GHCR
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
         uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef
         with:
           registry: ghcr.io
@@ -35,6 +37,20 @@ jobs:
             skopeo copy --all "docker://docker.io/library/postgres@$DIGEST" "docker://$target"
           fi
           [[ $(skopeo inspect --format '{{.Digest}}' "docker://$target") == "$DIGEST" ]]
+      - name: Resolve PostgreSQL image
+        id: image
+        env:
+          DIGEST: sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+        run: |
+          set -euo pipefail
+          mirror=ghcr.io/dunalduck0/archon-lite/postgres:17-bookworm
+          if docker manifest inspect "$mirror@$DIGEST" >/dev/null 2>&1; then
+            echo "image=$mirror@$DIGEST" >> "$GITHUB_OUTPUT"
+            echo "mirror=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=docker.io/library/postgres@$DIGEST" >> "$GITHUB_OUTPUT"
+            echo "mirror=false" >> "$GITHUB_OUTPUT"
+          fi
 
   test:
     name: Linux Verification Gate (Offline + Docker/Postgres Integration)
@@ -45,10 +61,10 @@ jobs:
       packages: read
     services:
       postgres:
-        image: ghcr.io/dunalduck0/archon-lite/postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+        image: ${{ needs.mirror.outputs.image }}
         credentials:
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ needs.mirror.outputs.mirror == 'true' && github.actor || '' }}
+          password: ${{ needs.mirror.outputs.mirror == 'true' && secrets.GITHUB_TOKEN || '' }}
         env:
           POSTGRES_USER: archon
           POSTGRES_DB: archon
@@ -62,12 +78,15 @@ jobs:
           --health-retries 12
     env:
       npm_config_registry: https://registry.npmjs.org
-      npm_config_replace_registry_host: always
+      npm_config_replace_registry_host: npmjs
       PGHOST: 127.0.0.1
       PGPORT: 5432
       PGUSER: archon
       PGDATABASE: archon
       PGPASSWORD: ci-only
+      PGMIGRATE_PASSWORD: ci-migrate-only
+      PGAPP_PASSWORD: ci-runtime-only
+      PGOPERATOR_PASSWORD: ci-operator-only
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -94,3 +113,24 @@ jobs:
 
       - name: Run gate
         run: npm run gate
+      - name: Verify Docker context excludes secrets and backups
+        run: bash tests/deployment/docker-context.sh
+      - name: Verify fresh and existing PostgreSQL authentication
+        run: bash tests/deployment/postgres-hba.sh
+        env:
+          POSTGRES_IMAGE: ${{ needs.mirror.outputs.image }}
+      - name: Verify private socket authentication
+        run: |
+          set -euo pipefail
+          container=$(docker ps -q --filter publish=5432)
+          [[ -n $container ]]
+          docker cp deploy/pg_hba.conf "$container:/var/lib/postgresql/data/pg_hba.conf"
+          docker exec "$container" chmod 644 /var/lib/postgresql/data/pg_hba.conf
+          docker cp deploy/pg_ident.conf "$container:/var/lib/postgresql/data/pg_ident.conf"
+          docker exec "$container" chmod 644 /var/lib/postgresql/data/pg_ident.conf
+          docker exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U archon -d archon -At -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf(); SELECT pg_sleep(1)'
+          docker exec "$container" psql -h /var/run/postgresql -U archon_app -d archon -w -At -v ON_ERROR_STOP=1 -c 'SELECT current_user' | grep -Fx archon_app
+          if docker exec "$container" psql -h /var/run/postgresql -U archon -d archon -w -At -c 'SELECT 1' >/dev/null 2>&1; then exit 1; fi
+          if docker exec "$container" psql -h /var/run/postgresql -U archon_migrate -d archon -w -At -c 'SELECT 1' >/dev/null 2>&1; then exit 1; fi
+        env:
+          PGPASSWORD: ci-only

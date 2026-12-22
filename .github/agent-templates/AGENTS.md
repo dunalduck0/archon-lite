@@ -9,6 +9,7 @@
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
 - [Plan](docs/exec-plans/active/plan.md): the roadmap of releases, the current release's milestones and progress. Written by `plan-feature`.
 - [Review and PR lifecycle](docs/review-pr-lifecycle.md): how reviews and PRs work.
+- [Operations](docs/operations.md): setup, secrets, sign-in, deployment, live checks, backup, restore and rollback; future operator steps belong here.
 
 The `DESIGN` and `LIFECYCLE` paths are fixed and must not be renamed, moved, split or redirected. For `PLAN`, only the `plan.md` entry point and the `docs/exec-plans/active/` folder are fixed.
 
