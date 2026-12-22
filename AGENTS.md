@@ -13,6 +13,7 @@ Archon-Lite is a self-hosted coding agent that a small team shares through one b
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work.
 - [README](README.md): repository overview and the PostgreSQL image mirror used by CI.
+- [Operations](docs/operations.md): setup, secrets, sign-in, deployment, live checks, backup, restore and rollback; future operator steps belong here.
 
 ## Layout
 
@@ -21,17 +22,17 @@ Archon-Lite is a self-hosted coding agent that a small team shares through one b
 - `src/server/`: Node HTTPS entry point and the operator-only PostgreSQL readiness adapter.
 - `src/identity/`: GitHub device-flow sign-in, roster admission, browser sessions, Identity's PostgreSQL migrations, redaction and the operator `admin` command.
 - `src/web/`: sign-in, not-admitted and signed-in pages, sign-out, local styles and HTTP routing.
-- `deploy/`: rootless Docker deployment, Identity settings and operator roster service, image build, backup and isolated restoration.
+- `deploy/`: rootless Docker deployment, restricted PostgreSQL roles and socket authentication, Identity settings and operator roster service, image build, backup and isolated restoration.
 - `tests/web/`: HTTP, page and browser sign-in/sign-out contract tests.
 - `tests/identity/`: Identity tests against real PostgreSQL 17 with a local fake GitHub; shared helpers.
 - `tests/deployment/`: real PostgreSQL and private deployment contract tests.
 - `.github/workflows/`: Linux CI runs `npm ci` then `npm run gate` with real PostgreSQL 17; also owns the PostgreSQL mirror.
-- `docs/`: product design, plans and PR workflow; `docs/design-docs/ui-references/` holds reference images.
+- `docs/`: product design, plans, operations and PR workflow; `docs/design-docs/ui-references/` holds reference images.
 
 ## Environments
 
 | Environment | What it is | What you can do with it |
 |---|---|---|
 | Windows machine | Runs the GitHub Copilot app, where the user drives agents that write Archon-Lite's code. Archon-Lite is not deployed or run here. | Edit code, run agents, commit, push and open PRs. Run one non-interactive command at a time on the Ubuntu server with `ssh homeserver-dev '<command>'`, which uses key-only sign-in and never prompts. A bare `ssh homeserver-dev` with no command is not a valid check. Open Sessions in Edge once it is deployed. Browser tests use Edge with a new disposable profile, never the everyday one. |
-| GitHub Actions | The **Linux tests** job runs on every push and PR on `ubuntu-latest` with Node 24. It runs `npm test --if-present` and skips testing until `package.json` exists. Planned (plan M-01): `npm run gate` with PostgreSQL 17 integration tests; scripted browser checks come later. It does not run Archon-Lite as a service. | See whether a commit passes the required gate before merge. |
+| GitHub Actions | The **Linux tests** job runs on every push and PR on `ubuntu-latest` with Node 24. It runs `npm ci` then `npm run gate` with real PostgreSQL 17, including integration and HTTP/browser-contract tests, and verifies private socket authentication. It does not run Archon-Lite as a service. | See whether the expected commit passes the required gate before merge. |
 | Ubuntu server | The only Ubuntu 26 server, `homeserver-dev`, on the home network. It runs rootless Docker 29, and the agent's account has no sudo. PostgreSQL runs only as containers, never on the host. SSH has `DisableForwarding yes`, so there are no tunnels: test servers bind to `192.168.1.55:<port>` with self-signed TLS, and Edge on Windows reaches them over the LAN. Archon-Lite will be deployed here and run with PostgreSQL and rootless Docker dev containers, serving Sessions over HTTPS. | Deploy and run Archon-Lite, and check it end to end with commands over `ssh homeserver-dev` and in Edge from the Windows machine. |

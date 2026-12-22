@@ -9,6 +9,7 @@
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
 - [Plan](docs/exec-plans/active/plan.md): the roadmap of releases, the current release's milestones and progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work.
+- [Operations](docs/operations.md): setup, secrets, sign-in, deployment, live checks, backup, restore and rollback; future operator steps belong here.
 
 ## Layout
 

@@ -3,6 +3,12 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import pg from 'pg';
 import { databaseConfig } from '../../dist/server/database.js';
+import { setupDatabase } from '../../dist/identity/database-setup.js';
+import { migrate } from '../../dist/identity/migrations.js';
+
+export function adminConfig(config) {
+  return config.admin ?? config;
+}
 
 /** Serves `handler` on an ephemeral loopback port until the test ends and returns its base URL. */
 export async function listen(t, handler) {
@@ -71,12 +77,26 @@ export async function startFakeGitHub(t) {
 }
 
 /** A new, empty database on the real PostgreSQL 17 server, dropped when the test ends. */
-export async function temporaryDatabase(t) {
+export async function temporaryDatabase(t, { legacy = false } = {}) {
   const base = databaseConfig(process.env);
   const name = `archon_identity_${randomBytes(6).toString('hex')}`;
   await query(base, `CREATE DATABASE ${name}`);
   t.after(() => query(base, `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`));
-  return { ...base, database: name };
+  const admin = { ...base, database: name };
+  if (legacy) {
+    await query(admin, `CREATE TABLE identity_members (github_id bigint PRIMARY KEY, login text, admitted_at timestamptz NOT NULL DEFAULT now());
+      INSERT INTO identity_members (github_id, login) VALUES (101, 'legacy');
+      CREATE TABLE identity_sessions (token_hash bytea PRIMARY KEY, github_id bigint REFERENCES identity_members, created_at timestamptz DEFAULT now(), expires_at timestamptz NOT NULL);
+      CREATE TABLE identity_migrations (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+      INSERT INTO identity_migrations (version) VALUES (1)`);
+  }
+  const migrationPassword = process.env.PGMIGRATE_PASSWORD ?? 'ci-migrate-only';
+  const runtimePassword = process.env.PGAPP_PASSWORD ?? 'ci-runtime-only';
+  const operatorPassword = process.env.PGOPERATOR_PASSWORD ?? 'ci-operator-only';
+  await setupDatabase(admin, migrationPassword, runtimePassword, operatorPassword);
+  const migration = new pg.Pool({ ...admin, user: 'archon_migrate', password: migrationPassword });
+  try { await migrate(migration); } finally { await migration.end(); }
+  return { ...admin, user: 'archon_app', password: runtimePassword, admin, operator: { ...admin, user: 'archon_operator', password: operatorPassword } };
 }
 
 /** Waits until `check()` holds, for at most five seconds. */
@@ -87,7 +107,7 @@ export async function waitFor(check) {
 }
 
 export async function query(config, sql, values = []) {
-  const client = new pg.Client(config);
+  const client = new pg.Client(adminConfig(config));
   await client.connect();
   try { return await client.query(sql, values); } finally { await client.end(); }
 }
