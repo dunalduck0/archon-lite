@@ -4,8 +4,10 @@ import pg from 'pg';
 import { GitHubClient } from '../../dist/identity/github.js';
 import { Identity } from '../../dist/identity/identity.js';
 import { IdentityStore } from '../../dist/identity/store.js';
+import { Sessions } from '../../dist/sessions/sessions.js';
 import { createWebHandler } from '../../dist/web/server.js';
-import { listen, query, startFakeGitHub, temporaryDatabase } from '../identity/helpers.mjs';
+import { listen, query, startFakeGitHub } from '../identity/helpers.mjs';
+import { runtimeConfig, sessionsDatabase } from '../sessions/helpers.mjs';
 
 const session = '__Host-archon_session';
 const signIn = '__Host-archon_signin';
@@ -46,13 +48,15 @@ class Browser {
 }
 
 async function setup(t) {
-  const config = await temporaryDatabase(t);
+  const config = await sessionsDatabase(t);
   const store = IdentityStore.fromConfig(config);
   t.after(() => store.close());
+  const sessions = Sessions.fromConfig(runtimeConfig(config));
+  t.after(() => sessions.close());
   const fake = await startFakeGitHub(t);
   const logs = [];
   const identity = new Identity({ store, github: new GitHubClient('test-client', fake.endpoints), log: line => logs.push(line) });
-  const base = await listen(t, createWebHandler(() => identity));
+  const base = await listen(t, createWebHandler(() => identity, () => sessions));
   /** Runs the device flow in a browser, approving the code at the fake GitHub as the given account. */
   async function signInAs(browser, account) {
     const start = await browser.get('/auth/github');

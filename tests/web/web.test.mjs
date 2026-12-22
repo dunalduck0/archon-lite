@@ -45,11 +45,19 @@ test('serves only the signed-out page and local assets, with safe response heade
     assert.match(mobile, /\.rail\{display:none(?:;[^}]*)?\}/);
     assert.match(mobile, /\.shell\{flex-direction:column\}/);
     assert.match(mobile, /\.sidebar-toggle:checked~\.rail\{display:flex;position:static/);
-    for (const path of ['/sessions', '/healthz', '/assets/../package.json', '/assets/missing.css']) {
+    for (const path of ['/sessions/a/b', '/healthz', '/assets/../package.json', '/assets/missing.css']) {
       const response = await fetch(`${base}${path}`);
       assert.equal(response.status, 404, path);
       assert.doesNotMatch(await response.text(), /(?:postgres|docker|stack|secret)/i);
     }
+    for (const path of ['/sessions', '/sessions/a/tasks']) {
+      const response = await fetch(`${base}${path}`);
+      assert.equal(response.status, 405, path);
+      assert.equal(response.headers.get('allow'), 'POST');
+    }
+    const signedOut = await fetch(`${base}/sessions/00000000-0000-4000-8000-000000000000`, { redirect: 'manual' });
+    assert.equal(signedOut.status, 303);
+    assert.equal(signedOut.headers.get('location'), '/');
     const post = await fetch(`${base}/`, { method: 'POST' });
     assert.equal(post.status, 405);
     assert.equal(post.headers.get('allow'), 'GET, HEAD');
