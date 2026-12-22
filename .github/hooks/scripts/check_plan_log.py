@@ -99,7 +99,7 @@ def validate_commit_history(
     cwd: Path = Path.cwd(),
     enforcement_start: str | None = None,
 ) -> None:
-    boundary = base
+    exclusions = [f"^{base}"]
     if enforcement_start is not None:
         result = subprocess.run(
             ["git", "merge-base", "--is-ancestor", enforcement_start, head],
@@ -108,21 +108,17 @@ def validate_commit_history(
             capture_output=True,
         )
         if result.returncode == 0:
-            base_result = subprocess.run(
-                ["git", "merge-base", "--is-ancestor", enforcement_start, base],
-                cwd=cwd,
-                check=False,
-                capture_output=True,
-            )
-            if base_result.returncode != 0:
-                boundary = enforcement_start
+            fields = _git(
+                cwd, "rev-list", "--parents", "-n", "1", enforcement_start
+            ).split()
+            exclusions.extend(f"^{parent}" for parent in fields[1:])
     commits = _git(
         cwd,
         "rev-list",
         "--reverse",
         "--topo-order",
         head,
-        f"^{boundary}",
+        *exclusions,
     ).splitlines()
     for commit in commits:
         fields = _git(cwd, "rev-list", "--parents", "-n", "1", commit).split()

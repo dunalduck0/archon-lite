@@ -115,6 +115,55 @@ class PlanLogTest(unittest.TestCase):
 
             validate_commit_history(base, "HEAD", root)
 
+    def test_excludes_an_unrelated_base_history_during_a_merge(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.git(root, "init", "--quiet")
+            self.git(root, "config", "user.email", "test@example.invalid")
+            self.git(root, "config", "user.name", "Test")
+            plan = root / "docs/exec-plans/active/plan.md"
+            plan.parent.mkdir(parents=True)
+            plan.write_text(BASE, encoding="utf-8")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "epoch")
+            epoch = self.git(root, "rev-parse", "HEAD").strip()
+
+            self.git(root, "branch", "feature")
+            self.git(root, "checkout", "--orphan", "base")
+            self.git(root, "rm", "-rf", ".")
+            plan.parent.mkdir(parents=True)
+            plan.write_text(
+                BASE.replace("- Started", "- Trusted base history"),
+                encoding="utf-8",
+            )
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "trusted base")
+            base = self.git(root, "rev-parse", "HEAD").strip()
+
+            self.git(root, "checkout", "feature")
+            plan.write_text(
+                BASE.replace("\n\n## Notes", "\n- Feature entry\n\n## Notes"),
+                encoding="utf-8",
+            )
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "feature append")
+            merge = subprocess.run(
+                ["git", "merge", "--allow-unrelated-histories", "--no-commit", base],
+                cwd=root,
+                check=False,
+                capture_output=True,
+            )
+            self.assertEqual(merge.returncode, 1)
+            merged = BASE.replace(
+                "\n\n## Notes",
+                "\n- Feature entry\n- Trusted base history\n\n## Notes",
+            )
+            plan.write_text(merged, encoding="utf-8")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "merge base")
+
+            validate_commit_history(base, "HEAD", root, enforcement_start=epoch)
+
     @staticmethod
     def git(root: Path, *args: str) -> str:
         return subprocess.run(
