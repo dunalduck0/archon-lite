@@ -55,7 +55,7 @@ flowchart LR
 | Web → Identity → GitHub | GitHub verifies the account. Identity checks admission before Web grants access. |
 | Web → Sessions | Sessions checks submission and control rights. It acknowledges a task only after committing both message and queued run. |
 | Sessions → Identity | Identity resolves the original author's credentials, not the turn holder's. Missing credentials fail the run without fallback. |
-| Sessions → Copilot SDK | Sessions registers tools on creation and resume. Each user has a separate `CopilotClient`, SDK sessions and tool bindings. Files in an SDK session's `files/` folder are shared session artifacts. |
+| Sessions → Copilot SDK | Sessions registers tools on creation and resume. Each user has a separate `CopilotClient`, SDK sessions and tool bindings. Files in `session-state/<sdk-session-id>/files/` inside that author's Copilot home are shared session artifacts. |
 | Copilot SDK → Agent tools | Handlers verify run permissions. The model cannot change the author or expand scope. |
 | Agent tools → [Sessions](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199-L251) or [Memory](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2206-L2221) | Both modules return stored content and prevent duplicate writes on retry. |
 | Agent tools → Dev container | Builds and tests run inside the container. Startup failure blocks execution; no host fallback. |
@@ -117,7 +117,7 @@ Each accepted task creates one run bound to its authenticated author and target 
 
 **Queue after Stop.** Once execution has stopped, start the next queued task in submission order. Stop neither discards other tasks nor lets a resumed run interrupt them.
 
-> **Failure example:** GitHub creates a PR, but the server crashes before saving the response. On restart, look for the PR associated with this run's repository, branch and intended change. Continue with the confirmed match. If the outcome is ambiguous, block rather than open a second PR.
+> **Failure example:** After a lost PR-create response, reconcile by repository, branch and intended change. Continue only with a unique confirmed match; otherwise block rather than duplicate.
 
 ### Pull request lifecycle
 
@@ -132,13 +132,13 @@ Sessions monitors the PR in the background. If feedback needs a code change, Ses
 | A required change is outside the task, or the agent cannot resolve a failure | Mark the run **blocked**. Explain what failed and what someone must do next. A comment cannot authorize a different task, a different account or a change to branch rules. |
 | All required checks and reviews pass, no blocking threads remain and branch rules permit merging | The merge tool rechecks these conditions and requests a merge with the tested head SHA. Report success only when GitHub confirms that the PR merged with that head. |
 
-**Why send the SHA?** If CI passes for `A` but someone pushes `B` before merge, GitHub rejects the request naming `A`. Reassess `B`. If the response was lost instead, check whether GitHub merged the PR before retrying.
+**Why send the SHA?** A merge request naming tested head `A` cannot merge changed head `B`. Reconcile `B` or a lost response before any retry.
 
 #### When does the agent stop trying to fix the PR?
 
-The agent gets **up to three automatic repair attempts**. The proposed rule is to count attempts per PR, shared across CI failures and review feedback. One pass can fix several related problems. Seeing the same failure again while polling does not trigger another pass. Waiting, restarting the server or pushing a new commit does not reset the count.
+The agent gets **up to three automatic repair attempts per PR**, shared across CI and review failures. One pass may fix several related problems. Polling, waiting, restart and a new commit do not reset the count.
 
-If the third fix passes CI but needs human review, Sessions waits for approval and the PR can still merge. If a fourth fix is needed, Sessions blocks the run and reports the remaining failure.
+If the third fix passes CI but needs review, wait. A fourth fix blocks the run.
 
 ### Browser interface
 
@@ -168,33 +168,44 @@ These rules hold across components, including during retries, handoffs and recov
 - **Isolation.** Preserve edits in the worktree. Use a disposable, non-root dev container with a fixed trusted image, bounded resources and restricted networking. Deny access to private services. Reject arbitrary repository-supplied container configurations. If startup fails, block rather than execute on the host.
 - **Disclosure.** Keep operational state and raw SDK errors out of shared history.
 
+### Development verification
+
+Keep Linux CI browser checks scripted. For development, patch a pinned isolated Ubuntu directory from the sole Windows worktree. From the first Session shell, one Windows Copilot Desktop subagent drives a disposable Edge profile and inspects that run over SSH, retaining state for predefined and adaptive checks. The [SSH probe](edge-ssh-probe.md) proves only nonce-to-click pairing.
+
 ### Capacity and recovery
 
 - **Capacity.** Choose concurrency from measured host capacity. There is no fixed product-wide run count or elapsed-time cutoff. Bound individual commands and workloads; do not expire a recoverable run merely because it waited for review.
-- **Operations.** Expose only HTTPS. Keep PostgreSQL and container controls private. Back up the database, essential worktrees and protected deployment keys. Test restoration and reconcile outstanding GitHub effects before resuming writes. A single host provides restart recovery, not high availability.
+- **Operations.** Expose only HTTPS; keep PostgreSQL and container controls private. Back up database, worktrees and deployment keys. Test restoration and reconcile GitHub effects before writes. One host supplies restart recovery, not availability.
 
 Verify per-user identity and credential isolation before enabling unattended writes. Suspend admissions and GitHub writes if isolation or attribution fails. Record outcomes, interruptions, required reviews and blockers before setting targets.
 
-## 6. User scenarios
+## 6. User scenarios (acceptance criteria)
 
-| Scenario | Expected behavior |
-|---|---|
-| Alice and Bob open the same session in Edge on a fresh Ubuntu installation without Azure or Archon. | They see the same task and history. A non-member cannot read or subscribe. |
-| Bob claims the turn while Alice's task is running and submits his own. | Bob's task queues. He cannot stop Alice's run. Her PR updates still use her account, including after restart. |
-| Alice presses Stop while the agent is waiting for her answer. Bob's task is queued. | Bob's task starts once Alice's run stops. Alice can resume later when the session is free. |
-| Alice loses Copilot access while Bob is working in another session. | Alice's next SDK call fails. Bob's separate client continues working. Neither falls back to the host login. |
-| Alice asks the agent to find an earlier decision and record it as a session note. | The agent finds it by keywords, by filters alone or both, and pages through the surrounding history by session ID. Retrying the note creates no duplicate or new run. |
-| Alice closes Edge during a task. Later the server restarts or the host reboots. | Closing Edge does not stop work. Recovery preserves authorship and queued tasks. Stopped runs stay stopped. Stale callbacks cannot write. |
-| Bob resumes work after the dev container was removed. | His edits survive. Builds and tests use a new isolated container without credentials or other worktrees. If startup fails, execution blocks instead of falling back to the host. |
-| Alice's PR fails CI and a reviewer requests changes. | The agent fixes the same PR and merges when GitHub permits. Required review leaves capacity for other work. If a fourth repair is needed, Alice sees a blocker. |
-| Someone pushes a new commit before merge, or GitHub's response is lost. | The agent never merges an unverified commit. It checks the remote outcome before retrying or reports a blocker. No duplicate or wrongly attributed write occurs. |
-| Alice redacted logging in an earlier session. Bob asks the agent to redact session data, building on her work. | The agent opens her session and files and summarizes her method, delivery and how much applies. It uses only Bob's credentials and leaves her session unchanged. |
+| Scenario | Actor or event | Preconditions | Action | Expected observable result |
+|---|---|---|---|---|
+| S-1 · Isolated coding check | Authorized operator | Owned worktree and disposable fixture | Interrupt or invalidate a bounded brokered check. | Return the expected result, touch no unrelated work, and reap owned resources. |
+| S-2 · Safe Session work | Alice | Valid login and repository rights | Create, reopen, send, Stop, edit or attach. | Only permitted work occurs; redacted history, fences and durable edits survive revocation and restart. |
+| S-3 · Shared history and Memory | Alice | Eligible session and shared records | Search, read, supersede or tombstone. | Return bounded cited results; never revive or disclose stale or ineligible lineage. |
+| S-4 · Reviewed PR delivery | Session PR coordinator | Confirmed assignment and draft PR | Inspect CI and feedback, fix or stop. | Use the assigned actor and one reviewed push path; report uncertain authority or effect. |
+| S-5 · Host recovery | Host or loss event | Persisted state and marker | Restart, recover or lose the daemon. | Fail unsafe state closed, preserve isolation and valid state, and revive no old grant or resource. |
+| S-6 · Queued task and Stop | Bob | Alice is running | Submit Bob's task, then Alice stops. | Bob cannot stop Alice; his task waits durably, then starts in order with its own author. |
+| S-7 · Credential and recovery isolation | Alice and Bob | Alice loses access; Bob runs; host restarts | Alice calls the SDK; operator restarts. | Alice fails without host login, Bob continues, stale callbacks cannot write, and queued work recovers. |
+| S-8 · Tested-head merge and repair bound | Session | CI/review feedback; head may change; response may be lost | Fix, wait, Ready and merge the tested head. | Merge only that head, reconcile uncertainty, wait after a third passing fix, and block before a fourth repair. |
+| S-9 · Safe artifact browsing | Bob | Admitted browser, Markdown/HTML artifacts, escaping path | Browse and open files, then request the escaping path. | Render safely in a tab, load no remote resources or scripts, return not found, and keep conversation text redacted. |
+| S-10 · Session navigation and sign-out | Alice | Two tabs, OS theme change, active task | Filter, open another tab, change theme and sign out. | Preserve URL filters, update without reload, end only this sign-in and keep admitted task access. |
+| S-11 · Admission and removal | Visitor and Alice | Visitor is absent; Alice can be removed | Read, subscribe and hold a stream. | Deny the visitor, close Alice on removal, reject the eleventh account and keep the initial two-account roster. |
+| S-12 · Dev-container loss and failure | Bob | Edits survive; container/image fails | Run the check again. | Replace with a credential-free isolated container or block; never use the host or another worktree. |
+| S-13 · Idempotent Session note and Memory query | Alice | Eligible records exist | Retry an attributed note, then query Memory by author. | Return cited eligible results without duplicate notes, new runs or filter-then-limit errors. |
+| S-14 · Confined testing driver | Operator | Disposable fixture and channel | Choose typed observations and an action, then interrupt. | Retain state, reject unsafe requests, stay isolated and reap owned processes. |
+| S-15 · Architecture boundary probe | Verifier | A wrong owner, importer or config path | Run the focused structural fixture. | Reject the invalid boundary with rule and location; preserve valid owner behavior. |
 
 ## 7. Design decisions
 
 **One application server.** Sessions keeps working after the browser disconnects and recovers saved progress after restart. Neither requires a separate job service.
 
 **Proposed, not required:** TypeScript on Node.js, server-rendered HTML, server-sent events and PR polling.
+
+Component interactions link [Archon at `e2ca482`](https://github.com/health-futures/archon/tree/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c) evidence without making it a source, runtime or build dependency.
 
 **Search (keywords and filters).** Searches apply filters first, then rank matches by BM25 keyword relevance; filters alone return newest first. BM25 comes from the open-source [pg_textsearch](https://github.com/timescale/pg_textsearch) extension (proposed). It indexes text after INV-8 redaction inside PostgreSQL, so search calls no outside service and needs no credentials. **To verify:** pg_textsearch needs PostgreSQL 17 or later.
 

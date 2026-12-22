@@ -72,7 +72,7 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.throws(() => assertPrivatePostgres(compose.replace('    networks: [web]', '    networks: [web, database]')));
   assert.match(compose, /internal: true/);
   const ci = await read('.github/workflows/ci.yml');
-  assert.match(ci, /name: Linux tests/);
+  assert.match(ci, /name: Linux Verification Gate \(Offline \+ Docker\/Postgres Integration\)/);
   assert.match(ci, /npm ci/);
   assert.match(ci, /npm run gate/);
   assert.match(ci, /ghcr\.io\/dunalduck0\/archon-lite\/postgres:17-bookworm/);

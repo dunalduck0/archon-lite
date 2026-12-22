@@ -87,14 +87,14 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 | Images | Pictures. |
 | Anything else | Listed in the tree without a link. The file route does not serve it. |
 
-Markdown in the conversation follows the same rules.
+Markdown in the conversation follows the same link and script restrictions, but renders only content redacted by INV-8 before it reaches the Web component.
 
 ## 8. Rendering safety
 
-These rules apply design invariant INV-1 to the browser.
+These rules apply INV-1 admission and INV-8 redaction boundaries at the browser.
 
 - Only admitted members can list or open artifacts. Web checks admission on every page, file request and live update.
-- Serve only files inside a session's artifact folders. Sessions are shared, so a file can link to another session's artifacts. Anything else returns "not found".
+- Serve only session artifacts authorized through the admitted shared workspace. Relative artifact references resolve within the owning SDK session and are mapped to stable names in the session tree before Web serves them. A file-path escape or non-artifact target returns "not found".
 - Artifacts are shown as written, without redaction. INV-8 covers storage, logs and conversations.
 - Markdown shows raw HTML as text and allows only `http`, `https` and `mailto` links. Markdown images load only from the session's artifact folders; remote images and other embeds are not fetched.
 - An HTML artifact never runs scripts, submits forms, reaches Sessions pages or loads remote images, styles or other resources on its own, whether previewed or opened directly by its URL.
@@ -103,13 +103,13 @@ These rules apply design invariant INV-1 to the browser.
 
 ## 9. User scenarios
 
-| Scenario | Expected behavior |
-|---|---|
-| Alice filters the home page by Participant: Me, then right-clicks a session to open it in a new tab. | Only sessions she created or submitted a task in appear, sorted by last activity. The filter stays in the URL. |
-| Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens in a new tab. The HTML runs no scripts and loads nothing remote on its own. |
-| Someone requests `/sessions/<id>/files/../../secrets`. | The server returns "not found". |
-| A session's runs created three PRs, one with failing CI. | **PRs (3)** shows a red dot. Each entry opens its PR on GitHub in a new tab. |
-| Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her sign-in on this browser; none of her sessions close and her running task continues. |
+| ID | Scenario | Expected behavior |
+|---|---|---|
+| U1 | Alice filters the home page by Participant: Me, then right-clicks a session to open it in a new tab. | Only sessions she created or submitted a task in appear, sorted by last activity. The filter stays in the URL. |
+| U2 | Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens in a new tab. The HTML runs no scripts and loads nothing remote on its own. |
+| U3 | Someone requests `/sessions/<id>/files/../../secrets`. | The server returns "not found". |
+| U4 | A session's runs created three PRs, one with failing CI. | **PRs (3)** shows a red dot. Each entry opens its PR on GitHub in a new tab. |
+| U5 | Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her sign-in on this browser; none of her sessions close and her running task continues. |
 
 ## 10. Comparison with Archon
 
