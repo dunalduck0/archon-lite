@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from check_plan_log import check_plan_log, choose_plan_history, read_plan_history
+from check_plan_log import check_plan_log, read_plan_history, validate_commit_history
 
 HEADING = "## Progress log\n\n"
 HISTORY = "- Started\n  Details\n- Done"
@@ -46,17 +46,6 @@ class PlanLogTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exactly one"):
             check_plan_log(BASE, BASE + HEADING)
 
-    def test_uses_feature_history_when_base_history_is_unrelated(self):
-        feature = HEADING + HISTORY + "\n- Feature\n"
-        self.assertEqual(
-            choose_plan_history(HEADING + "- Unrelated\n", feature),
-            feature,
-        )
-        self.assertEqual(
-            choose_plan_history(HEADING + HISTORY, feature),
-            HEADING + HISTORY,
-        )
-
     def test_finds_the_last_plan_before_a_deletion(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -72,6 +61,59 @@ class PlanLogTest(unittest.TestCase):
             self.git(root, "add", ".")
             self.git(root, "commit", "--quiet", "-m", "delete plan")
             self.assertEqual(read_plan_history("HEAD", root), BASE)
+
+    def test_rejects_rewrite_hidden_by_a_followup_commit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.git(root, "init", "--quiet")
+            self.git(root, "config", "user.email", "test@example.invalid")
+            self.git(root, "config", "user.name", "Test")
+            plan = root / "docs/exec-plans/active/plan.md"
+            plan.parent.mkdir(parents=True)
+            plan.write_text(BASE, encoding="utf-8")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "add plan")
+            base = self.git(root, "rev-parse", "HEAD").strip()
+
+            plan.write_text(
+                BASE.replace("- Started", "- Rewritten"),
+                encoding="utf-8",
+            )
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "rewrite history")
+            plan.write_text(
+                plan.read_text(encoding="utf-8").replace(
+                    "\n\n## Notes",
+                    "\n- Follow-up\n\n## Notes",
+                ),
+                encoding="utf-8",
+            )
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "append entry")
+
+            with self.assertRaisesRegex(ValueError, "append-only"):
+                validate_commit_history(base, "HEAD", root)
+
+    def test_accepts_an_appended_entry_in_each_commit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.git(root, "init", "--quiet")
+            self.git(root, "config", "user.email", "test@example.invalid")
+            self.git(root, "config", "user.name", "Test")
+            plan = root / "docs/exec-plans/active/plan.md"
+            plan.parent.mkdir(parents=True)
+            plan.write_text(BASE, encoding="utf-8")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "add plan")
+            base = self.git(root, "rev-parse", "HEAD").strip()
+            plan.write_text(
+                BASE.replace("\n\n## Notes", "\n- New entry\n\n## Notes"),
+                encoding="utf-8",
+            )
+            self.git(root, "add", ".")
+            self.git(root, "commit", "--quiet", "-m", "append entry")
+
+            validate_commit_history(base, "HEAD", root)
 
     @staticmethod
     def git(root: Path, *args: str) -> str:

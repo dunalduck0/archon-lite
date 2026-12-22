@@ -5,7 +5,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from validate_planning_handoff import evaluate_hook
+from hash_design_manifest import design_manifest_digest
+from validate_planning_handoff import _clean, evaluate_hook
 
 
 class PlanningHandoffTest(unittest.TestCase):
@@ -73,6 +74,23 @@ class PlanningHandoffTest(unittest.TestCase):
             "path": "docs/design-docs/edge-ssh-probe.md",
         }
         self.assertEqual(self.check("talk-feature", "Wrote design evidence.", [evidence]), {})
+
+    def test_extended_windows_paths_are_cleaned_without_losing_unc(self):
+        self.assertEqual(_clean(r"\\?\C:\repo"), r"C:\repo")
+        self.assertEqual(_clean(r"\\?\UNC\server\share\repo"), r"\\server\share\repo")
+
+    def test_design_manifest_digest_binds_paths_bytes_and_terminators(self):
+        folder = self.root / "docs/design-docs"
+        folder.mkdir(parents=True)
+        (folder / "b.md").write_bytes(b"b")
+        (folder / "a.md").write_bytes(b"a")
+        expected = __import__("hashlib").sha256(
+            b"docs/design-docs/a.md\0a\0docs/design-docs/b.md\0b\0"
+        ).hexdigest()
+        self.assertEqual(
+            design_manifest_digest(self.root),
+            f"sha256:{expected}",
+        )
 
     def test_other_agent_edits_do_not_satisfy_the_write(self):
         events = [
@@ -324,7 +342,7 @@ class PlanningHandoffTest(unittest.TestCase):
         )
         self.assertEqual(result["decision"], "block")
 
-    def test_sdk_shell_events_are_correlated_and_hashes_can_be_read_only(self):
+    def test_sdk_shell_events_are_correlated_and_digest_tool_is_read_only(self):
         base = [
             {"type": "user.message", "data": {"content": "Check approval."}},
             {
@@ -333,9 +351,8 @@ class PlanningHandoffTest(unittest.TestCase):
                     "toolCallId": "hash-1",
                     "toolName": "execute",
                     "command": (
-                        "python -c \"import hashlib; "
-                        "print(hashlib.sha256("
-                        "open('docs/design-docs/design.md','rb').read()).hexdigest())\""
+                        "python -B "
+                        ".github/hooks/scripts/hash_design_manifest.py"
                     ),
                 },
             },
@@ -359,7 +376,11 @@ class PlanningHandoffTest(unittest.TestCase):
             ),
             {},
         )
-        base[1]["data"]["command"] = "python scripts/write-plan.py"
+        base[1]["data"]["command"] = (
+            "python -c \"import hashlib;"
+            "open('docs/design-docs/design.md','a').write('x');"
+            "print(hashlib.sha256(b'x').hexdigest())\""
+        )
         self.log.write_text(
             "\n".join(map(json.dumps, base)),
             encoding="utf-8",

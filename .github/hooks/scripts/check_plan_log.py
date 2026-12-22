@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 PLAN = "docs/exec-plans/active/plan.md"
+PLAN_HISTORY_EPOCH = "6004ffd222f338aeb936d1ed2d131601ba7fba23"
 HEADING = re.compile(r"^ {0,3}##[ \t]+Progress log[ \t]*$")
 SECTION = re.compile(r"^ {0,3}#{1,2}(?:[ \t]|$)")
 
@@ -80,28 +81,62 @@ def read_plan_history(revision: str, cwd: Path = Path.cwd()) -> str | None:
     return None
 
 
-def is_history_prefix(older: str, newer: str) -> bool:
-    history = progress_log(older, "candidate base")
-    later = progress_log(newer, "feature parent")
-    return len(history) <= len(later) and history == later[: len(history)]
+def read_plan_at(revision: str, cwd: Path = Path.cwd()) -> str | None:
+    result = subprocess.run(
+        ["git", "cat-file", "-e", f"{revision}:{PLAN}"],
+        cwd=cwd,
+        check=False,
+        capture_output=True,
+    )
+    if result.returncode:
+        return None
+    return _git(cwd, "cat-file", "blob", f"{revision}:{PLAN}")
 
 
-def choose_plan_history(base: str | None, feature_parent: str | None) -> str | None:
-    if feature_parent is not None and (
-        base is None or not is_history_prefix(base, feature_parent)
-    ):
-        return feature_parent
-    return base
-
-
-def selected_plan_history(base: str, head: str, cwd: Path = Path.cwd()) -> str | None:
-    base_history = read_plan_history(base, cwd)
-    try:
-        parent = _git(cwd, "rev-parse", "--verify", f"{head}^").strip()
-    except RuntimeError:
-        parent = ""
-    feature_parent = read_plan_history(parent, cwd) if parent else None
-    return choose_plan_history(base_history, feature_parent)
+def validate_commit_history(
+    base: str,
+    head: str,
+    cwd: Path = Path.cwd(),
+    enforcement_start: str | None = None,
+) -> None:
+    boundary = base
+    if enforcement_start is not None:
+        result = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", enforcement_start, head],
+            cwd=cwd,
+            check=False,
+            capture_output=True,
+        )
+        if result.returncode == 0:
+            base_result = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", enforcement_start, base],
+                cwd=cwd,
+                check=False,
+                capture_output=True,
+            )
+            if base_result.returncode != 0:
+                boundary = enforcement_start
+    commits = _git(
+        cwd,
+        "rev-list",
+        "--reverse",
+        "--topo-order",
+        head,
+        f"^{boundary}",
+    ).splitlines()
+    for commit in commits:
+        fields = _git(cwd, "rev-list", "--parents", "-n", "1", commit).split()
+        parent = fields[1] if len(fields) > 1 else None
+        before = read_plan_at(parent, cwd) if parent else None
+        after = read_plan_at(commit, cwd)
+        if before == after:
+            continue
+        if after is None:
+            raise ValueError(f"{PLAN}: {commit} removes the active plan.")
+        try:
+            check_plan_log(before, after)
+        except ValueError as error:
+            raise ValueError(f"{commit}: {error}") from error
 
 
 def main(argv: list[str]) -> int:
@@ -111,8 +146,11 @@ def main(argv: list[str]) -> int:
     try:
         base = argv[0]
         head = argv[1] if len(argv) > 1 else "HEAD"
-        history = selected_plan_history(base, head)
-        check_plan_log(history, Path(PLAN).read_text(encoding="utf-8"))
+        validate_commit_history(
+            base,
+            head,
+            enforcement_start=PLAN_HISTORY_EPOCH,
+        )
     except (OSError, RuntimeError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1

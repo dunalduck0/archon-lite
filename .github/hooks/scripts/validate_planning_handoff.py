@@ -43,7 +43,10 @@ WRITE_TOOLS = frozenset(
 
 
 def _clean(raw: str) -> str:
-    return raw.strip().removeprefix("\\\\?\\").removeprefix("\\\\?\\UNC\\")
+    value = raw.strip()
+    if value.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + value.removeprefix("\\\\?\\UNC\\")
+    return value.removeprefix("\\\\?\\")
 
 
 def _events(path_value: Any) -> list[dict[str, Any]]:
@@ -289,16 +292,16 @@ def _ran_ambiguous_execute(
         if data.get("success") is not True or data.get("fileEdits"):
             continue
         if any(token in tool_name for token in ("execute", "shell", "powershell", "bash")):
-            permitted_hash = (
-                "docs/design-docs" in command
-                and (
-                    "get-filehash" in command
-                    or "sha256sum" in command
-                    or "hashlib" in command
-                )
-                and not any(token in command for token in (">", "set-content", "write-"))
-            )
-            if permitted_hash:
+            normalized = " ".join(command.split())
+            read_only_commands = {
+                "git status --short",
+                "git diff --check",
+                "python .github/hooks/scripts/hash_design_manifest.py",
+                "python -b .github/hooks/scripts/hash_design_manifest.py",
+                "python3 .github/hooks/scripts/hash_design_manifest.py",
+                "python3 -b .github/hooks/scripts/hash_design_manifest.py",
+            }
+            if normalized in read_only_commands:
                 continue
             return True
     return False

@@ -103,13 +103,13 @@ These rules apply INV-1 admission and INV-8 redaction boundaries at the browser.
 
 ## 9. User scenarios
 
-| Scenario | Expected behavior |
-|---|---|
-| Alice filters the home page by Participant: Me, then right-clicks a session to open it in a new tab. | Only sessions she created or submitted a task in appear, sorted by last activity. The filter stays in the URL. |
-| Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens in a new tab. The HTML runs no scripts and loads nothing remote on its own. |
-| Someone requests `/sessions/<id>/files/../../secrets`. | The server returns "not found". |
-| A session's runs created three PRs, one with failing CI. | **PRs (3)** shows a red dot. Each entry opens its PR on GitHub in a new tab. |
-| Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her sign-in on this browser; none of her sessions close and her running task continues. |
+| ID | Scenario | Expected behavior |
+|---|---|---|
+| U1 | Alice filters the home page by Participant: Me, then right-clicks a session to open it in a new tab. | Only sessions she created or submitted a task in appear, sorted by last activity. The filter stays in the URL. |
+| U2 | Bob opens Alice's Markdown report and an HTML page from the Files panel. | Each opens in a new tab. The HTML runs no scripts and loads nothing remote on its own. |
+| U3 | Someone requests `/sessions/<id>/files/../../secrets`. | The server returns "not found". |
+| U4 | A session's runs created three PRs, one with failing CI. | **PRs (3)** shows a red dot. Each entry opens its PR on GitHub in a new tab. |
+| U5 | Alice's OS switches to dark mode with two tabs open, then she signs out. | Both tabs switch without reloading. Signing out ends her sign-in on this browser; none of her sessions close and her running task continues. |
 
 ## 10. Comparison with Archon
 
