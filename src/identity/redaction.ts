@@ -5,8 +5,9 @@ const patterns: ReadonlyArray<readonly [RegExp, string]> = [
   [/-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g, marker],
   [/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g, marker],
   [/\bBearer\s+[A-Za-z0-9._~+/-]+=*/gi, `Bearer ${marker}`],
-  // A quoted value is redacted whole, through escaped quotes and to the end of the text if never closed.
-  [/\b(access_token|refresh_token|device_code|user_code|client_secret|password|token|code)(["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s"'&,;}]+)/gi, `$1$2${marker}`],
+  // Any key ending in password, token or secret (PGPASSWORD, session_token, client_secret) counts.
+  // A quoted value is redacted whole, through any escape and to the end of the text if never closed.
+  [/\b(\w*(?:password|token|secret)|device_code|user_code|code)(["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\(?:[\s\S]|$))*(?:"|$)|'(?:[^'\\]|\\(?:[\s\S]|$))*(?:'|$)|[^\s"'&,;}]+)/gi, `$1$2${marker}`],
   [/\b(__Host-archon_[a-z]+=)[^\s;,]+/g, `$1${marker}`]
 ];
 

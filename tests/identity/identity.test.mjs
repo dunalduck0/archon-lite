@@ -30,6 +30,9 @@ test('redaction removes credentials and fails closed when content cannot be chec
   for (const secret of [githubToken, 'github_pat_', 'abc.def', 'secret1', 'secret2', 'secret3', 'secret4', 'secret5', 'secret6', 'secret7', 'secret8', 'secret9', 'secretA', 'secretB', 'known-secret-value']) {
     assert.ok(!result.includes(secret), secret);
   }
+  // Compound key names, and quoted values with a backslash-newline or ending in a lone backslash.
+  const escaped = redact('PGPASSWORD=secretC session_token=secretD\npassword="secretE\\\\" token="secretF\\\nsecretG"\npassword="secretH\\');
+  for (const secret of ['secretC', 'secretD', 'secretE', 'secretF', 'secretG', 'secretH']) assert.ok(!escaped.includes(secret), secret);
   assert.match(result, /\[REDACTED\]/);
   assert.equal(redact('GitHub account 12345 is not admitted'), 'GitHub account 12345 is not admitted');
   assert.throws(() => redact('x'.repeat(20_000)), RedactionError);
@@ -71,8 +74,8 @@ test('migrations create Identity tables once on real PostgreSQL 17', async t => 
   const first = await storeFor(t, config);
   const second = await storeFor(t, config);
   await Promise.all([first.ready(), second.ready(), first.ready()]);
-  const versions = await query(config, 'SELECT version FROM identity_migrations');
-  assert.deepEqual(versions.rows, [{ version: 1 }]);
+  const versions = await query(config, 'SELECT version FROM identity_migrations ORDER BY version');
+  assert.deepEqual(versions.rows, [{ version: 1 }, { version: 2 }]);
   const tables = await query(config, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename");
   assert.deepEqual(tables.rows.map(row => row.tablename), ['identity_members', 'identity_migrations', 'identity_sessions']);
   const version = await query(config, "SELECT current_setting('server_version_num')::int AS version");

@@ -26,6 +26,8 @@ type PendingSignIn = {
   interval: number;
   nextPollAt: number;
   polling: Promise<SignInProgress> | null;
+  /** The browser that started this sign-in, so signing that browser out cancels it. */
+  browserId: string | null;
 };
 
 export type IdentityOptions = {
@@ -63,8 +65,9 @@ export class Identity {
   /**
    * Starts GitHub's device flow; the returned token binds the pending sign-in to this browser.
    * A browser's earlier pending sign-in, if any, is cancelled so restarting never takes another slot.
+   * `browserId` identifies the browser across all its tabs, so sign-out can cancel every sign-in it started.
    */
-  async beginSignIn(previousBrowserToken?: string): Promise<{ browserToken: string; maxAge: number }> {
+  async beginSignIn(previousBrowserToken?: string, browserId?: string): Promise<{ browserToken: string; maxAge: number }> {
     if (previousBrowserToken) this.cancelSignIn(previousBrowserToken);
     const now = this.now();
     for (const [id, entry] of this.pending) if (entry.expiresAt <= now) this.pending.delete(id);
@@ -87,7 +90,8 @@ export class Identity {
       expiresAt: now + device.expiresIn * 1000,
       interval: device.interval,
       nextPollAt: now,
-      polling: null
+      polling: null,
+      browserId: browserId && tokenPattern.test(browserId) ? browserId : null
     });
     return { browserToken, maxAge: device.expiresIn };
   }
@@ -123,16 +127,18 @@ export class Identity {
   }
 
   /**
-   * Ends only this browser's session. The browser's pending sign-in is cancelled first, so one that is
-   * still saving its session cannot sign the browser back in.
+   * Ends this browser's sessions. Every sign-in the browser started, in any tab, is cancelled first, so one
+   * still finishing cannot sign the browser back in; sessions it already saved for this browser are deleted too.
    */
-  async signOut(sessionToken: string, proof: string, pendingBrowserToken?: string): Promise<boolean> {
+  async signOut(sessionToken: string, proof: string, pendingBrowserToken?: string, browserId?: string): Promise<boolean> {
     if (!tokenPattern.test(sessionToken)) return false;
     const expected = Buffer.from(this.signOutToken(sessionToken));
     const actual = Buffer.from(proof);
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false;
     if (pendingBrowserToken) this.cancelSignIn(pendingBrowserToken);
-    await this.options.store.deleteSession(sessionToken);
+    const browser = browserId && tokenPattern.test(browserId) ? browserId : null;
+    if (browser) for (const [id, entry] of this.pending) if (entry.browserId === browser) this.pending.delete(id);
+    await this.options.store.deleteSession(sessionToken, browser);
     return true;
   }
 
@@ -168,7 +174,7 @@ export class Identity {
       const account = await this.options.github.account(token);
       if (this.pending.get(id) !== entry) return { status: 'failed' }; // cancelled by sign-out meanwhile
       const sessionToken = newToken();
-      if (await this.options.store.createSession(sessionToken, account.id, account.login)) {
+      if (await this.options.store.createSession(sessionToken, account.id, account.login, entry.browserId)) {
         if (this.pending.get(id) !== entry) {
           // Signed out while the session was being saved: revoke it instead of handing it over.
           await this.options.store.deleteSession(sessionToken);

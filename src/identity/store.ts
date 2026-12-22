@@ -105,15 +105,15 @@ export class IdentityStore {
     return result.rows.map(row => ({ githubId: Number(row.github_id), login: row.login }));
   }
 
-  /** Creates a session only if the account is admitted at this moment. */
-  async createSession(token: string, githubId: number, login: string): Promise<boolean> {
+  /** Creates a session only if the account is admitted at this moment. It records the browser that signed in, if known. */
+  async createSession(token: string, githubId: number, login: string, browserId: string | null = null): Promise<boolean> {
     await this.ready();
     await this.pool.query('DELETE FROM identity_sessions WHERE expires_at <= now()');
     const result = await this.pool.query(
       `WITH member AS (UPDATE identity_members SET login = $3 WHERE github_id = $2 RETURNING github_id)
-       INSERT INTO identity_sessions (token_hash, github_id, expires_at)
-       SELECT $1, github_id, now() + make_interval(days => $4) FROM member`,
-      [hash(token), githubId, login, sessionDays]
+       INSERT INTO identity_sessions (token_hash, github_id, expires_at, browser_hash)
+       SELECT $1, github_id, now() + make_interval(days => $4), $5 FROM member`,
+      [hash(token), githubId, login, sessionDays, browserId ? hash(browserId) : null]
     );
     return result.rowCount === 1;
   }
@@ -131,9 +131,13 @@ export class IdentityStore {
     return row ? { githubId: Number(row.github_id), login: row.login } : null;
   }
 
-  async deleteSession(token: string): Promise<void> {
+  /** Deletes this session and, given the browser that holds it, every other session that browser signed in. */
+  async deleteSession(token: string, browserId: string | null = null): Promise<void> {
     await this.ready();
-    await this.pool.query('DELETE FROM identity_sessions WHERE token_hash = $1', [hash(token)]);
+    await this.pool.query('DELETE FROM identity_sessions WHERE token_hash = $1 OR browser_hash = $2', [
+      hash(token),
+      browserId ? hash(browserId) : null
+    ]);
   }
 
   close(): Promise<void> {
