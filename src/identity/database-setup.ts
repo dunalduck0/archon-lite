@@ -1,8 +1,27 @@
 import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
+import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import pg from 'pg';
-import { configPassword, databaseConfig } from '../server/database.js';
+import { configPassword, databaseConfig, normalizeDatabasePassword } from '../server/database.js';
 import { migrationRole, runtimeRole } from './migrations.js';
+
+/** PostgreSQL's SCRAM-SHA-256 verifier; no plaintext is sent to the database. */
+export function scramVerifier(password: string, salt = randomBytes(16)): string {
+  if (salt.length !== 16) throw new Error('SCRAM salt must be 16 bytes');
+  const iterations = 4096;
+  const salted = pbkdf2Sync(normalizeDatabasePassword(password), salt, iterations, 32, 'sha256');
+  const key = (name: string) => createHmac('sha256', salted).update(name).digest();
+  const stored = createHash('sha256').update(key('Client Key')).digest();
+  return `SCRAM-SHA-256$${iterations}:${salt.toString('base64')}$${stored.toString('base64')}:${key('Server Key').toString('base64')}`;
+}
+
+export function rolePasswordSql(role: string, verifier: string): string {
+  if (role !== migrationRole && role !== runtimeRole) throw new Error('database role is invalid');
+  if (!/^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]+={0,2}:[A-Za-z0-9+/]+={0,2}$/.test(verifier)) {
+    throw new Error('database password verifier is invalid');
+  }
+  return `ALTER ROLE ${role} PASSWORD '${verifier}'`;
+}
 
 /** Operator-only setup; it transfers legacy ownership but never changes existing admission data. */
 export async function setupDatabase(config: pg.ClientConfig, migrationPassword?: string, runtimePassword?: string): Promise<void> {
@@ -32,10 +51,8 @@ async function setup(config: pg.ClientConfig, migrationPassword: string, runtime
     const sql = readFileSync(new URL('../../deploy/database-roles.sql', import.meta.url), 'utf8');
     await client.query(sql);
     for (const [role, password] of [[migrationRole, migrationPassword], [runtimeRole, runtimePassword]] as const) {
-      if (password !== undefined) {
-        const literal = await client.query<{ value: string }>('SELECT quote_literal($1) AS value', [password]);
-        await client.query(`ALTER ROLE ${role} PASSWORD ${literal.rows[0]!.value}`);
-      } else await client.query(`ALTER ROLE ${role} PASSWORD NULL`);
+      if (password !== undefined) await client.query(rolePasswordSql(role, scramVerifier(password)));
+      else await client.query(`ALTER ROLE ${role} PASSWORD NULL`);
     }
     await client.query('COMMIT');
   } catch (error) {

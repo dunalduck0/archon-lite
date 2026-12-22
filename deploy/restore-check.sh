@@ -27,7 +27,8 @@ docker run -d --name "$container" --network none \
   -e PGDATA=/var/lib/postgresql/data/pgdata \
   -v "$volume:/var/lib/postgresql/data" \
   -v "$PWD/secrets/postgres-password:/run/secrets/postgres-password:ro" \
-  -v "$PWD/pg_hba.conf:/etc/postgresql/archon_hba.conf:ro" "$image" postgres -c hba_file=/etc/postgresql/archon_hba.conf >/dev/null
+  -v "$PWD/pg_hba.conf:/etc/postgresql/archon_hba.conf:ro" \
+  -v "$PWD/pg_ident.conf:/etc/postgresql/archon_ident.conf:ro" "$image" postgres -c hba_file=/etc/postgresql/archon_hba.conf -c ident_file=/etc/postgresql/archon_ident.conf >/dev/null
 for ((i=0; i<60; i++)); do
   if docker exec "$container" pg_isready -h 127.0.0.1 -U archon -d archon >/dev/null 2>&1; then break; fi
   if ((i == 59)); then echo 'Isolated PostgreSQL did not become ready' >&2; exit 1; fi

@@ -4,6 +4,22 @@ import pg from 'pg';
 
 type Config = { host: string; port: number; database: string; user: string; password?: string };
 
+const rtl = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Imperial_Aramaic}\p{Script=Old_South_Arabian}\p{Script=Phoenician}\p{Script=Lydian}\p{Script=Avestan}\p{Script=Inscriptional_Parthian}\p{Script=Inscriptional_Pahlavi}]/u;
+
+/** SASLprep-safe password normalization for PostgreSQL and the pg driver, which sends passwords unchanged. */
+export function normalizeDatabasePassword(password: string): string {
+  const mapped = password.replace(/[\u00AD\u034F\u1806\u180B-\u180D\u200B-\u200D\u2060\uFE00-\uFE0F\uFEFF\uFFF9-\uFFFB\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0001}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]/gu, '')
+    .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/gu, ' ');
+  const value = mapped.normalize('NFKC');
+  if (!value || /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) throw new Error('database password cannot be normalized safely');
+  const chars = Array.from(value);
+  if (chars.some(char => rtl.test(char))) {
+    if (!rtl.test(chars[0]!) || !rtl.test(chars.at(-1)!) ||
+      chars.some(char => /\p{Letter}/u.test(char) && !rtl.test(char))) throw new Error('database password has invalid bidirectional text');
+  }
+  return value;
+}
+
 function identifier(value: string | undefined, fallback: string, name: string): string {
   const result = value ?? fallback;
   if (!/^[a-zA-Z0-9_-]+$/.test(result)) throw new Error(`${name} is invalid`);
@@ -30,12 +46,12 @@ export function configPassword(file: string | undefined, value: string | undefin
     try {
       const password = readFileSync(file, 'utf8').replace(/\r?\n$/, '');
       if (!password) throw new Error('empty');
-      return password;
+      return normalizeDatabasePassword(password);
     } catch {
       throw new Error(`${name} is unavailable`);
     }
   }
-  return value || undefined;
+  return value ? normalizeDatabasePassword(value) : undefined;
 }
 
 export async function databaseReady(config: Config): Promise<boolean> {
@@ -91,12 +107,15 @@ export async function runtimeDatabaseReady(config: Config): Promise<boolean> {
   }
 }
 
-async function assertDenied(client: pg.Client, sql: string): Promise<void> {
+export async function assertDenied(client: pg.Client, sql: string): Promise<void> {
+  await client.query('BEGIN');
   try {
     await client.query(sql);
   } catch (error) {
     if (error instanceof Error && 'code' in error && ['42501', '0A000'].includes(String(error.code))) return;
     throw error;
+  } finally {
+    await client.query('ROLLBACK');
   }
   throw new Error('privileged operation succeeded');
 }

@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { GitHubClient, GitHubError } from '../../dist/identity/github.js';
 import { Identity, identityFromEnvironment } from '../../dist/identity/identity.js';
-import { setupDatabase } from '../../dist/identity/database-setup.js';
+import { rolePasswordSql, scramVerifier, setupDatabase } from '../../dist/identity/database-setup.js';
 import { migrate } from '../../dist/identity/migrations.js';
 import { redact, redactedLogger, RedactionError } from '../../dist/identity/redaction.js';
 import { IdentityStore, RosterFullError, githubAccountId, identityDatabaseConfig, rosterLimit } from '../../dist/identity/store.js';
-import { runtimeDatabaseReady } from '../../dist/server/database.js';
+import { assertDenied, databaseConfig, runtimeDatabaseReady } from '../../dist/server/database.js';
 import { adminConfig, query, startFakeGitHub, temporaryDatabase, waitFor } from './helpers.mjs';
 
 const githubToken = `gho_${'a1B2'.repeat(9)}`;
@@ -132,6 +132,51 @@ test('runtime access cannot migrate, change database privileges or use the privi
   await assert.rejects(forbidden.connect(), error => error.code === '28P01');
   await forbidden.end().catch(() => undefined);
   await client.end();
+});
+
+test('role passwords are sent only as SCRAM verifiers and authenticate with the original password', async t => {
+  const password = 'synthetic-I\u00ADX-\u00AA-secret';
+  const salt = Buffer.alloc(16, 7);
+  const verifier = scramVerifier(password, salt);
+  assert.equal(verifier, scramVerifier('synthetic-IX-a-secret', salt));
+  assert.equal(databaseConfig({ PGPASSWORD: password }).password, 'synthetic-IX-a-secret');
+  assert.match(verifier, /^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]+=*\$[A-Za-z0-9+/]+=*:[A-Za-z0-9+/]+=*$/);
+  assert.ok(!verifier.includes(password));
+  assert.ok(!rolePasswordSql('archon_migrate', verifier).includes(password));
+  assert.throws(() => rolePasswordSql('archon_migrate', password), /verifier/);
+  assert.throws(() => scramVerifier('invalid\u0000password'), /normalized safely/);
+  const config = await temporaryDatabase(t);
+  const admin = adminConfig(config);
+  try {
+    await setupDatabase(admin, password, 'synthetic-runtime-password');
+    const role = new pg.Client({ ...admin, user: 'archon_migrate', password: 'synthetic-IX-a-secret' });
+    await role.connect();
+    try {
+      const stored = await query(admin, "SELECT rolpassword FROM pg_authid WHERE rolname = 'archon_migrate'");
+      assert.match(stored.rows[0].rolpassword, /^SCRAM-SHA-256\$4096:/);
+      assert.ok(!stored.rows[0].rolpassword.includes(password));
+    } finally { await role.end(); }
+  } finally {
+    await setupDatabase(admin, process.env.PGMIGRATE_PASSWORD ?? 'ci-migrate-only', process.env.PGAPP_PASSWORD ?? 'ci-runtime-only');
+  }
+});
+
+test('privilege probes roll back unexpected mutations and recover after denied operations', async t => {
+  const config = await temporaryDatabase(t);
+  const admin = adminConfig(config);
+  const client = new pg.Client(admin);
+  await client.connect();
+  try {
+    await assert.rejects(assertDenied(client, 'CREATE TABLE runtime_privilege_probe (id int)'), /privileged operation succeeded/);
+    assert.equal((await client.query("SELECT to_regclass('runtime_privilege_probe') AS table")).rows[0].table, null);
+    await client.query('SELECT 1');
+  } finally { await client.end(); }
+  const runtime = new pg.Client(config);
+  await runtime.connect();
+  try {
+    await assertDenied(runtime, 'CREATE TABLE runtime_privilege_probe (id int)');
+    await runtime.query('SELECT 1');
+  } finally { await runtime.end(); }
 });
 
 test('upgrade transfers legacy Identity tables and preserves admission data', async t => {

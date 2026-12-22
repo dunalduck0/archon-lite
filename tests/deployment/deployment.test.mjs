@@ -146,9 +146,26 @@ test('deployment separates bootstrap, migrations and runtime; local superuser lo
   assert.match(ci, /docker\.io\/library\/postgres@/);
   assert.match(ci, /PGMIGRATE_PASSWORD: ci-migrate-only/);
   assert.match(ci, /PGAPP_PASSWORD: ci-runtime-only/);
+  assert.match(ci, /bash tests\/deployment\/postgres-hba\.sh/);
   assert.match(await read('README.md'), /docs\/operations\.md/);
   assert.match(await read('AGENTS.md'), /docs\/operations\.md/);
   assert.match(await read('docs/operations.md'), /rollback/i);
+});
+
+test('fresh and existing PostgreSQL volumes allow only the init OS user to reach the maintenance database', async () => {
+  const compose = await read('deploy/compose.yaml');
+  const postgres = service(compose, 'postgres');
+  const hba = await read('deploy/pg_hba.conf');
+  const ident = await read('deploy/pg_ident.conf');
+  assert.match(postgres, /hba_file=\/etc\/postgresql\/archon_hba\.conf/);
+  assert.match(postgres, /ident_file=\/etc\/postgresql\/archon_ident\.conf/);
+  assert.match(postgres, /pg_ident\.conf:\/etc\/postgresql\/archon_ident\.conf:ro/);
+  assert.match(hba, /local\s+postgres\s+archon\s+peer\s+map=archon_operator/);
+  assert.match(ident, /^archon_operator\s+postgres\s+archon$/m);
+  assert.ok(hba.indexOf('map=archon_operator') < hba.indexOf('local   all   all'));
+  const restore = await read('deploy/restore-check.sh');
+  assert.match(restore, /pg_ident\.conf:\/etc\/postgresql\/archon_ident\.conf:ro/);
+  assert.match(restore, /ident_file=\/etc\/postgresql\/archon_ident\.conf/);
 });
 
 test('recovery writes only the selected volume to its environment file', async t => {

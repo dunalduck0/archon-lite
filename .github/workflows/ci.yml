@@ -99,6 +99,10 @@ jobs:
         run: npm ci
       - name: Run gate
         run: npm run gate
+      - name: Verify fresh and existing PostgreSQL authentication
+        run: bash tests/deployment/postgres-hba.sh
+        env:
+          POSTGRES_IMAGE: ${{ needs.mirror.outputs.image }}
       - name: Verify private socket authentication
         run: |
           set -euo pipefail
@@ -106,6 +110,8 @@ jobs:
           [[ -n $container ]]
           docker cp deploy/pg_hba.conf "$container:/var/lib/postgresql/data/pg_hba.conf"
           docker exec "$container" chmod 644 /var/lib/postgresql/data/pg_hba.conf
+          docker cp deploy/pg_ident.conf "$container:/var/lib/postgresql/data/pg_ident.conf"
+          docker exec "$container" chmod 644 /var/lib/postgresql/data/pg_ident.conf
           docker exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U archon -d archon -At -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf(); SELECT pg_sleep(1)'
           docker exec "$container" psql -h /var/run/postgresql -U archon_app -d archon -w -At -v ON_ERROR_STOP=1 -c 'SELECT current_user' | grep -Fx archon_app
           if docker exec "$container" psql -h /var/run/postgresql -U archon -d archon -w -At -c 'SELECT 1' >/dev/null 2>&1; then exit 1; fi

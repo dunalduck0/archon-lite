@@ -47,12 +47,13 @@ services:
       POSTGRES_DB: archon
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
       PGDATA: /var/lib/postgresql/data/pgdata
-    command: ["postgres", "-c", "hba_file=/etc/postgresql/archon_hba.conf"]
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/archon_hba.conf", "-c", "ident_file=/etc/postgresql/archon_ident.conf"]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgsocket:/var/run/postgresql
       - ./secrets/postgres-password:/run/secrets/postgres-password:ro
       - ./pg_hba.conf:/etc/postgresql/archon_hba.conf:ro
+      - ./pg_ident.conf:/etc/postgresql/archon_ident.conf:ro
     networks: [database]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U archon -d archon"]
