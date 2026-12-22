@@ -129,8 +129,10 @@ Apply this verification to each candidate finding and each modified security con
 
 ## Severity & Verdict Rules
 
-- **`critical`**: Reachable arbitrary command/code execution, sandbox/container escape, auth bypass, secret/credential exfiltration, covert control bypass, or system-wide compromise (or in planning mode: a foundational broken trust boundary or missing mandatory isolation/auth control). Blocks approval.
-- **`high`**: Significant trust-boundary weakening, privilege escalation, prompt-injection-to-tool-abuse path, redaction bypass, defense/gate weakening, or unmitigated high-risk planning threat gap. Blocks approval.
+A `critical` or `high` finding must name the realistic input or state that triggers it: something the product itself produces, an operator would realistically supply, or an untrusted party can send through a supported boundary. Rate a defect reachable only through hypothetical input `low`.
+
+- **`critical`**: Reachable arbitrary command/code execution, sandbox/container escape, auth bypass, secret/credential exfiltration, covert control bypass, system-wide compromise, or a planning-mode broken trust boundary or missing mandatory isolation/auth control. Blocks approval.
+- **`high`**: Significant trust-boundary weakening, privilege escalation, prompt-injection-to-tool-abuse path, redaction bypass, defense/gate weakening, or an unmitigated high-risk planning threat gap. Blocks approval.
 - **`medium`**: Bounded security weakness, incomplete boundary validation, missing negative security verification, or hardening gap with partial mitigation. Does not independently block.
 - **`low`**: Minor concrete security observation or defense-in-depth hardening note.
 
