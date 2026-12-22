@@ -16,6 +16,12 @@ class PostedReviewTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.run = mock.patch.object(hook.subprocess, "run").start()
+        self.local_head = "a" * 40
+        mock.patch.object(
+            hook,
+            "_local_head",
+            return_value=self.local_head,
+        ).start()
         self.addCleanup(mock.patch.stopall)
 
     def respond(self, pr):
@@ -27,7 +33,7 @@ class PostedReviewTest(unittest.TestCase):
             "state": "COMMENTED",
             "commit": {"oid": head},
             "author": {"login": author},
-            "body": body or f"Local review — Round 1\nHead: {head}",
+            "body": body or f"# Local review — Round 1\nHead: {head}",
         }
 
     def check(self, status="completed"):
@@ -42,7 +48,7 @@ class PostedReviewTest(unittest.TestCase):
         )
 
     def test_completed_requires_a_comment_review_on_an_open_pr(self):
-        head = "a" * 40
+        head = self.local_head
         pr = {
             "number": 7,
             "state": "OPEN",
@@ -103,6 +109,43 @@ class PostedReviewTest(unittest.TestCase):
             )["decision"],
             "block",
         )
+
+    def test_valid_review_does_not_replace_a_terminal_handoff(self):
+        head = self.local_head
+        self.respond({
+            "number": 7,
+            "state": "OPEN",
+            "headRefOid": head,
+            "author": {"login": "author"},
+            "reviews": [self.review(head)],
+        })
+        for response in (
+            "Done.",
+            "```implementation-handoff-json\nnot-json\n```",
+            self.check.__name__,
+            (
+                "```implementation-handoff-json\n"
+                '{"status": "completed"}\n'
+                "```\ntrailing"
+            ),
+        ):
+            self.assertEqual(
+                hook.evaluate_hook(
+                    {"cwd": str(self.root), "last_assistant_message": response},
+                    agent="code-feature",
+                )["decision"],
+                "block",
+            )
+
+    def test_local_head_must_match_the_pr_head(self):
+        self.respond({
+            "number": 7,
+            "state": "OPEN",
+            "headRefOid": "b" * 40,
+            "author": {"login": "author"},
+            "reviews": [self.review("b" * 40)],
+        })
+        self.assertEqual(self.check()["decision"], "block")
 
     def test_transcript_content_is_scoped_to_the_author(self):
         log = self.root / "events.jsonl"

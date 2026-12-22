@@ -13,7 +13,7 @@ TARGETS = {
     "talk-feature": {
         "artifacts": (
             "docs/design-docs/design.md",
-            "docs/design-docs/ui.md",
+            "docs/design-docs/*.md",
             "AGENTS.md",
             "docs/review-pr-lifecycle.md",
         ),
@@ -96,10 +96,7 @@ def _final_message(
 
 def _attempt(
     events: list[dict[str, Any]],
-    stop_hook_active: bool = False,
 ) -> list[dict[str, Any]]:
-    if stop_hook_active:
-        return events
     for i in range(len(events) - 1, -1, -1):
         if events[i].get("type") == "user.message":
             return events[i:]
@@ -140,17 +137,32 @@ def _expected_identities(payload: dict[str, Any], target: str) -> set[str]:
     return identities
 
 
+def _invocation_id(payload: dict[str, Any]) -> str | None:
+    for key in ("agent_id", "agentId"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def _scoped_events(
     payload: dict[str, Any],
     target: str,
     events: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
+    invocation_id = _invocation_id(payload)
     expected = _expected_identities(payload, target)
-    return [
-        event
-        for event in events
-        if not (identities := _event_identities(event)) or identities & expected
-    ]
+    scoped = []
+    for event in events:
+        identities = _event_identities(event)
+        if invocation_id is not None:
+            if invocation_id in identities or (
+                event.get("type") == "user.message" and not identities
+            ):
+                scoped.append(event)
+        elif not identities or identities & expected:
+            scoped.append(event)
+    return scoped
 
 
 def _path_matches(root: Path, path_value: str, artifacts: tuple[str, ...]) -> bool:
@@ -173,9 +185,8 @@ def _wrote_expected(
     root: Path,
     events: list[dict[str, Any]],
     artifacts: tuple[str, ...],
-    stop_hook_active: bool,
 ) -> bool:
-    attempt = _attempt(events, stop_hook_active)
+    attempt = _attempt(events)
     for event in attempt:
         data = event.get("data")
         if not isinstance(data, dict):
@@ -196,9 +207,8 @@ def _wrote_expected(
 
 def _edited_any(
     events: list[dict[str, Any]],
-    stop_hook_active: bool,
 ) -> bool:
-    for event in _attempt(events, stop_hook_active):
+    for event in _attempt(events):
         data = event.get("data")
         if not isinstance(data, dict):
             continue
@@ -206,6 +216,27 @@ def _edited_any(
             event.get("type") == "tool.execution_complete"
             and data.get("success") is True
             and data.get("fileEdits")
+        ):
+            return True
+    return False
+
+
+def _ran_ambiguous_execute(events: list[dict[str, Any]]) -> bool:
+    for event in _attempt(events):
+        data = event.get("data")
+        if not isinstance(data, dict) or data.get("success") is not True:
+            continue
+        tool_name = next(
+            (
+                value
+                for key in ("tool_name", "toolName", "name")
+                if isinstance(value := data.get(key), str)
+            ),
+            "",
+        ).lower()
+        if (
+            any(token in tool_name for token in ("execute", "shell", "powershell", "bash"))
+            and not data.get("fileEdits")
         ):
             return True
     return False
@@ -229,9 +260,11 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
     while raw_lines and not raw_lines[-1]:
         raw_lines.pop()
     root = Path(_clean(str(payload.get("cwd") or "."))).resolve()
-    stop_hook_active = payload.get("stop_hook_active") is True
     if raw_lines and raw_lines[-1] == TARGETS[target]["no_write"]:
-        if not _edited_any(scoped_events, stop_hook_active):
+        if (
+            not _edited_any(scoped_events)
+            and not _ran_ambiguous_execute(scoped_events)
+        ):
             return {}
         return {
             "decision": "block",
@@ -241,7 +274,6 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
         root,
         scoped_events,
         TARGETS[target]["artifacts"],
-        stop_hook_active,
     ):
         return {}
     return {

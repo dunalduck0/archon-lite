@@ -82,17 +82,31 @@ def _expected_identities(payload: dict[str, Any], target: str) -> set[str]:
     return identities
 
 
+def _invocation_id(payload: dict[str, Any]) -> str | None:
+    for key in ("agent_id", "agentId"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
 def _current_events(
     payload: dict[str, Any],
     events: list[dict[str, Any]],
     target: str,
 ) -> list[dict[str, Any]]:
+    invocation_id = _invocation_id(payload)
     expected = _expected_identities(payload, target)
-    scoped = [
-        event
-        for event in events
-        if not (identities := _event_identities(event)) or identities & expected
-    ]
+    scoped = []
+    for event in events:
+        identities = _event_identities(event)
+        if invocation_id is not None:
+            if invocation_id in identities or (
+                event.get("type") == "user.message" and not identities
+            ):
+                scoped.append(event)
+        elif not identities or identities & expected:
+            scoped.append(event)
     return scoped
 
 
@@ -103,7 +117,12 @@ def _message(
     for key in ("last_assistant_message", "response"):
         if content := _text(payload.get(key)):
             return content
-    for event in reversed(events):
+    attempt = events
+    for index in range(len(events) - 1, -1, -1):
+        if events[index].get("type") == "user.message":
+            attempt = events[index:]
+            break
+    for event in reversed(attempt):
         if event.get("type") == "assistant.message" and isinstance(
             data := event.get("data"), dict
         ) and (content := _text(data.get("content"))):
@@ -132,7 +151,26 @@ def _handoff_status(message: str) -> str | None:
     return None
 
 
-def _posted_comment_review(cwd: Path) -> str | None:
+def _local_head(cwd: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GH_TIMEOUT_SECONDS,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    head = result.stdout.strip()
+    return head or None
+
+
+def _posted_comment_review(cwd: Path, local_head: str) -> str | None:
     try:
         result = subprocess.run(
             ["gh", "pr", "view", "--json", "number,state,headRefOid,author,reviews"],
@@ -153,6 +191,11 @@ def _posted_comment_review(cwd: Path) -> str | None:
     head = pr.get("headRefOid")
     if not isinstance(head, str) or not head:
         return f"PR #{pr.get('number')} has no verifiable head SHA. {POLICY_HINT}"
+    if head != local_head:
+        return (
+            f"PR #{pr.get('number')} head {head} does not match local HEAD "
+            f"{local_head}. {POLICY_HINT}"
+        )
     reviews = pr.get("reviews")
     author = pr.get("author")
     expected_account = (
@@ -160,19 +203,22 @@ def _posted_comment_review(cwd: Path) -> str | None:
         if isinstance(author, dict) and isinstance(author.get("login"), str)
         else None
     )
+    if expected_account is None:
+        return f"PR #{pr.get('number')} has no verifiable expected publisher. {POLICY_HINT}"
     if not isinstance(reviews, list) or not any(
         isinstance(review, dict)
         and review.get("state") == "COMMENTED"
         and isinstance(commit := review.get("commit"), dict)
         and commit.get("oid") == head
         and isinstance(review_author := review.get("author"), dict)
-        and (
-            expected_account is None
-            or review_author.get("login") == expected_account
-        )
+        and review_author.get("login") == expected_account
         and isinstance(body := review.get("body"), str)
         and head in body
-        and re.search(r"\bRound [12]\b", body, flags=re.IGNORECASE)
+        and re.search(
+            r"(?m)^# Local review [—-] Round [12](?:\b.*)?$",
+            body,
+            flags=re.IGNORECASE,
+        )
         for review in reviews
     ):
         return (
@@ -197,9 +243,24 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
     cwd = Path(str(payload.get("cwd") or ".")).resolve()
     events = _events(payload.get("transcriptPath") or payload.get("transcript_path"))
     message = _message(payload, _current_events(payload, events, target))
-    if _handoff_status(message) in {"blocked", "needs_approved_plan"}:
+    status = _handoff_status(message)
+    if status in {"blocked", "needs_approved_plan"}:
         return {}
-    issue = _posted_comment_review(cwd)
+    if status != "completed":
+        return {
+            "decision": "block",
+            "reason": (
+                "End with a valid terminal implementation-handoff-json fence "
+                "whose status is completed, blocked or needs_approved_plan."
+            ),
+        }
+    local_head = _local_head(cwd)
+    if local_head is None:
+        return {
+            "decision": "block",
+            "reason": f"Cannot resolve local HEAD. {POLICY_HINT}",
+        }
+    issue = _posted_comment_review(cwd, local_head)
     return {"decision": "block", "reason": issue} if issue else {}
 
 

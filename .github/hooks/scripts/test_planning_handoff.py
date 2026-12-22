@@ -67,6 +67,13 @@ class PlanningHandoffTest(unittest.TestCase):
         }
         self.assertEqual(self.check("plan-feature", "Wrote plan.", [linked]), {})
 
+    def test_design_manifest_evidence_files_are_accepted(self):
+        evidence = {
+            "kind": "edit",
+            "path": "docs/design-docs/edge-ssh-probe.md",
+        }
+        self.assertEqual(self.check("talk-feature", "Wrote design evidence.", [evidence]), {})
+
     def test_other_agent_edits_do_not_satisfy_the_write(self):
         events = [
             {"type": "user.message", "data": {"content": "Do the work."}},
@@ -139,6 +146,42 @@ class PlanningHandoffTest(unittest.TestCase):
         )
         self.assertEqual(result, {})
 
+    def test_invocation_id_rejects_another_instance_with_the_same_role(self):
+        events = [
+            {"type": "user.message", "data": {"agentId": "planner-a"}},
+            {
+                "type": "tool.execution_complete",
+                "data": {
+                    "success": True,
+                    "agentId": "planner-b",
+                    "agentName": "plan-feature",
+                    "fileEdits": [
+                        {
+                            "kind": "edit",
+                            "path": "docs/exec-plans/active/plan.md",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "assistant.message",
+                "data": {"agentId": "planner-a", "content": "Done."},
+            },
+        ]
+        self.log.write_text(
+            "\n".join(map(json.dumps, events)),
+            encoding="utf-8",
+        )
+        result = evaluate_hook(
+            {
+                "cwd": str(self.root),
+                "agent_id": "planner-a",
+                "transcript_path": str(self.log),
+            },
+            "plan-feature",
+        )
+        self.assertEqual(result["decision"], "block")
+
     def test_other_agents_are_not_checked(self):
         self.assertEqual(self.check("review-code-quality", "Done."), {})
 
@@ -195,6 +238,32 @@ class PlanningHandoffTest(unittest.TestCase):
             )["decision"],
             "block",
         )
+
+    def test_no_write_marker_rejects_ambiguous_shell_execution(self):
+        events = [
+            {"type": "user.message", "data": {"content": "Do the work."}},
+            {
+                "type": "tool.execution_complete",
+                "data": {
+                    "success": True,
+                    "tool_name": "execute",
+                    "input": "Write-Output test > AGENTS.md",
+                },
+            },
+            {
+                "type": "assistant.message",
+                "data": {"content": "No edit.\n<!-- plan-feature:no-write -->"},
+            },
+        ]
+        self.log.write_text(
+            "\n".join(map(json.dumps, events)),
+            encoding="utf-8",
+        )
+        result = evaluate_hook(
+            {"cwd": str(self.root), "transcript_path": str(self.log)},
+            "plan-feature",
+        )
+        self.assertEqual(result["decision"], "block")
 
 
 if __name__ == "__main__":
