@@ -57,6 +57,8 @@ if $retain; then
     docker compose stop app postgres
     docker compose up -d --force-recreate postgres app
     docker compose --profile operator run --rm db-check
+    bash ./persist-volume.sh "$volume"
+    printf 'Persisted PG_VOLUME in deploy/.env: %s\n' "$volume"
   fi
 else
   printf 'Isolated restore verified; temporary database removed on exit.\n'

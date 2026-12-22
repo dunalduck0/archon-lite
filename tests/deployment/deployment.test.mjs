@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { copyFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { databaseConfig, databaseReady } from '../../dist/server/database.js';
 
 const root = new URL('../../', import.meta.url);
 const read = path => readFile(new URL(path, root), 'utf8');
+const persistVolume = fileURLToPath(new URL('deploy/persist-volume.sh', root));
 
 function service(compose, name) {
   const lines = compose.split(/\r?\n/);
@@ -66,10 +71,35 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(restore, /docker stop --time 30 "\$container"/);
   assert.ok(restore.indexOf('docker stop --time 30 "$container"') < restore.indexOf('docker compose up -d --force-recreate postgres app'));
   assert.match(restore, /Rollback volume:/);
+  assert.match(restore, /docker compose --profile operator run --rm db-check\r?\n\s+bash \.\/persist-volume\.sh "\$volume"/);
+  assert.match(await read('deploy/.gitignore'), /^\.env$/m);
   const lock = JSON.parse(await read('package-lock.json'));
   for (const entry of Object.values(lock.packages)) {
     if (!entry.resolved) continue;
     assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//);
     assert.match(entry.integrity, /^sha512-/);
   }
+});
+
+test('recovery persists the selected volume and preserves other environment settings', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'archon-volume-env-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = join(dir, '.env');
+  const script = join(dir, 'persist-volume.sh');
+  await copyFile(persistVolume, script);
+  const run = volume => spawnSync('bash', [script, volume], { cwd: dir, encoding: 'utf8' });
+  assert.equal(run('archon-lite-r1-m01-recovery-first').status, 0);
+  assert.equal(await readFile(env, 'utf8'), 'PG_VOLUME=archon-lite-r1-m01-recovery-first\n');
+  if (process.platform !== 'win32') assert.equal((await stat(env)).mode & 0o777, 0o600);
+  await writeFile(env, '# candidate\nAPP_PORT=4543\nexport PG_VOLUME=old\nPG_VOLUME=duplicate\nOTHER=value\n');
+  assert.equal(run('archon-lite-r1-m01-recovery-second').status, 0);
+  assert.equal(await readFile(env, 'utf8'), '# candidate\nAPP_PORT=4543\nPG_VOLUME=archon-lite-r1-m01-recovery-second\nOTHER=value\n');
+  assert.equal(run('archon-lite-r1-m01-recovery-second').status, 0);
+  assert.equal(await readFile(env, 'utf8'), '# candidate\nAPP_PORT=4543\nPG_VOLUME=archon-lite-r1-m01-recovery-second\nOTHER=value\n');
+  assert.equal(run('archon-lite-r1-m01_pgdata').status, 0);
+  assert.equal(await readFile(env, 'utf8'), '# candidate\nAPP_PORT=4543\nPG_VOLUME=archon-lite-r1-m01_pgdata\nOTHER=value\n');
+  const invalid = run('another-project_pgdata');
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /outside this project/);
+  assert.equal(await readFile(env, 'utf8'), '# candidate\nAPP_PORT=4543\nPG_VOLUME=archon-lite-r1-m01_pgdata\nOTHER=value\n');
 });
