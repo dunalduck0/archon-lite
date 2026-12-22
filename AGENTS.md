@@ -18,6 +18,14 @@ Archon-Lite is a self-hosted coding agent that a small team shares through one b
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->
 
+- `src/server/`: Node HTTPS entry point and the operator-only PostgreSQL readiness adapter.
+- `src/web/`: signed-out browser page, local styles and generic HTTP handling.
+- `deploy/`: rootless Docker deployment, image build, backup and isolated restoration.
+- `tests/web/`: HTTP and signed-out page contract tests.
+- `tests/deployment/`: real PostgreSQL and private deployment contract tests.
+- `.github/workflows/`: Linux CI, PostgreSQL mirror and gate.
+- `docs/`: product design, plans and PR workflow; `docs/design-docs/ui-references/` holds reference images.
+
 ## Environments
 
 | Environment | What it is | What you can do with it |

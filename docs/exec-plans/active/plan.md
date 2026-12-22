@@ -97,3 +97,4 @@ The agent uses the real deployed app in **Windows Edge** with fresh disposable p
 - 2026-12-21 — Initial roadmap and R1 milestones recorded for approval. No implementation or live acceptance yet.
 - 2026-12-21 — PLAN UPDATED IN PLACE — User approved the plan with the revised R5 row. R5 remains blocked pending design updates to §§3 and 7 via `talk-feature`.
 - 2026-12-21 — PLAN UPDATED IN PLACE — Revised design §§3 and 7 unblock R5. Sessions search and write cover D5 and support D10 in R9. Search uses filters and BM25 only; hybrid search and embeddings were removed from the design. Memory awaits research. M-01 provisions PostgreSQL 17 and checks `pg_textsearch` compatibility for later.
+- 2026-12-21 — M-01 STARTED — dunalduck0-r1-m01
