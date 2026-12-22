@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,10 +45,30 @@ def _message(payload: dict[str, Any]) -> str:
     return ""
 
 
+def _handoff_status(message: str) -> str | None:
+    match = re.search(
+        r"```implementation-handoff-json\s+(\{.*?\})\s+```",
+        message,
+        flags=re.DOTALL,
+    )
+    if match is None:
+        return None
+    try:
+        handoff = json.loads(match.group(1))
+    except json.JSONDecodeError:
+        return None
+    if (
+        isinstance(handoff, dict)
+        and isinstance(status := handoff.get("status"), str)
+    ):
+        return status
+    return None
+
+
 def _posted_comment_review(cwd: Path) -> str | None:
     try:
         result = subprocess.run(
-            ["gh", "pr", "view", "--json", "number,state,reviews"],
+            ["gh", "pr", "view", "--json", "number,state,headRefOid,reviews"],
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -62,12 +83,21 @@ def _posted_comment_review(cwd: Path) -> str | None:
         return f"Cannot verify posted PR reviews with gh ({exc}). {POLICY_HINT}"
     if not isinstance(pr, dict) or pr.get("state") != "OPEN":
         return f"No open PR for this branch. {POLICY_HINT}"
+    head = pr.get("headRefOid")
+    if not isinstance(head, str) or not head:
+        return f"PR #{pr.get('number')} has no verifiable head SHA. {POLICY_HINT}"
     reviews = pr.get("reviews")
     if not isinstance(reviews, list) or not any(
-        isinstance(review, dict) and review.get("state") == "COMMENTED"
+        isinstance(review, dict)
+        and review.get("state") == "COMMENTED"
+        and isinstance(commit := review.get("commit"), dict)
+        and commit.get("oid") == head
         for review in reviews
     ):
-        return f"PR #{pr.get('number')} has no posted COMMENT review. {POLICY_HINT}"
+        return (
+            f"PR #{pr.get('number')} has no posted COMMENT review for head {head}. "
+            f"{POLICY_HINT}"
+        )
     return None
 
 
@@ -83,6 +113,8 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
     if target != TARGET_AGENT:
         return {}
     cwd = Path(str(payload.get("cwd") or ".")).resolve()
+    if _handoff_status(_message(payload)) in {"blocked", "needs_approved_plan"}:
+        return {}
     issue = _posted_comment_review(cwd)
     return {"decision": "block", "reason": issue} if issue else {}
 

@@ -4,7 +4,7 @@ Archon-Lite is a self-hosted coding agent that a small team shares through one b
 
 ## Design and planning handoff
 
-The owning session dispatches the authors in sequence, not through nested calls or Stop hooks. For "design and plan", run `talk-feature`; after it writes or changes `DESIGN`, stop for explicit user approval. A "no" continues design discussion. A "yes" returns control to the owning session; it hashes the saved `DESIGN` bytes, supplies `design-approved:sha256:<digest>` in the planner kickoff, and starts `plan-feature`. `talk-feature` never dispatches the planner. Planning alone starts with `plan-feature` only on an explicitly approved design.
+The owning session dispatches the authors in sequence, not through nested calls or Stop hooks. For "design and plan", run `talk-feature`; after it writes or changes `DESIGN`, stop for explicit user approval. A "no" continues design discussion. A "yes" returns control to the owning session; it hashes the saved design inputs, supplies `design-approved:sha256:<digest>` in the planner kickoff, and starts `plan-feature`. `talk-feature` never dispatches the planner. Planning alone starts with `plan-feature` only on an explicitly approved design.
 
 1. If the planner reports `Design blocker:`, send the issue, original scope, settled decisions, evidence and actual design-write authority to `talk-feature`. Relay only questions that block planning. The user's answer counts as approval of the confirmed in-scope design delta: save it, mark the blocker resolved and hand back to the owning session to resume `plan-feature` without asking for approval again.
 2. An explicit request to design and plan carries design-write authority through this loop for user-confirmed, in-scope design changes, unless the user holds design edits. The designer first decides whether each answer changes durable design intent, records only that delta without a second prompt, and returns planning, verification, delivery or implementation details to their owner. Planning alone, proposals and generic agreement grant no design-write authority; request permission for any needed change.
@@ -21,6 +21,8 @@ The owning session dispatches the authors in sequence, not through nested calls 
 - [README](README.md): repository overview and the PostgreSQL image mirror used by CI.
 
 The `DESIGN` and `LIFECYCLE` paths are fixed on purpose: custom agents and hooks reference them by exactly these paths. Agents must not rename, move or split these files, add alternative policy files or redirect these links. For `PLAN`, only the `plan.md` entry point and the `docs/exec-plans/active/` folder are fixed; it may link `plan-<slug>.md` files in that folder. Changing a path requires an explicit owner decision and matching updates to every agent definitions block and the hooks.
+
+The design approval revision is the SHA-256 digest of the sorted `docs/design-docs/*.md` inputs. For each input in relative-path order, hash its UTF-8 path bytes, a NUL byte, the file bytes and a final NUL byte. This binds linked UI and evidence documents to the approval as well as `design.md`.
 
 ## Agents
 

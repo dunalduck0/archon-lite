@@ -63,7 +63,7 @@ Every design write request also initializes `AGENTS.md` and `LIFECYCLE`, even if
 
 Do not create `ARCHITECTURE.md`, execution plans, test strategy documents, code, approval or enforcement state. Do not commit or publish. If planning was also requested, return the checked design path, settled scope and any blockers to the owning session for `plan-feature`. Do not dispatch the planner yourself.
 
-If blocked, awaiting a material clarification or all applicable files are already current, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Ordinary conversation needs no marker.
+If blocked, awaiting a material clarification or all applicable files are already current, explain that instead of claiming a write. Never make a token edit to pass a check. For a `write-design:` request with no write, end that explanation with `<!-- talk-feature:no-write -->` on its own line. Every no-write response while this agent's Stop hook is active uses the marker; ordinary conversation outside that hook needs no marker.
 
 ## Clarify a planning blocker
 
@@ -81,7 +81,7 @@ Read back the design, map and `LIFECYCLE`. Verify map links and policy preservat
 
 ### Request design approval
 
-After creating or materially changing `DESIGN`, always stop and ask the user for explicit approval before planning. This applies even when the original request also asked for a plan. A "no" continues the design discussion; a "yes" returns control to the owning session, which binds the approved bytes to a `design-approved:sha256:<digest>` marker before starting `plan-feature`. Never dispatch `plan-feature` yourself. Do not ask again when this turn resolved a `Design blocker:` with the user's direct answer; that answer approves the saved delta, and the owning session binds the returned revision with the same marker.
+After creating or materially changing `DESIGN` or its linked design documents, always stop and ask the user for explicit approval before planning. This applies even when the original request also asked for a plan. A "no" continues the design discussion; a "yes" returns control to the owning session, which binds the approved manifest from `AGENTS.md` to a `design-approved:sha256:<digest>` marker before starting `plan-feature`. Never dispatch `plan-feature` yourself. Do not ask again when this turn resolved a `Design blocker:` with the user's direct answer; that answer approves the saved delta, and the owning session binds the returned revision with the same marker.
 
 ### Coordinate review of written designs
 

@@ -23,20 +23,31 @@ class PostedReviewTest(unittest.TestCase):
         self.run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(pr))
 
     def check(self, status="completed"):
-        response = f'Done.\n{{"status": "{status}"}}'
+        response = (
+            "Done.\n```implementation-handoff-json\n"
+            f'{{"status": "{status}"}}\n'
+            "```\n"
+        )
         return hook.evaluate_hook(
             {"cwd": str(self.root), "last_assistant_message": response},
             agent="code-feature",
         )
 
     def test_completed_requires_a_comment_review_on_an_open_pr(self):
-        self.respond({"number": 7, "state": "OPEN", "reviews": []})
+        head = "a" * 40
+        self.respond({"number": 7, "state": "OPEN", "headRefOid": head, "reviews": []})
         self.assertEqual(self.check()["decision"], "block")
-        self.respond({"number": 7, "state": "OPEN",
-                      "reviews": [{"state": "COMMENTED"}]})
+        self.respond({"number": 7, "state": "OPEN", "headRefOid": head,
+                      "reviews": [{"state": "COMMENTED",
+                                   "commit": {"oid": "b" * 40}}]})
+        self.assertEqual(self.check()["decision"], "block")
+        self.respond({"number": 7, "state": "OPEN", "headRefOid": head,
+                      "reviews": [{"state": "COMMENTED",
+                                   "commit": {"oid": head}}]})
         self.assertEqual(self.check(), {})
-        self.respond({"number": 7, "state": "CLOSED",
-                      "reviews": [{"state": "COMMENTED"}]})
+        self.respond({"number": 7, "state": "CLOSED", "headRefOid": head,
+                      "reviews": [{"state": "COMMENTED",
+                                   "commit": {"oid": head}}]})
         self.assertEqual(self.check()["decision"], "block")
 
     def test_gh_failure_blocks(self):
@@ -47,8 +58,8 @@ class PostedReviewTest(unittest.TestCase):
 
     def test_blocked_status_does_not_require_a_review(self):
         self.respond({"number": 7, "state": "OPEN", "reviews": []})
-        self.assertEqual(self.check("blocked")["decision"], "block")
-        self.assertEqual(self.check("needs_approved_plan")["decision"], "block")
+        self.assertEqual(self.check("blocked"), {})
+        self.assertEqual(self.check("needs_approved_plan"), {})
 
     def test_other_agents_are_not_checked(self):
         self.assertEqual(hook.evaluate_hook({}, agent="plan-feature"), {})

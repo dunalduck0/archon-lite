@@ -87,14 +87,14 @@ LibreChat's interface is the visual reference: coder-friendly, quiet and consist
 | Images | Pictures. |
 | Anything else | Listed in the tree without a link. The file route does not serve it. |
 
-Markdown in the conversation follows the same rules.
+Markdown in the conversation follows the same link and script restrictions, but renders only content redacted by INV-8 before it reaches the Web component.
 
 ## 8. Rendering safety
 
 These rules apply design invariant INV-1 to the browser.
 
 - Only admitted members can list or open artifacts. Web checks admission on every page, file request and live update.
-- Serve only files inside a session's artifact folders. Sessions are shared, so a file can link to another session's artifacts. Anything else returns "not found".
+- Serve only session artifacts authorized through the admitted shared workspace. Relative artifact references resolve within the owning SDK session and are mapped to stable names in the session tree before Web serves them. A file-path escape or non-artifact target returns "not found".
 - Artifacts are shown as written, without redaction. INV-8 covers storage, logs and conversations.
 - Markdown shows raw HTML as text and allows only `http`, `https` and `mailto` links. Markdown images load only from the session's artifact folders; remote images and other embeds are not fetched.
 - An HTML artifact never runs scripts, submits forms, reaches Sessions pages or loads remote images, styles or other resources on its own, whether previewed or opened directly by its URL.

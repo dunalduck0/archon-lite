@@ -33,15 +33,34 @@ export function checkPlanLog(base: string | null, current: string): void {
   }
 }
 
+export function readPlanHistory(base: string, cwd = process.cwd()): string | null {
+  execFileSync('git', ['rev-parse', '--verify', `${base}^{commit}`], {
+    cwd,
+    stdio: 'ignore',
+  });
+  const commits = execFileSync('git', ['rev-list', base, '--', plan], {
+    cwd,
+    encoding: 'utf8',
+  }).trim().split(/\r?\n/).filter(Boolean);
+  for (const commit of commits) {
+    try {
+      return execFileSync('git', ['cat-file', 'blob', `${commit}:${plan}`], {
+        cwd,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      // A deletion touches the path but has no readable blob.
+    }
+  }
+  return null;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const base = process.argv[2];
     if (!base) throw new Error('Usage: npm run check:plan-log -- <base-commit>');
-    execFileSync('git', ['rev-parse', '--verify', `${base}^{commit}`], { stdio: 'ignore' });
-    const baseEntry = execFileSync('git', ['ls-tree', base, '--', plan], { encoding: 'utf8' }).trim();
-    const original = baseEntry.length === 0
-      ? null
-      : execFileSync('git', ['cat-file', 'blob', `${base}:${plan}`], { encoding: 'utf8' });
+    const original = readPlanHistory(base);
     checkPlanLog(original, readFileSync(plan, 'utf8'));
   } catch (err: unknown) {
     console.error(err instanceof Error ? err.message : String(err));

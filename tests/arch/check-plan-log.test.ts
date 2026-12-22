@@ -1,5 +1,9 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { checkPlanLog } from '../../scripts/check-plan-log.js';
+import { checkPlanLog, readPlanHistory } from '../../scripts/check-plan-log.js';
 
 const heading = '## Progress log\n\n';
 const history = '- Started\n  Details\n- Done';
@@ -15,6 +19,26 @@ describe('plan progress history', () => {
   it('allows a plan restored from a base where it did not exist', () => {
     expect(() => checkPlanLog(null, heading + history)).not.toThrow();
     expect(() => checkPlanLog(null, heading + 'Status: draft')).toThrow(/Progress log/);
+  });
+
+  it('finds the last plan history before a deletion', () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'archon-plan-log-'));
+    const git = (args: string[]) => execFileSync('git', args, { cwd: root });
+    try {
+      git(['init', '--quiet']);
+      git(['config', 'user.email', 'test@example.invalid']);
+      git(['config', 'user.name', 'Test']);
+      mkdirSync(path.join(root, 'docs/exec-plans/active'), { recursive: true });
+      writeFileSync(path.join(root, 'docs/exec-plans/active/plan.md'), base);
+      git(['add', '.']);
+      git(['commit', '--quiet', '-m', 'add plan']);
+      rmSync(path.join(root, 'docs/exec-plans/active/plan.md'));
+      git(['add', '.']);
+      git(['commit', '--quiet', '-m', 'delete plan']);
+      expect(readPlanHistory('HEAD', root)).toBe(base);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it.each([

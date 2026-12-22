@@ -60,6 +60,41 @@ class PlanningHandoffTest(unittest.TestCase):
             self.check("plan-feature", "Done.")["decision"], "block"
         )
 
+    def test_linked_plan_and_absolute_paths_are_accepted(self):
+        linked = {
+            "kind": "edit",
+            "path": str(self.root / "docs/exec-plans/active/plan-browser.md"),
+        }
+        self.assertEqual(self.check("plan-feature", "Wrote plan.", [linked]), {})
+
+    def test_other_agent_edits_do_not_satisfy_the_write(self):
+        events = [
+            {"type": "user.message", "data": {"content": "Do the work."}},
+            {
+                "type": "tool.execution_complete",
+                "data": {
+                    "success": True,
+                    "agent_name": "review-design-docs",
+                    "fileEdits": [
+                        {
+                            "kind": "edit",
+                            "path": "docs/exec-plans/active/plan.md",
+                        }
+                    ],
+                },
+            },
+            {"type": "assistant.message", "data": {"content": "Done."}},
+        ]
+        self.log.write_text(
+            "\n".join(map(json.dumps, events)),
+            encoding="utf-8",
+        )
+        result = evaluate_hook(
+            {"cwd": str(self.root), "transcript_path": str(self.log)},
+            "plan-feature",
+        )
+        self.assertEqual(result["decision"], "block")
+
     def test_other_agents_are_not_checked(self):
         self.assertEqual(self.check("review-code-quality", "Done."), {})
 
@@ -104,6 +139,17 @@ class PlanningHandoffTest(unittest.TestCase):
         self.assertEqual(self.check("plan-feature", marker), {})
         self.assertEqual(
             self.check("plan-feature", "    " + marker)["decision"], "block"
+        )
+
+    def test_no_write_marker_cannot_hide_a_write(self):
+        edit = {"kind": "edit", "path": "docs/exec-plans/active/plan.md"}
+        self.assertEqual(
+            self.check(
+                "plan-feature",
+                "No write.\n<!-- plan-feature:no-write -->",
+                [edit],
+            )["decision"],
+            "block",
         )
 
 
