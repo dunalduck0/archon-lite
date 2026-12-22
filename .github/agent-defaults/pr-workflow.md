@@ -65,8 +65,22 @@ The owning session or its authorized automation publishes on behalf of the read-
 2. **Prepare the review.** Include the publication key, scope, head, merge base, delta baseline, reviewer roles, request IDs, models, verdicts, accepted fixes and deferrals in the body, even for a clean round. Never invent findings to create threads.
 3. **Anchor real findings.** For each actionable finding with a valid anchor in the pinned PR diff, include a replyable, resolvable inline comment with `path`, `line`, `side` (`RIGHT` for new lines, `LEFT` for deletions) and `body`. Put findings without a valid diff anchor in the review body with a source reference; never guess a line. In either location attribute the reviewer role, finding ID (`D1`, `Q1`, `S1`, etc.), severity, evidence, impact and recommended fix. Reference existing threads for repeated findings instead of opening duplicates.
 4. **Submit and verify.** Use `POST /repos/{owner}/{repo}/pulls/{number}/reviews` with `event: COMMENT`, `commit_id` set to the pinned head, `body` and optional `comments`. Re-read the submitted review and its comments. Confirm publisher, `COMMENTED` state, `commit_id`, body and expected threads against the request, then recheck PR state and head. Record the review URL and thread IDs. If publication is missing, partial or ambiguous, reconcile before any retry; report a blocker if it cannot be verified. Do not substitute a summary comment.
-5. **Close the loop.** The author provides the disposition and evidence. The owning session replies in each original thread with the fix SHA and verification, or the reason for a permitted non-blocking deferral, then resolves it and verifies resolution. Record equivalent follow-up for body-only findings on the PR by review URL and finding ID. Post each fix SHA. Leave unaddressed blockers open, including on outdated lines. Recheck the current head and thread state before replying or resolving; a fix push restarts local review unless the new head qualifies for the bookkeeping skip.
+5. **Close the loop.** The author provides the disposition and evidence. The owning session replies in each original thread with the fix SHA and verification, or the reason for a permitted non-blocking deferral and a link to its issue, then resolves it and verifies resolution. Record equivalent follow-up for body-only findings on the PR by review URL and finding ID. Post each fix SHA. Leave unaddressed blockers open, including on outdated lines. Recheck the current head and thread state before replying or resolving; a fix push restarts local review unless the new head qualifies for the bookkeeping skip.
 
+### Log every deferred item as an issue
+
+Every problem left for later gets a GitHub issue before the PR is handed off or merged: each non-blocking review finding, local or native, left unfixed, and anything the user decides to defer. Logging an issue never lifts a review or merge gate: a `critical` or `high` finding stays a blocker even when the user defers it. Findings about the same problem share one issue. Label it `deferred-by-user` when the user decided, otherwise `deferred-by-agent`, so the user's decisions stand out when prioritizing. Also label it `from-release-N` with the release it was deferred from: the release this PR belongs to. Create a missing label. If an open deferred issue already covers the problem, add the findings to it instead of opening another.
+
+Make each issue complete enough to act on without reading the PR:
+
+- **Source:** who deferred it, and from which milestone and PR, for example "Deferred by the user from the M-02 review of #82."
+- **Problem:** what is wrong, with its evidence and impact.
+- **Proposed fix (not implemented):** what would fix it, and the commit of any attempt that was reverted.
+- **Review findings deferred:** a table with one row per finding: reviewer (role and round, such as `review-code-security` (local round 2), or Copilot code review (native)), severity (`critical`, `high`, `medium` or `low`, as the reviewer gave it or as the working session classified a native finding), the finding title linked to its thread (or the review URL and finding ID for a body-only finding), and the commit where it was first raised. Add a note on any finding the author disputed.
+
+Issues can be public. Never put secrets, tokens, callback URLs or codes, cookies, environment values, key material, or raw page or SSH output in them. Describe a security problem by the broken control and its impact, without a ready-to-use exploit.
+
+Link the issue in the deferral reply. A later PR that fixes it closes it with `Closes #N`. `plan-feature` goes through the open `from-release-N` issues after Release N is done.
 
 ## Native review
 
@@ -77,7 +91,7 @@ After the round is posted for the current head, or the head is verified as bookk
 - **Verify Copilot reviewed this commit.** Poll in the background for up to **30 minutes per review**, including each refresh. Require a `copilot-pull-request-reviewer[bot]` review with `commit_id` equal to the expected SHA in `GET /repos/{owner}/{repo}/pulls/{n}/reviews` **and** Copilot absent from `GET /repos/{owner}/{repo}/pulls/{n}/requested_reviewers`. An empty thread list does not prove the review ran.
 - **Check unresolved discussions.** Use GitHub's GraphQL API (`gh api graphql`) to query the PR's `reviewThreads`. Read every thread where `isResolved` is `false`.
 - **Fix findings in at most two passes per PR.** In pass 1, fix valid `critical`/`high` findings within the assigned scope; quick `medium` fixes are optional. In pass 2, fix only valid `critical`/`high` findings from the refreshed review. Any `critical`/`high` finding outside scope or remaining after pass 2, including new findings, prevents merge. Never defer or resolve those threads.
-- **After each fix push:** Post the fix SHA, reply to and resolve fixed or deferred non-blocking threads. Complete any required local review and required CI for the new head before refreshing native review. Local resets never replenish the two native fix passes per PR. Recheck threads even after pass 2.
+- **After each fix push:** Post the fix SHA, reply to and resolve fixed or deferred non-blocking threads, linking each deferral's issue. Complete any required local review and required CI for the new head before refreshing native review. Local resets never replenish the two native fix passes per PR. Recheck threads even after pass 2.
 
 ## Merge and outcome
 
