@@ -133,6 +133,6 @@ Identity signs members in with GitHub's [device flow](https://docs.github.com/en
 
 Browsers scope cookies to the host, not the port. Deployments that share `192.168.1.55` on different ports therefore share sign-in cookies within one browser profile: one deployment receives the other's cookie, and signing in or out of one can sign the browser out of the other. Use a separate Edge profile for each deployment on the same address, such as a fresh disposable profile per candidate.
 
-Only PostgreSQL and `db-setup` receive the superuser password; `db-setup` and `db-migrate` receive the separate migration password. `db-check`, `identity-admin` and the app receive neither: they reach PostgreSQL only through the Unix socket in `pgsocket`, and no database port is published. The app's outbound HTTPS reaches `github.com` and `api.github.com`.
+See [operator prerequisites](#operator-prerequisites) for the role and secret recipients. The app's outbound HTTPS reaches `github.com` and `api.github.com`.
 
 **DECISION:** Sign-in uses GitHub's device flow, not the web redirect flow. The workspace's OAuth app is shared with other candidates and has no client secret, and its callback URL belongs to another deployment. The device flow needs neither, and the pending sign-in stays bound to the browser that started it. **DECISION:** The app server connects to PostgreSQL through the private socket volume, so the web-facing container stays off the database network.

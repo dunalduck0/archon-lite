@@ -102,9 +102,7 @@ async function assertDenied(client: pg.Client, sql: string): Promise<void> {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const config = databaseConfig(process.env);
-  const check = config.user === 'archon_app' ? runtimeDatabaseReady(config) : databaseReady(config);
-  check.then(() => console.log('PostgreSQL 17 ready')).catch(() => {
+  runtimeDatabaseReady(databaseConfig(process.env)).then(() => console.log('PostgreSQL 17 ready')).catch(() => {
     console.error('PostgreSQL readiness failed');
     process.exitCode = 1;
   });

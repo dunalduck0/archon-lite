@@ -36,6 +36,10 @@ test('database readiness uses real PostgreSQL 17 and returns no credentials', as
   assert.equal(config.database, 'archon');
   assert.equal(config.user, 'archon');
   assert.equal(await databaseReady(config), true);
+  const cli = spawnSync(process.execPath, [fileURLToPath(new URL('dist/server/database.js', root))], {
+    env: process.env, encoding: 'utf8'
+  });
+  assert.notEqual(cli.status, 0, 'the readiness command must not accept superuser access');
   await assert.rejects(databaseReady({ ...config, port: 1 }), /PostgreSQL readiness failed/);
   assert.throws(() => databaseConfig({ ...process.env, PGPORT: 'not-a-port' }), /PGPORT/);
   assert.throws(() => databaseConfig({ ...process.env, PGHOST: 'not a host' }), /PGHOST/);

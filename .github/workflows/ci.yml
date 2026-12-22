@@ -107,7 +107,7 @@ jobs:
           docker cp deploy/pg_hba.conf "$container:/var/lib/postgresql/data/archon_hba.conf"
           docker exec "$container" chmod 644 /var/lib/postgresql/data/archon_hba.conf
           docker exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U archon -d archon -At -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET hba_file = '/var/lib/postgresql/data/archon_hba.conf'"
-          docker exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U archon -d archon -At -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()'
+          docker exec -e PGPASSWORD "$container" psql -h 127.0.0.1 -U archon -d archon -At -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf(); SELECT pg_sleep(1)'
           docker exec "$container" psql -h /var/run/postgresql -U archon_app -d archon -w -At -v ON_ERROR_STOP=1 -c 'SELECT current_user' | grep -Fx archon_app
           if docker exec "$container" psql -h /var/run/postgresql -U archon -d archon -w -At -c 'SELECT 1' >/dev/null 2>&1; then exit 1; fi
           if docker exec "$container" psql -h /var/run/postgresql -U archon_migrate -d archon -w -At -c 'SELECT 1' >/dev/null 2>&1; then exit 1; fi
