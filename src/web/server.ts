@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
 import { identityFromEnvironment, type Identity, type Member } from '../identity/identity.js';
+import { siteScript } from './site-script.js';
 
 const headers = {
-  'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self' https://avatars.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; script-src 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self' https://avatars.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; script-src 'self'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -18,6 +20,10 @@ function escape(value: string): string {
   return value.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
 }
 
+const themeControl = `<label class="theme">Theme
+<select data-theme-choice><option value="system" selected>System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+</label>`;
+
 function layout(main: string, options: { railBottom?: string; head?: string } = {}): string {
   return `<!doctype html>
 <html lang="en">
@@ -26,6 +32,7 @@ function layout(main: string, options: { railBottom?: string; head?: string } = 
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 ${options.head ?? ''}<title>Archon-Lite</title>
+<script src="/assets/site.js"></script>
 <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
@@ -40,6 +47,7 @@ ${options.head ?? ''}<title>Archon-Lite</title>
 <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Sessions</div>
 <section class="welcome" aria-labelledby="title">
 ${main}
+${options.railBottom ? '' : themeControl}
 </section>
 <footer>Archon-Lite <span aria-hidden="true">·</span> Private workspace</footer>
 </main>
@@ -63,11 +71,13 @@ const signInFailedPage = layout(`<h1 id="title">Sign-in did not complete</h1>
 <p class="description">GitHub did not confirm a sign-in. You can try again.</p>
 ${signInLink}`);
 
-function devicePage(userCode: string, verificationUri: string, refreshSeconds: number): string {
+function devicePage(userCode: string, verificationUri: string, refreshSeconds: number, flow: string): string {
   return layout(`<h1 id="title">Confirm on GitHub</h1>
 <p class="description">Open GitHub and enter this code to sign in.</p>
-<p><code class="user-code">${escape(userCode)}</code></p>
-<a class="sign-in" href="${escape(verificationUri)}" target="_blank" rel="noopener noreferrer">${githubMark}Open GitHub</a>
+<p><code class="user-code" data-device-code data-flow="${flow}" tabindex="0">${escape(userCode)}</code></p>
+<button type="button" data-copy-code>Copy code</button>
+<a class="sign-in" data-open-github href="${escape(verificationUri)}" target="_blank" rel="noopener noreferrer">${githubMark}Open GitHub</a>
+<p class="hint" data-copy-status role="status" aria-live="polite">You can also select the code and copy it manually.</p>
 <p class="hint">This page checks GitHub every few seconds and continues after you approve.</p>`, { head: `<meta http-equiv="refresh" content="${refreshSeconds}">\n` });
 }
 
@@ -77,6 +87,7 @@ function signedInPage(member: Member, signOutToken: string): string {
   const account = `<details class="account">
 <summary><img src="${avatar}" alt="" width="28" height="28"><span>${login}</span></summary>
 <div class="menu"><p>Signed in as <strong>${login}</strong></p>
+${themeControl}
 <form method="post" action="/auth/sign-out"><input type="hidden" name="csrf" value="${escape(signOutToken)}"><button type="submit">Sign out</button></form></div>
 </details>`;
   return layout(`<p class="eyebrow">YOUR SHARED CODING WORKSPACE</p>
@@ -88,8 +99,11 @@ const css = `:root{color-scheme:light dark;--bg:#f8f9fb;--panel:#fff;--rail:#f0f
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:inherit}.shell{display:flex;min-height:100vh}.sidebar{width:240px;flex:0 0 240px;background:var(--rail);border-right:1px solid var(--border)}.sign-in:focus-visible,.skip:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.toggle{font-size:20px}.brand{font-weight:700;letter-spacing:-.025em}.brand span{color:var(--muted);font-weight:500}.rail{padding:20px 18px;display:flex;flex-direction:column;min-height:calc(100vh - 64px)}.rail-title{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.08em}.rail p{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--panel);font-weight:600}.rail-bottom{margin-top:auto;color:var(--muted);font-size:12px}main{min-width:0;flex:1;display:flex;flex-direction:column;padding:0 34px}.breadcrumb{height:64px;display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--border);color:var(--muted);font-size:13px}.welcome{margin:auto;max-width:520px;text-align:center;padding:48px 0}.mark{display:flex;align-items:center;justify-content:center;width:60px;height:60px;margin:0 auto 28px;border:1px solid var(--border);border-radius:16px;background:var(--panel);font:700 30px/1 ui-monospace,monospace;letter-spacing:-.15em}.mark span{display:inline;color:var(--accent)}.eyebrow{color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.13em}h1{font-size:38px;line-height:1.15;margin:12px 0 18px;letter-spacing:-.035em}.description{margin:0 auto 30px;color:var(--muted);max-width:350px}.sign-in{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:11px 18px;background:var(--button);color:var(--button-text);border-radius:8px;font-weight:650;text-decoration:none}.sign-in:hover{filter:brightness(1.18)}.sign-in svg{width:20px;height:20px;fill:currentColor}.hint{margin-top:14px;color:var(--muted);font-size:13px}footer{text-align:center;color:var(--muted);font-size:12px;padding:18px 0}.skip{position:absolute;left:12px;top:-60px;z-index:1;padding:8px;background:var(--panel)}.skip:focus{top:8px}
 .sidebar-toggle{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.sidebar-label{list-style:none;display:flex;gap:12px;align-items:center;height:64px;padding:0 20px;cursor:pointer;white-space:nowrap}.sidebar-toggle:focus-visible+.sidebar-label{outline:3px solid var(--accent);outline-offset:-3px}.sidebar-toggle:checked~.rail{display:none}.sidebar-toggle:checked~.sidebar-label .brand{display:none}.sidebar:has(.sidebar-toggle:checked){width:62px;flex-basis:62px}
 @media (max-width:650px){.shell{flex-direction:column}.sidebar{width:auto;flex-basis:auto;border-right:0}.sidebar .brand{display:none}.sidebar-label{height:56px}.rail{display:none;min-height:0}.sidebar-toggle:checked~.rail{display:flex;position:static;width:auto;padding:12px 18px;border-bottom:1px solid var(--border)}.rail-bottom{margin-top:12px}.sidebar:has(.sidebar-toggle:checked){width:auto;flex-basis:auto}main{padding:0 18px}h1{font-size:32px}.welcome{padding:36px 0}}
-@media (prefers-color-scheme: dark){:root{--bg:#161a20;--panel:#202630;--rail:#11151b;--text:#eef2f8;--muted:#a6b2c3;--border:#303a49;--accent:#80aaff;--button:#e5ebf5;--button-text:#172031}}
-.account{margin-top:auto;position:relative}.account summary{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:6px;cursor:pointer;list-style:none;font-weight:600}.account summary::-webkit-details-marker{display:none}.account summary:hover,.account[open] summary{background:var(--panel)}.account summary:focus-visible,.account button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.account img{border-radius:50%;background:var(--border)}.menu{position:absolute;bottom:calc(100% + 6px);left:0;right:0;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}.menu p{margin:0 0 8px;padding:0;background:none;font-weight:400;font-size:13px;color:var(--muted)}.menu strong{color:var(--text)}.menu button{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-weight:600;cursor:pointer}.menu button:hover{background:var(--rail)}.user-code{display:inline-block;margin:0 0 24px;padding:10px 16px;border:1px solid var(--border);border-radius:8px;background:var(--panel);font:700 26px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.12em}`;
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]):not([data-theme=dark]){color-scheme:dark;--bg:#161a20;--panel:#202630;--rail:#11151b;--text:#eef2f8;--muted:#a6b2c3;--border:#303a49;--accent:#80aaff;--button:#e5ebf5;--button-text:#172031}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#161a20;--panel:#202630;--rail:#11151b;--text:#eef2f8;--muted:#a6b2c3;--border:#303a49;--accent:#80aaff;--button:#e5ebf5;--button-text:#172031}
+:root[data-theme=light]{color-scheme:light}
+.account{margin-top:auto;position:relative}.account summary{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:6px;cursor:pointer;list-style:none;font-weight:600}.account summary::-webkit-details-marker{display:none}.account summary:hover,.account[open] summary{background:var(--panel)}.account summary:focus-visible,.account button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.account img{border-radius:50%;background:var(--border)}.menu{position:absolute;bottom:calc(100% + 6px);left:0;right:0;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}.menu p{margin:0 0 8px;padding:0;background:none;font-weight:400;font-size:13px;color:var(--muted)}.menu strong{color:var(--text)}.menu button{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-weight:600;cursor:pointer}.menu button:hover{background:var(--rail)}.user-code{display:inline-block;margin:0 0 24px;padding:10px 16px;border:1px solid var(--border);border-radius:8px;background:var(--panel);font:700 26px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.12em}
+.theme{display:flex;gap:8px;align-items:center;justify-content:center;margin:16px 0;color:var(--muted);font-size:13px}.theme select,[data-copy-code]{padding:6px 10px;border:1px solid var(--border);border-radius:6px;background:var(--panel);color:var(--text);font:inherit;cursor:pointer}.theme select:focus-visible,[data-copy-code]:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.menu .theme{justify-content:space-between}.menu .theme select{min-width:0}[data-copy-code]{margin:0 8px 8px 0}`;
 
 function send(response: ServerResponse, status: number, body: string, type = 'text/plain; charset=utf-8', cookies: string[] = []) {
   response.writeHead(status, { ...headers, 'Content-Type': type, ...(cookies.length ? { 'Set-Cookie': cookies } : {}) });
@@ -190,7 +204,8 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
     const progress = token && service ? await service.continueSignIn(token) : { status: 'failed' as const };
     switch (progress.status) {
       case 'pending':
-        html(response, 200, devicePage(progress.userCode, progress.verificationUri, progress.refreshSeconds));
+        html(response, 200, devicePage(progress.userCode, progress.verificationUri, progress.refreshSeconds,
+          createHash('sha256').update(token ?? '').update(':').update(progress.userCode).digest('hex')));
         break;
       case 'signed-in':
         redirect(response, '/', [clearCookie(signInCookie), setCookie(sessionCookie, progress.sessionToken, progress.maxAge)]);
@@ -205,6 +220,8 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
     html(response, 200, notAdmittedPage);
   } else if (path === '/assets/site.css') {
     send(response, 200, css, 'text/css; charset=utf-8');
+  } else if (path === '/assets/site.js') {
+    send(response, 200, siteScript, 'text/javascript; charset=utf-8');
   } else if (path === '/health') {
     send(response, 200, '{"status":"ok"}', 'application/json');
   } else {

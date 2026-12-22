@@ -242,6 +242,7 @@ In R2 automated tests may fake GitHub and Copilot responses for deterministic fa
 - 2026-12-22 — PLAN UPDATED IN PLACE — Folded completed R1 without changing its recorded deviation. R2 is current: M-03–M-08 and five live interactions for the conversational agent. Scheduled #80, #85, #87 and #83; kept #84 and #89 in the backlog. M-05 must wait for all three upstream redact requests, with no local stopgap. R3–R9 unchanged.
 - 2026-12-22 — PLAN UPDATED IN PLACE — PR #92 review: tightened database, gate documentation, redact packaging, Copilot isolation and output, reconnect and Markdown checks. R2 still delivers filtering; its one-member live U1 check is partial. R9 verifies exclusion live.
 - 2026-12-22 — M-03 STARTED — dunalduck0-m03-restricted-database-privileges
+- 2026-12-22 — M-04 STARTED — dunalduck0-m-04-device-code-copy-and-themes
 - 2026-12-22 — M-05 STARTED — dunalduck0-m-05-adopt-redact
 - 2026-12-22 — M-05 DECISION — Shared decoded JSON defaults to 64 levels to bound nesting while allowing ordinary conversation trees; callers may lower, but not raise, this limit or the existing 16,384 UTF-16 character limit. The pinned MIT GitHub asset is the sole public-registry exception; other dependencies remain on public npm.
 - 2026-12-22 — M-05 DECISION — The user explicitly authorized the M-03-owned `tests/deployment/deployment.test.mjs` overlap so M-05 can allow only the exact pinned redact asset and preserve the public npm and SHA-512 assertions for everything else.
