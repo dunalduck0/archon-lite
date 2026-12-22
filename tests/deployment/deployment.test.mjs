@@ -66,6 +66,8 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(ci, /docker\/login-action@[a-f0-9]{40}/);
   assert.match(ci, /if: github\.ref == 'refs\/heads\/main' && github\.event_name == 'push'/);
   assert.match(ci, /npm_config_registry: https:\/\/registry\.npmjs\.org/);
+  const dockerfile = await read('deploy/Dockerfile');
+  assert.equal((dockerfile.match(/npm_config_replace_registry_host=npmjs/g) ?? []).length, 2);
   const restore = await read('deploy/restore-check.sh');
   assert.match(restore, /-P null=NULL/);
   assert.match(restore, /docker stop --time 30 "\$container"/);

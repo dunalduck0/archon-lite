@@ -1,11 +1,11 @@
-import { redactText, redactedLogger as sharedLogger } from '../redaction/index.js';
+import { redact as sharedRedact, redactedLogger as sharedLogger } from '../redaction/index.js';
 
 export class RedactionError extends Error {}
 
 /** Identity compatibility entry point. Content that cannot be checked is withheld. */
 export function redact(text: string, secrets: readonly string[] = []): string {
   try {
-    return redactText(text, { exactSecrets: secrets });
+    return sharedRedact(text, secrets);
   } catch {
     throw new RedactionError('content cannot be redacted');
   }
