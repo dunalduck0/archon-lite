@@ -16,7 +16,7 @@ cp deploy/database-roles.sql "$work/deploy/database-roles.sql"
 printf 'synthetic\n' > "$work/deploy/secrets/postgres-password"
 printf 'synthetic\n' > "$work/deploy/backups/example.dump"
 printf 'synthetic\n' > "$work/deploy/compose.yaml"
-printf 'FROM scratch\nCOPY . /context\n' > "$work/Dockerfile"
+printf 'FROM scratch\nCOPY . /context\nCMD ["/unused"]\n' > "$work/Dockerfile"
 docker build -q -t "$image" -f "$work/Dockerfile" "$work" >/dev/null
 docker create --name "$container" "$image" >/dev/null
 docker cp "$container:/context" "$work/out"
