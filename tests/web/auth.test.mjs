@@ -236,21 +236,25 @@ test('sign-out also stops sign-ins this browser is still starting or saving', as
   fake.approve(userCode, octocat);
   const lock = new pg.Client(config);
   await lock.connect();
-  t.after(() => lock.end());
-  await lock.query('BEGIN');
-  await lock.query('LOCK TABLE identity_sessions IN ACCESS EXCLUSIVE MODE');
-  const waiting = async count => {
-    for (const deadline = Date.now() + 5_000; ; await new Promise(resolve => setTimeout(resolve, 5))) {
-      const { rows } = await lock.query('SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = \'identity_sessions\'::regclass');
-      if (rows[0].n >= count) return;
-      if (Date.now() > deadline) throw new Error('timed out waiting for blocked session writes');
-    }
-  };
-  const finishing = edge.get('/auth/github/device');
-  await waiting(1);
-  const signingOut = signOut(token);
-  await waiting(2);
-  await lock.query('COMMIT');
+  let finishing, signingOut;
+  try {
+    await lock.query('BEGIN');
+    await lock.query('LOCK TABLE identity_sessions IN ACCESS EXCLUSIVE MODE');
+    const waiting = async count => {
+      for (const deadline = Date.now() + 5_000; ; await new Promise(resolve => setTimeout(resolve, 5))) {
+        const { rows } = await lock.query('SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = \'identity_sessions\'::regclass');
+        if (rows[0].n >= count) return;
+        if (Date.now() > deadline) throw new Error('timed out waiting for blocked session writes');
+      }
+    };
+    finishing = edge.get('/auth/github/device');
+    await waiting(1);
+    signingOut = signOut(token);
+    await waiting(2);
+    await lock.query('COMMIT');
+  } finally {
+    await lock.end(); // before the test database is dropped
+  }
   const [finished, signedOut] = await Promise.all([finishing, signingOut]);
   assert.equal(signedOut.status, 303);
   assert.ok(!finished.headers.getSetCookie().some(header => header.startsWith(`${session}=`) && !/Max-Age=0\b/.test(header)));
