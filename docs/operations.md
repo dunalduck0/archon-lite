@@ -2,6 +2,12 @@
 
 This is the operator guide for setup, secrets, sign-in, deployment, live checks, backup, restoration and rollback. The [README](../README.md) covers development and CI; the [design](design-docs/design.md) defines the product and its invariants.
 
+## Conversation redaction
+
+Identity and future Sessions callers use the shared redaction boundary before storage, logging or display; artifacts are never redacted. The MIT-licensed `redact` v0.2.0 dependency is pinned to the [GitHub release asset](https://github.com/dunalduck0/redact/releases/download/v0.2.0/redact-0.2.0.tgz), not an npm package. Its lockfile SHA-512 is `W4299Dfdxl04tYLBa8qtXreVngMZBQa/da04MBqj5MnxKm9X7optPKTqW74izLPzplWOgKczQkQYG7+kbQlTIg==`. Other locked tarballs must come from public npm; use `npm_config_replace_registry_host=npmjs` so npm does not rewrite the GitHub asset to the npm registry. CI and Docker use that setting.
+
+The default text limit is 16,384 UTF-16 code units. Decoded JSON also defaults to 64 levels and counts strings and object keys against the same text limit; it bounds total traversal work and rejects invalid values, including cycles, sparse arrays and custom array prototypes. Callers can lower but not raise these defaults and may supply known exact secrets (at least four UTF-16 code units). Invalid or oversized content is withheld; failed logging emits only a fixed fallback, never the original content or error. Do not put secrets in command output or operator reports.
+
 ## Deploy on `homeserver-dev`
 
 The only host is Ubuntu 26, with rootless Docker 29 and key-only, non-interactive SSH. The candidate owns `/home/copilot-dev/archon-lite-r1-m01` (source and operator files), Docker Compose project `archon-lite-r1-m01`, its `pgdata` volume (default `archon-lite-r1-m01_pgdata`), LAN port `192.168.1.55:4543` (override `APP_PORT`), temporary restore containers/volumes prefixed `archon-lite-r1-m01-restore-`, and retained recovery volumes prefixed `archon-lite-r1-m01-recovery-`. The application publishes **only HTTPS**. PostgreSQL is on an internal network, has no published port and is not on the Web network. The app and readiness command use the shared private socket and restricted runtime role; roster admission uses a separate operator role and password on the private database network. Privileged setup and migrations use separate credentials and that network. No Docker socket or host networking is mounted.

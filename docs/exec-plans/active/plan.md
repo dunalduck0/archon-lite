@@ -244,3 +244,5 @@ In R2 automated tests may fake GitHub and Copilot responses for deterministic fa
 - 2026-12-22 — M-03 STARTED — dunalduck0-m03-restricted-database-privileges
 - 2026-12-22 — M-05 STARTED — dunalduck0-m-05-adopt-redact
 - 2026-12-22 — M-05 DECISION — Shared decoded JSON defaults to 64 levels to bound nesting while allowing ordinary conversation trees; callers may lower, but not raise, this limit or the existing 16,384 UTF-16 character limit. The pinned MIT GitHub asset is the sole public-registry exception; other dependencies remain on public npm.
+- 2026-12-22 — M-05 DECISION — The user explicitly authorized the M-03-owned `tests/deployment/deployment.test.mjs` overlap so M-05 can allow only the exact pinned redact asset and preserve the public npm and SHA-512 assertions for everything else.
+- 2026-12-22 — M-05 DECISION — The blocking prerequisite's public-registry wording now permits only the exact GitHub release tarball; all other tarballs still use public npm and every tarball requires SHA-512. M-03 merged the `npmjs` workflow/Docker/README correction; M-05 retained the exact-asset assertion and documented the exception in `docs/operations.md`.
