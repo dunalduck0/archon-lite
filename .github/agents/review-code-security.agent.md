@@ -115,6 +115,8 @@ If no real security issue is found, report **zero findings** and `APPROVE`—do 
 
 Number findings as `S1`, `S2`, … (never `#1`, `#2`, …, which GitHub auto-links to unrelated PRs/issues).
 
+Each finding is posted as its own PR comment, read by someone who has not seen the rest of the report or the code. Write it in full, in plain sentences: what is wrong, with the evidence; why it matters, as the concrete consequence for a user or the project; and the fix, with how to check it. Spell out terms and refer to code by what it does, not only by name. Never compress a finding into one terse sentence, and never combine separate findings into one.
+
 ```markdown
 # Security Review Report
 
@@ -134,7 +136,7 @@ Number findings as `S1`, `S2`, … (never `#1`, `#2`, …, which GitHub auto-lin
 - **What the code does:** <factual behavior observed in the diff>
 - **Failure path:** (1) Triggering input/state: <...> (2) Bypassed control: <...> (3) Operational impact: <...>
 - **Existing mitigations:** <what limits impact today, or "none">
-- **Recommendation:** <specific, concrete code change>
+- **Fix:** <the specific, concrete change, and how to check it closes the failure path>
 
 ## Threat Surface Coverage Matrix
 
@@ -147,3 +149,20 @@ Number findings as `S1`, `S2`, … (never `#1`, `#2`, …, which GitHub auto-lin
 - **Checks run:** <exact read-only commands and outcomes, or "none">
 - **Caveats / gaps:** <snapshot mismatches, unrunnable checks, or "none">
 ```
+
+End the report with a fenced `json` block holding a list with one object per finding, in report order, or `[]` when there are none. The publisher posts each `body` unchanged as its own PR comment, so it must be the complete finding:
+
+```json
+[
+  {
+    "id": "S1",
+    "severity": "medium",
+    "path": "docs/example.md",
+    "line": 14,
+    "side": "RIGHT",
+    "body": "**S1 · review-code-security · medium · <short title>**\n\n**What is wrong.** <...>\n\n**Why it matters.** <...>\n\n**Fix.** <...>"
+  }
+]
+```
+
+`path` is repository-relative. `line` is the line in the changed file with `side` `RIGHT`, or in the old file with `side` `LEFT` for a deleted line. Use `null` for `path`, `line` and `side` when no single changed line fits. Start `body` with the ID, role, severity and title, then write the whole finding as above. Keep the JSON valid.

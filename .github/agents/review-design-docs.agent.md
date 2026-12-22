@@ -39,13 +39,30 @@ Check that each trust boundary, such as who holds credentials or which untrusted
 
 ## Report
 
-Trace every behavior internally; report exceptions, not a checklist. Keep scope and limitations to one sentence each. Aim for 60 words per finding. No sublists, repeated citations or new requirements. Treat supplied files as excerpts unless established as the complete deliverable. An absent import target or omitted test is a review limitation, not evidence that the product is broken.
+Trace every behavior internally; report exceptions, not a checklist. Keep scope and limitations to one sentence each. No new requirements. Each finding is posted as its own PR comment, read by someone who has not seen the rest of the report or the code. Write it in full, in plain sentences: what is wrong, with the evidence; why it matters, as the concrete consequence for a user or the project; and the fix, with how to check it. Spell out terms and refer to code by what it does, not only by name. Never compress a finding into one terse sentence, and never combine separate findings into one. Treat supplied files as excerpts unless established as the complete deliverable. An absent import target or omitted test is a review limitation, not evidence that the product is broken.
 
 - **Reviewed:** Actual scope and revision if known. Group matching behaviors by shared evidence using rule IDs or names and compact source ranges. Do not list individual passing checks.
-- **D1, D2, ...** Material documentation gaps only, once per cause, most consequential first. Cite the claim and conflicting work, verification case or evidence by file:line or exact section. Give the counterexample, expected vs actual outcome, consequence, smallest correction and a check that would expose the gap. For omissions cite the nearest work inspected.
+- **D1, D2, ...** Material documentation gaps only, once per cause, most consequential first. Cite the claim and conflicting work, verification case or evidence by file:line or exact section. Give the counterexample, expected vs actual outcome, consequence, smallest correction and a check that would expose the gap, each in its own sentence. For omissions cite the nearest work inspected.
 - **Not verified** (only when necessary): Name the missing source and the specific claim it prevents you from checking. Document reviews do not require test runs. Mention missing results only if a document claims a test ran or passed. Never invent sources. If material scope went unread, report **Incomplete**. Otherwise, if no gaps remain, say **No material findings**.
 
-For an **assigned round only**, include the reviewed revision or local draft and label each `D` finding with severity. Give one verdict by highest severity: `BLOCK` for `critical` (broken core guarantee or unexecutable foundation), `REQUEST_CHANGES` for `high` (substantial contract, coverage or delivery gap), `APPROVE_WITH_NOTES` for `medium` (bounded impact) or `low` (minor concrete discrepancy), `APPROVE` for no findings. If incomplete, withhold the verdict. A verdict is not authorization to implement or merge.
+Label each `D` finding with severity. For an **assigned round only**, include the reviewed revision or local draft and give one verdict by highest severity: `BLOCK` for `critical` (broken core guarantee or unexecutable foundation), `REQUEST_CHANGES` for `high` (substantial contract, coverage or delivery gap), `APPROVE_WITH_NOTES` for `medium` (bounded impact) or `low` (minor concrete discrepancy), `APPROVE` for no findings. If incomplete, withhold the verdict. A verdict is not authorization to implement or merge.
+
+For a PR review, end the report with a fenced `json` block holding a list with one object per finding, in report order, or `[]` when there are none. The publisher posts each `body` unchanged as its own PR comment, so it must be the complete finding:
+
+```json
+[
+  {
+    "id": "D1",
+    "severity": "medium",
+    "path": "docs/example.md",
+    "line": 14,
+    "side": "RIGHT",
+    "body": "**D1 · review-design-docs · medium · <short title>**\n\n**What is wrong.** <...>\n\n**Why it matters.** <...>\n\n**Fix.** <...>"
+  }
+]
+```
+
+`path` is repository-relative. `line` is the line in the changed file with `side` `RIGHT`, or in the old file with `side` `LEFT` for a deleted line. Use `null` for `path`, `line` and `side` when no single changed line fits. Start `body` with the ID, role, severity and title, then write the whole finding as above. Keep the JSON valid.
 
 ## Example inputs and expected review reports
 
@@ -56,7 +73,7 @@ The paths and line numbers below are fictional, not evidence about the repositor
 **Mismatch input:** `save.ts:12-14` computes `stale`, writes, then returns `conflict` if stale. `save.test.ts:20-26` checks fresh bytes but only the stale status. Expected report:
 
 > **Reviewed:** File edit coverage in `design.md:8` and `plan.md:14`.
-> **D1:** The plan says the test protects newer edits. `save.test.ts:20-26` checks only the conflict status, so it misses `save.ts:12-14` overwriting another user's changes. Mark coverage incomplete until the test rereads the file after a conflict and confirms the newer content is intact.
+> **D1 (high):** The plan (`plan.md:14`) says the test protects newer edits, but it does not. `save.test.ts:20-26` checks only that a stale save returns `conflict`; it never rereads the file. Meanwhile `save.ts:12-14` writes before it returns `conflict`, so a stale save still overwrites the newer content. This matters because the test passes while another user's changes are lost, which is the failure `design.md:8` forbids. Mark the plan's coverage incomplete until the test rereads the file after a conflict and confirms the newer content is intact.
 
 **Matching input:** Same sources, but `save` rejects before writing and the test rereads the file. Expected report:
 
@@ -65,4 +82,4 @@ The paths and line numbers below are fictional, not evidence about the repositor
 **Prose-only input:** A release promises adaptive browser exploration; the complete plan covers only recorded playback and confirms no selector exists. Expected report:
 
 > **Reviewed:** Browser release plan.
-> **D1:** `plan-browser.md:5` covers playback instructions, not the adaptive exploration in `design.md:32`. Fixed playback can finish without reacting to page state. Assign action selection to the browser task and verify that different page states trigger different actions.
+> **D1 (high):** The release promises adaptive browser exploration (`design.md:32`), but the plan only plays back recorded instructions (`plan-browser.md:5`). No task chooses the next action from what the page shows. This matters because the release can pass while the browser follows a fixed script, so the user never gets the promised exploration. Assign action selection to the browser task, and verify it by showing that different page states lead to different actions.

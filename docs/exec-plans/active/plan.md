@@ -56,7 +56,7 @@ The agent uses the real deployed app in **Windows Edge** with fresh disposable p
 | One-time | GitHub authorization app, matching callback URL, self-signed LAN certificate and browser trust | Workspace owner provides or authorizes setup. |
 | One-time | One real GitHub account and verified account ID | User provides the account and handles interactive sign-in and MFA. |
 | Fresh worktree | Install locked dependencies and run the gate | Implementing agent verifies `npm ci` then `npm run gate` in **Linux tests** after M-01. |
-| Operator only | Manage secrets, configure admission and authorize restart and isolated restore | Workspace owner. |
+| Operator only | Manage secrets and configure admission | Workspace owner. |
 | Live run | Deploy candidate, initialize private PostgreSQL 17 and verify LAN URL using documented steps | Implementing agent on `homeserver-dev`. |
 
 **1. Deployment and denied admission.** Start with a fresh deployment, empty roster and clean Edge profile. Test denial before admitting the same account; no second account is needed.

@@ -124,6 +124,8 @@ If no issue meets this evidence standard, state that clearly and return **zero f
 
 Number findings as `Q1`, `Q2`, … (never `#1`, `#2`, …, which GitHub auto-links to unrelated PRs/issues).
 
+Each finding is posted as its own PR comment, read by someone who has not seen the rest of the report or the code. Write it in full, in plain sentences: what is wrong, with the evidence; why it matters, as the concrete consequence for a user or the project; and the fix, with how to check it. Spell out terms and refer to code by what it does, not only by name. Never compress a finding into one terse sentence, and never combine separate findings into one.
+
 ```markdown
 # Quality Review Report
 
@@ -138,13 +140,30 @@ Number findings as `Q1`, `Q2`, … (never `#1`, `#2`, …, which GitHub auto-lin
 
 ### [SEVERITY] Q1: <short title>
 - **File:** `<repo-relative-path>:<line-or-range>`
-- **Trigger:** <concrete input, state, or workflow step>
-- **Impact:** <material consequence>
-- **Evidence:** <observed code/spec mismatch or command output>
-- **Suggested fix:** <smallest proportionate fix>
+- **What is wrong:** <what the code or document does, what it should do instead, and the concrete input, state or workflow step that shows it>
+- **Evidence:** <the observed code/spec mismatch or command output, quoted or described>
+- **Why it matters:** <the material consequence, and who or what it affects>
+- **Fix:** <the smallest proportionate fix, and how to check it worked>
 
 ## Validation Summary
 - **Docs consulted:** <planning/spec files read, or "none present">
 - **Checks run:** <exact read-only commands and outcomes, or "none">
 - **Caveats / gaps:** <snapshot mismatches, unrunnable checks, or "none">
 ```
+
+End the report with a fenced `json` block holding a list with one object per finding, in report order, or `[]` when there are none. The publisher posts each `body` unchanged as its own PR comment, so it must be the complete finding:
+
+```json
+[
+  {
+    "id": "Q1",
+    "severity": "medium",
+    "path": "docs/example.md",
+    "line": 14,
+    "side": "RIGHT",
+    "body": "**Q1 · review-code-quality · medium · <short title>**\n\n**What is wrong.** <...>\n\n**Why it matters.** <...>\n\n**Fix.** <...>"
+  }
+]
+```
+
+`path` is repository-relative. `line` is the line in the changed file with `side` `RIGHT`, or in the old file with `side` `LEFT` for a deleted line. Use `null` for `path`, `line` and `side` when no single changed line fits. Start `body` with the ID, role, severity and title, then write the whole finding as above. Keep the JSON valid.
