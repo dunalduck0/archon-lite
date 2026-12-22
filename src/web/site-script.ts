@@ -132,7 +132,7 @@ export const siteScript = String.raw`(() => {
       write();
     } else message('Select the code and copy it manually, or use Open GitHub to retry copying.');
     open.addEventListener('click', event => {
-      if (event.button > 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      if (event.button > 0) return;
       if (copied) return;
       if (pending) {
         openedWhilePending = true;

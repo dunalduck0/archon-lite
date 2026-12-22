@@ -90,8 +90,8 @@ function browser(storage = new Map(), options = {}) {
   }
   function element(selector) {
     const handlers = new Map();
-    const item = { textContent: '', dataset: {}, focus() {}, addEventListener(name, handler) { handlers.set(name, handler); }, event(name) {
-      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    const item = { textContent: '', dataset: {}, focus() {}, addEventListener(name, handler) { handlers.set(name, handler); }, event(name, options = {}) {
+      const event = { button: 0, defaultPrevented: false, ...options, preventDefault() { this.defaultPrevented = true; } };
       handlers.get(name)?.(event);
       return event;
     } };
@@ -460,6 +460,35 @@ test('Open GitHub preserves navigation and does not retry a pending rejection in
   await flush();
   assert.equal(tab.maxActiveWrites, 1);
   assert.match(controls.status.textContent, /copied/i);
+});
+
+test('modified primary Open GitHub clicks retry denied automatic copying without changing navigation', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) {
+    const tab = browser(new Map(), { clipboard: 'denied' });
+    const controls = deviceControls(tab);
+    tab.run(script); tab.ready();
+    await flush();
+    assert.deepEqual(tab.attempts, [code]);
+    tab.setClipboard('available');
+    const click = controls.open.event('click', { [modifier]: true });
+    assert.equal(click.defaultPrevented, false, 'the anchor must retain native modified navigation');
+    assert.equal(click[modifier], true);
+    assert.deepEqual(tab.attempts, [code, code], `${modifier} primary click must retry immediately`);
+    assert.deepEqual(tab.attemptContexts[1], { focused: true, activation: true });
+    await flush();
+    assert.match(controls.status.textContent, /copied/i);
+  }
+  for (const button of [1, 2]) {
+    const tab = browser(new Map(), { clipboard: 'denied' });
+    const controls = deviceControls(tab);
+    tab.run(script); tab.ready();
+    await flush();
+    tab.setClipboard('available');
+    assert.equal(controls.open.event('click', { button }).defaultPrevented, false);
+    assert.deepEqual(tab.attempts, [code], 'non-primary buttons do not copy');
+  }
 });
 
 test('Copy code explicitly retries a pending rejection only while focused and gesture-active, without overlap', async t => {
