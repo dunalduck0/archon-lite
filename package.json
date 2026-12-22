@@ -7,7 +7,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "npm run build && node --test tests/web/*.test.mjs tests/deployment/*.test.mjs",
+    "test": "npm run build && node --test tests/web/*.test.mjs tests/identity/*.test.mjs tests/deployment/*.test.mjs",
     "gate": "npm run typecheck && npm test",
     "start": "node dist/server/index.js",
     "db:check": "node dist/server/database.js"

@@ -37,9 +37,11 @@ The design approval revision is the SHA-256 digest of the sorted `docs/design-do
 <!-- Only code-feature updates this section to match the repository folders before publishing each milestone. -->
 
 - `src/server/`: Node HTTPS entry point and the operator-only PostgreSQL readiness adapter.
-- `src/web/`: signed-out browser page, local styles and generic HTTP handling.
-- `deploy/`: rootless Docker deployment, image build, backup and isolated restoration.
-- `tests/web/`: HTTP and signed-out page contract tests.
+- `src/identity/`: GitHub device-flow sign-in, roster admission, browser sessions, Identity's PostgreSQL migrations, redaction and the operator `admin` command.
+- `src/web/`: sign-in, not-admitted and signed-in pages, sign-out, local styles and HTTP routing.
+- `deploy/`: rootless Docker deployment, Identity settings and operator roster service, image build, backup and isolated restoration.
+- `tests/web/`: HTTP, page and browser sign-in/sign-out contract tests.
+- `tests/identity/`: Identity tests against real PostgreSQL 17 with a local fake GitHub; shared helpers.
 - `tests/deployment/`: real PostgreSQL and private deployment contract tests.
 - `.github/workflows/`: Linux CI runs `npm ci` then `npm run gate` with real PostgreSQL 17; also owns the PostgreSQL mirror.
 - `docs/`: product design, plans and PR workflow; `docs/design-docs/ui-references/` holds reference images.
