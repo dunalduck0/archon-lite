@@ -1,20 +1,31 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { identityFromEnvironment, type Identity, type Member } from '../identity/identity.js';
 
 const headers = {
-  'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; script-src 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self' https://avatars.githubusercontent.com; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; script-src 'none'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Cache-Control': 'no-store'
 };
 
-const page = `<!doctype html>
+const sessionCookie = '__Host-archon_session';
+const signInCookie = '__Host-archon_signin';
+
+const githubMark = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02A9.6 9.6 0 0 1 12 6.99c.85 0 1.7.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.86v2.59c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>';
+
+function escape(value: string): string {
+  return value.replace(/[&<>"']/g, character => `&#${character.charCodeAt(0)};`);
+}
+
+function layout(main: string, options: { railBottom?: string; head?: string } = {}): string {
+  return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Archon-Lite</title>
+${options.head ?? ''}<title>Archon-Lite</title>
 <link rel="stylesheet" href="/assets/site.css">
 </head>
 <body>
@@ -23,44 +34,169 @@ const page = `<!doctype html>
 <aside class="sidebar">
 <input class="sidebar-toggle" type="checkbox" id="sidebar-toggle" aria-label="Toggle sidebar">
 <label class="sidebar-label" for="sidebar-toggle"><span class="toggle" aria-hidden="true">☰</span><span class="brand">Archon<span>Lite</span></span></label>
-<div class="rail"><div class="rail-title">Workspace</div><p>Sessions</p><div class="rail-bottom">Self-hosted coding agent</div></div>
+<div class="rail"><div class="rail-title">Workspace</div><p>Sessions</p>${options.railBottom ?? '<div class="rail-bottom">Self-hosted coding agent</div>'}</div>
 </aside>
 <main id="main">
 <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Sessions</div>
-<section class="welcome" aria-labelledby="title">
-<div class="mark" aria-hidden="true">A<span>.</span></div>
-<p class="eyebrow">YOUR SHARED CODING WORKSPACE</p>
-<h1 id="title">Sessions</h1>
-<p class="description">A shared place to work with coding agents and return to what happened.</p>
-<a class="sign-in" href="/auth/github"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02A9.6 9.6 0 0 1 12 6.99c.85 0 1.7.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.86v2.59c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>Sign in with GitHub</a>
-<p class="hint">Sign in to access this workspace.</p>
-</section>
+${main}
 <footer>Archon-Lite <span aria-hidden="true">·</span> Private workspace</footer>
 </main>
 </div>
 </body>
 </html>`;
+}
+
+const signInLink = `<a class="sign-in" href="/auth/github">${githubMark}Sign in with GitHub</a>`;
+
+const signedOutPage = layout(`<section class="welcome" aria-labelledby="title">
+<div class="mark" aria-hidden="true">A<span>.</span></div>
+<p class="eyebrow">YOUR SHARED CODING WORKSPACE</p>
+<h1 id="title">Sessions</h1>
+<p class="description">A shared place to work with coding agents and return to what happened.</p>
+${signInLink}
+<p class="hint">Sign in to access this workspace.</p>
+</section>`);
+
+const notAdmittedPage = layout(`<section class="welcome" aria-labelledby="title">
+<h1 id="title">Not admitted</h1>
+</section>`);
+
+const signInFailedPage = layout(`<section class="welcome" aria-labelledby="title">
+<h1 id="title">Sign-in did not complete</h1>
+<p class="description">GitHub did not confirm a sign-in. You can try again.</p>
+${signInLink}
+</section>`);
+
+function devicePage(userCode: string, verificationUri: string, refreshSeconds: number): string {
+  return layout(`<section class="welcome" aria-labelledby="title">
+<h1 id="title">Confirm on GitHub</h1>
+<p class="description">Open GitHub and enter this code to sign in.</p>
+<p><code class="user-code">${escape(userCode)}</code></p>
+<a class="sign-in" href="${escape(verificationUri)}" target="_blank" rel="noopener noreferrer">${githubMark}Open GitHub</a>
+<p class="hint">This page checks GitHub every few seconds and continues after you approve.</p>
+</section>`, { head: `<meta http-equiv="refresh" content="${refreshSeconds}">\n` });
+}
+
+function signedInPage(member: Member, signOutToken: string): string {
+  const login = escape(member.login ?? String(member.githubId));
+  const avatar = `https://avatars.githubusercontent.com/u/${member.githubId}?s=64&amp;v=4`;
+  const account = `<details class="account">
+<summary><img src="${avatar}" alt="" width="28" height="28"><span>${login}</span></summary>
+<div class="menu"><p>Signed in as <strong>${login}</strong></p>
+<form method="post" action="/auth/sign-out"><input type="hidden" name="csrf" value="${escape(signOutToken)}"><button type="submit">Sign out</button></form></div>
+</details>`;
+  return layout(`<section class="welcome" aria-labelledby="title">
+<p class="eyebrow">YOUR SHARED CODING WORKSPACE</p>
+<h1 id="title">Sessions</h1>
+<p class="description">Signed in as <strong>${login}</strong>. No sessions yet.</p>
+</section>`, { railBottom: account });
+}
 
 const css = `:root{color-scheme:light dark;--bg:#f8f9fb;--panel:#fff;--rail:#f0f2f5;--text:#1d2430;--muted:#515e71;--border:#dce1e8;--accent:#2563eb;--button:#202a3a;--button-text:#fff}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}a{color:inherit}.shell{display:flex;min-height:100vh}.sidebar{width:240px;flex:0 0 240px;background:var(--rail);border-right:1px solid var(--border)}.sign-in:focus-visible,.skip:focus-visible{outline:3px solid var(--accent);outline-offset:3px}.toggle{font-size:20px}.brand{font-weight:700;letter-spacing:-.025em}.brand span{color:var(--muted);font-weight:500}.rail{padding:20px 18px;display:flex;flex-direction:column;min-height:calc(100vh - 64px)}.rail-title{font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.08em}.rail p{margin:8px 0;padding:8px 10px;border-radius:6px;background:var(--panel);font-weight:600}.rail-bottom{margin-top:auto;color:var(--muted);font-size:12px}main{min-width:0;flex:1;display:flex;flex-direction:column;padding:0 34px}.breadcrumb{height:64px;display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--border);color:var(--muted);font-size:13px}.welcome{margin:auto;max-width:520px;text-align:center;padding:48px 0}.mark{display:flex;align-items:center;justify-content:center;width:60px;height:60px;margin:0 auto 28px;border:1px solid var(--border);border-radius:16px;background:var(--panel);font:700 30px/1 ui-monospace,monospace;letter-spacing:-.15em}.mark span{display:inline;color:var(--accent)}.eyebrow{color:var(--muted);font-size:11px;font-weight:700;letter-spacing:.13em}h1{font-size:38px;line-height:1.15;margin:12px 0 18px;letter-spacing:-.035em}.description{margin:0 auto 30px;color:var(--muted);max-width:350px}.sign-in{display:inline-flex;align-items:center;justify-content:center;gap:10px;padding:11px 18px;background:var(--button);color:var(--button-text);border-radius:8px;font-weight:650;text-decoration:none}.sign-in:hover{filter:brightness(1.18)}.sign-in svg{width:20px;height:20px;fill:currentColor}.hint{margin-top:14px;color:var(--muted);font-size:13px}footer{text-align:center;color:var(--muted);font-size:12px;padding:18px 0}.skip{position:absolute;left:12px;top:-60px;z-index:1;padding:8px;background:var(--panel)}.skip:focus{top:8px}
 .sidebar-toggle{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.sidebar-label{list-style:none;display:flex;gap:12px;align-items:center;height:64px;padding:0 20px;cursor:pointer;white-space:nowrap}.sidebar-toggle:focus-visible+.sidebar-label{outline:3px solid var(--accent);outline-offset:-3px}.sidebar-toggle:checked~.rail{display:none}.sidebar-toggle:checked~.sidebar-label .brand{display:none}.sidebar:has(.sidebar-toggle:checked){width:62px;flex-basis:62px}
 @media (max-width:650px){.shell{flex-direction:column}.sidebar{width:auto;flex-basis:auto;border-right:0}.sidebar .brand{display:none}.sidebar-label{height:56px}.rail{display:none;min-height:0}.sidebar-toggle:checked~.rail{display:flex;position:static;width:auto;padding:12px 18px;border-bottom:1px solid var(--border)}.rail-bottom{margin-top:12px}.sidebar:has(.sidebar-toggle:checked){width:auto;flex-basis:auto}main{padding:0 18px}h1{font-size:32px}.welcome{padding:36px 0}}
-@media (prefers-color-scheme: dark){:root{--bg:#161a20;--panel:#202630;--rail:#11151b;--text:#eef2f8;--muted:#a6b2c3;--border:#303a49;--accent:#80aaff;--button:#e5ebf5;--button-text:#172031}}`;
+@media (prefers-color-scheme: dark){:root{--bg:#161a20;--panel:#202630;--rail:#11151b;--text:#eef2f8;--muted:#a6b2c3;--border:#303a49;--accent:#80aaff;--button:#e5ebf5;--button-text:#172031}}
+.account{margin-top:auto;position:relative}.account summary{display:flex;gap:10px;align-items:center;padding:8px 10px;border-radius:6px;cursor:pointer;list-style:none;font-weight:600}.account summary::-webkit-details-marker{display:none}.account summary:hover,.account[open] summary{background:var(--panel)}.account summary:focus-visible,.account button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}.account img{border-radius:50%;background:var(--border)}.menu{position:absolute;bottom:calc(100% + 6px);left:0;right:0;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--panel)}.menu p{margin:0 0 8px;padding:0;background:none;font-weight:400;font-size:13px;color:var(--muted)}.menu strong{color:var(--text)}.menu button{width:100%;padding:8px 10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit;font-weight:600;cursor:pointer}.menu button:hover{background:var(--rail)}.user-code{display:inline-block;margin:0 0 24px;padding:10px 16px;border:1px solid var(--border);border-radius:8px;background:var(--panel);font:700 26px/1.2 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:.12em}`;
 
-function send(response: ServerResponse, status: number, body: string, type = 'text/plain; charset=utf-8') {
-  response.writeHead(status, { ...headers, 'Content-Type': type });
+function send(response: ServerResponse, status: number, body: string, type = 'text/plain; charset=utf-8', cookies: string[] = []) {
+  response.writeHead(status, { ...headers, 'Content-Type': type, ...(cookies.length ? { 'Set-Cookie': cookies } : {}) });
   response.end(body);
 }
 
-export function handleWebRequest(request: IncomingMessage, response: ServerResponse): void {
-  if (request.method !== 'GET' && request.method !== 'HEAD') {
-    response.setHeader('Allow', 'GET, HEAD');
-    send(response, 405, 'Method not allowed');
-    return;
+function html(response: ServerResponse, status: number, body: string, cookies: string[] = []) {
+  send(response, status, body, 'text/html; charset=utf-8', cookies);
+}
+
+function redirect(response: ServerResponse, location: string, cookies: string[] = []) {
+  response.writeHead(303, { ...headers, Location: location, ...(cookies.length ? { 'Set-Cookie': cookies } : {}) });
+  response.end();
+}
+
+function setCookie(name: string, value: string, maxAge: number): string {
+  return `${name}=${value}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+}
+
+function clearCookie(name: string): string {
+  return setCookie(name, '', 0);
+}
+
+function readCookie(request: IncomingMessage, name: string): string | undefined {
+  for (const part of (request.headers.cookie ?? '').split(';')) {
+    const index = part.indexOf('=');
+    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim() || undefined;
   }
-  const path = (request.url ?? '').split('?')[0];
-  if (path === '/') {
-    send(response, 200, page, 'text/html; charset=utf-8');
+  return undefined;
+}
+
+async function readForm(request: IncomingMessage, limit = 2048): Promise<URLSearchParams | null> {
+  if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers['content-type'] ?? '')) return null;
+  let body = '';
+  for await (const chunk of request) {
+    body += String(chunk);
+    if (body.length > limit) return null;
+  }
+  return new URLSearchParams(body);
+}
+
+/** Rejects requests started by another site: browsers mark them in Sec-Fetch-Site and Origin. */
+function sameOrigin(request: IncomingMessage): boolean {
+  const site = request.headers['sec-fetch-site'];
+  if (site !== undefined && site !== 'same-origin') return false;
+  const origin = request.headers.origin;
+  if (origin === undefined || origin === 'null') return true;
+  try {
+    return new URL(origin).host === request.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+type IdentityProvider = () => Identity | null;
+
+async function route(request: IncomingMessage, response: ServerResponse, identity: IdentityProvider, path: string): Promise<void> {
+  if (path === '/auth/sign-out') {
+    const service = identity();
+    const token = readCookie(request, sessionCookie);
+    const form = await readForm(request);
+    if (!service || !token || !sameOrigin(request) || !form || !(await service.signOut(token, form.get('csrf') ?? ''))) {
+      send(response, 403, 'Forbidden');
+      return;
+    }
+    redirect(response, '/', [clearCookie(sessionCookie)]);
+  } else if (path === '/') {
+    const token = readCookie(request, sessionCookie);
+    const service = token ? identity() : null;
+    const member = token && service ? await service.authenticate(token) : null;
+    if (member && token && service) html(response, 200, signedInPage(member, service.signOutToken(token)));
+    else html(response, 200, signedOutPage, token ? [clearCookie(sessionCookie)] : []);
+  } else if (path === '/auth/github') {
+    const service = identity();
+    if (!service) {
+      html(response, 503, signInFailedPage);
+      return;
+    }
+    const started = await service.beginSignIn();
+    redirect(response, '/auth/github/device', [setCookie(signInCookie, started.browserToken, started.maxAge)]);
+  } else if (path === '/auth/github/device') {
+    const token = readCookie(request, signInCookie);
+    const service = identity();
+    const progress = token && service ? await service.continueSignIn(token) : { status: 'failed' as const };
+    switch (progress.status) {
+      case 'pending':
+        html(response, 200, devicePage(progress.userCode, progress.verificationUri, progress.refreshSeconds));
+        break;
+      case 'signed-in':
+        redirect(response, '/', [clearCookie(signInCookie), setCookie(sessionCookie, progress.sessionToken, progress.maxAge)]);
+        break;
+      case 'not-admitted':
+        redirect(response, '/not-admitted', [clearCookie(signInCookie)]);
+        break;
+      case 'failed':
+        html(response, 200, signInFailedPage, token ? [clearCookie(signInCookie)] : []);
+    }
+  } else if (path === '/not-admitted') {
+    html(response, 200, notAdmittedPage);
   } else if (path === '/assets/site.css') {
     send(response, 200, css, 'text/css; charset=utf-8');
   } else if (path === '/health') {
@@ -69,3 +205,37 @@ export function handleWebRequest(request: IncomingMessage, response: ServerRespo
     send(response, 404, 'Not found');
   }
 }
+
+/** Web's request handler. Identity is resolved only when a request needs it. */
+export function createWebHandler(identity: IdentityProvider) {
+  return (request: IncomingMessage, response: ServerResponse): void => {
+    const path = (request.url ?? '').split('?')[0] ?? '';
+    const allowed = path === '/auth/sign-out' ? ['POST'] : ['GET', 'HEAD'];
+    if (!allowed.includes(request.method ?? '')) {
+      response.setHeader('Allow', allowed.join(', '));
+      send(response, 405, 'Method not allowed');
+      return;
+    }
+    route(request, response, identity, path).catch(() => {
+      console.error('Archon-Lite request failed');
+      if (!response.headersSent) send(response, 503, 'Service unavailable');
+      else response.destroy();
+    });
+  };
+}
+
+let configured: Identity | null | undefined;
+
+function environmentIdentity(): Identity | null {
+  if (configured === undefined) {
+    try {
+      configured = identityFromEnvironment(process.env);
+    } catch (error) {
+      console.error(`Identity is not configured: ${error instanceof Error ? error.message : 'unknown error'}`);
+      configured = null;
+    }
+  }
+  return configured;
+}
+
+export const handleWebRequest = createWebHandler(environmentIdentity);

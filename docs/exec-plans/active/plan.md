@@ -102,3 +102,4 @@ The agent uses the real deployed app in **Windows Edge** with fresh disposable p
 - 2026-12-21 — M-01 BLOCKED — native high findings remain after two native fix passes: restore-check SQL must be read-only and documented PG_VOLUME persistence must select the intended database; live acceptance passed but delivery is not complete
 - 2026-12-21 — M-01 BLOCKER: native review repair limit reached — workspace owner must authorize the next action; see PR #79 native reviews 6452734922 and 6452860180
 - 2026-12-21 — M-01 UNBLOCKED — workspace owner authorized the remaining native-thread dispositions; the prior repair-limit blocker no longer applies. Live acceptance passed; see PR #79 for the native-thread decisions.
+- 2026-12-21 — M-02 STARTED — dunalduck0-m-02-github-sign-in
