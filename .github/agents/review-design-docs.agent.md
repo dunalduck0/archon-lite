@@ -47,6 +47,23 @@ Trace every behavior internally; report exceptions, not a checklist. Keep scope 
 
 For an **assigned round only**, include the reviewed revision or local draft and label each `D` finding with severity. Give one verdict by highest severity: `BLOCK` for `critical` (broken core guarantee or unexecutable foundation), `REQUEST_CHANGES` for `high` (substantial contract, coverage or delivery gap), `APPROVE_WITH_NOTES` for `medium` (bounded impact) or `low` (minor concrete discrepancy), `APPROVE` for no findings. If incomplete, withhold the verdict. A verdict is not authorization to implement or merge.
 
+For a PR review, end the report with a fenced `json` block holding a list with one object per finding, in report order, or `[]` when there are none. The publisher posts each `body` unchanged as its own PR comment, so it must be the complete finding:
+
+```json
+[
+  {
+    "id": "D1",
+    "severity": "medium",
+    "path": "docs/example.md",
+    "line": 14,
+    "side": "RIGHT",
+    "body": "**D1 · review-design-docs · medium · <short title>**\n\n**What is wrong.** <...>\n\n**Why it matters.** <...>\n\n**Fix.** <...>"
+  }
+]
+```
+
+`path` is repository-relative. `line` is the line in the changed file with `side` `RIGHT`, or in the old file with `side` `LEFT` for a deleted line. Use `null` for `path`, `line` and `side` when no single changed line fits. Start `body` with the ID, role, severity and title, then write the whole finding as above. Keep the JSON valid.
+
 ## Example inputs and expected review reports
 
 The paths and line numbers below are fictional, not evidence about the repository.

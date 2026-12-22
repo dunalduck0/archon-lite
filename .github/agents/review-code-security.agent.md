@@ -149,3 +149,20 @@ Each finding is posted as its own PR comment, read by someone who has not seen t
 - **Checks run:** <exact read-only commands and outcomes, or "none">
 - **Caveats / gaps:** <snapshot mismatches, unrunnable checks, or "none">
 ```
+
+End the report with a fenced `json` block holding a list with one object per finding, in report order, or `[]` when there are none. The publisher posts each `body` unchanged as its own PR comment, so it must be the complete finding:
+
+```json
+[
+  {
+    "id": "S1",
+    "severity": "medium",
+    "path": "docs/example.md",
+    "line": 14,
+    "side": "RIGHT",
+    "body": "**S1 · review-code-security · medium · <short title>**\n\n**What is wrong.** <...>\n\n**Why it matters.** <...>\n\n**Fix.** <...>"
+  }
+]
+```
+
+`path` is repository-relative. `line` is the line in the changed file with `side` `RIGHT`, or in the old file with `side` `LEFT` for a deleted line. Use `null` for `path`, `line` and `side` when no single changed line fits. Start `body` with the ID, role, severity and title, then write the whole finding as above. Keep the JSON valid.
