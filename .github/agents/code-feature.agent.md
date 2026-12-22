@@ -74,7 +74,7 @@ After initial verification of a substantive implementation (including tests and 
 
 Follow `docs/pr-workflow.md` with `review-code-quality` and `review-code-security`. Provide the milestone, relevant design, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Deferred items:** log every item deferred in this milestone, by you or the user, as an issue as the PR workflow describes, before `DONE`. If the milestone's `Work` names a deferred issue, the PR closes it with `Closes #N`.
+- **Deferred items:** log every item deferred in this milestone, by you or the user, as a redacted issue as the PR workflow describes: known ones before `DONE`, later ones before you resolve their threads or hand off. If the milestone resolves a deferred issue, the PR closes it with `Closes #N`.
 - **Last milestone of the release:** deploy the reviewed candidate and run the whole release test, plus the earlier releases' interactions the plan says must keep passing. Interactions that need the user's GitHub sign-in come last, as described under **Run live checks**. Every predefined interaction must pass. Record each interaction's redacted result.
 - Only after confirming scope, all `Done when` checks, the posted review round, green CI on the reviewed SHA and the live checks, append once: `- YYYY-MM-DD — M-XX DONE — CI: <job and URL> — live: <redacted outcome> — notes: <reviewed SHA, PR and decisions>`. For the last milestone also append `- YYYY-MM-DD — Release N test passed — <interactions and environment>`. Do not change the roadmap; `plan-feature` marks the release done when it reopens the roadmap. Commit bookkeeping alone, through the same PR lifecycle. Never include unreviewed changes.
 

@@ -69,16 +69,18 @@ The owning session or its authorized automation publishes on behalf of the read-
 
 ### Log every deferred item as an issue
 
-Every problem left for later gets a GitHub issue before the PR is handed off or merged: each valid review finding, local or native, that is not fixed, and anything the user decides to defer. Findings about the same problem share one issue. Label it `deferred-by-user` when the user decided, otherwise `deferred-by-agent`, so the user's decisions stand out when prioritizing. Create a missing label. If an open deferred issue already covers the problem, add the findings to it instead of opening another.
+Every problem left for later gets a GitHub issue before the PR is handed off or merged: each non-blocking review finding, local or native, left unfixed, and anything the user decides to defer. A `critical` or `high` finding stays a blocker unless the user defers it. Findings about the same problem share one issue. Label it `deferred-by-user` when the user decided, otherwise `deferred-by-agent`, so the user's decisions stand out when prioritizing. Create a missing label. If an open deferred issue already covers the problem, add the findings to it instead of opening another.
 
 Make each issue complete enough to act on without reading the PR:
 
 - **Source:** who deferred it, and from which milestone and PR, for example "Deferred by the user from the M-02 review of #82."
 - **Problem:** what is wrong, with its evidence and impact.
-- **Proposed fix (not implemented):** what would fix it, and any attempt that was reverted.
-- **Review findings deferred:** a table with one row per finding: reviewer (role and round, such as `review-code-security` (local round 2), or Copilot code review (native)), severity (`critical`, `high`, `medium` or `low`, as the reviewer gave it or as the working session classified a native finding), the finding title linked to its thread, and the commit where it was first raised. Add a note on any finding the author disputed.
+- **Proposed fix (not implemented):** what would fix it, and the commit of any attempt that was reverted.
+- **Review findings deferred:** a table with one row per finding: reviewer (role and round, such as `review-code-security` (local round 2), or Copilot code review (native)), severity (`critical`, `high`, `medium` or `low`, as the reviewer gave it or as the working session classified a native finding), the finding title linked to its thread (or the review URL and finding ID for a body-only finding), and the commit where it was first raised. Add a note on any finding the author disputed.
 
-Link the issue in the thread's deferral reply. A later PR that fixes it closes it with `Closes #N`. `plan-feature` goes through every open deferred issue when it plans the next release.
+Issues can be public. Never put secrets, tokens, callback URLs or codes, cookies, environment values, key material, or raw page or SSH output in them. Describe a security problem by the broken control and its impact, without a ready-to-use exploit.
+
+Link the issue in the deferral reply. A later PR that fixes it closes it with `Closes #N`. `plan-feature` goes through every open deferred issue when it plans the next release.
 
 ## Native review
 
