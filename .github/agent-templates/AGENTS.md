@@ -12,6 +12,8 @@
 
 The `DESIGN` and `LIFECYCLE` paths are fixed and must not be renamed, moved, split or redirected. For `PLAN`, only the `plan.md` entry point and the `docs/exec-plans/active/` folder are fixed.
 
+The design approval revision hashes the sorted `docs/design-docs/*.md` inputs. For each relative path, hash its UTF-8 bytes, a NUL byte, the file bytes and a final NUL byte.
+
 ## Layout
 
 <!-- The repository's folders and what each one holds. Only `code-feature` maintains this section: it updates it to match the folders before publishing each milestone. No other agent edits it. -->

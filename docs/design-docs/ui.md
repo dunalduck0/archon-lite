@@ -91,7 +91,7 @@ Markdown in the conversation follows the same link and script restrictions, but 
 
 ## 8. Rendering safety
 
-These rules apply design invariant INV-1 to the browser.
+These rules apply INV-1 admission and INV-8 redaction boundaries at the browser.
 
 - Only admitted members can list or open artifacts. Web checks admission on every page, file request and live update.
 - Serve only session artifacts authorized through the admitted shared workspace. Relative artifact references resolve within the owning SDK session and are mapped to stable names in the session tree before Web serves them. A file-path escape or non-artifact target returns "not found".

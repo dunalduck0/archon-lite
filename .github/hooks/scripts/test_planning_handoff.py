@@ -95,6 +95,50 @@ class PlanningHandoffTest(unittest.TestCase):
         )
         self.assertEqual(result["decision"], "block")
 
+    def test_invocation_id_and_stop_retry_preserve_the_author_write(self):
+        events = [
+            {"type": "user.message", "data": {"agentId": "planner-1"}},
+            {
+                "type": "tool.execution_complete",
+                "data": {
+                    "success": True,
+                    "agentId": "planner-1",
+                    "fileEdits": [
+                        {
+                            "kind": "edit",
+                            "path": "docs/exec-plans/active/plan.md",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "assistant.message",
+                "data": {"agentId": "planner-1", "content": "Wrote plan."},
+            },
+            {
+                "type": "user.message",
+                "data": {"agentId": "reviewer-1", "content": "Try again."},
+            },
+            {
+                "type": "assistant.message",
+                "data": {"agentId": "reviewer-1", "content": "Done."},
+            },
+        ]
+        self.log.write_text(
+            "\n".join(map(json.dumps, events)),
+            encoding="utf-8",
+        )
+        result = evaluate_hook(
+            {
+                "cwd": str(self.root),
+                "agent_id": "planner-1",
+                "stop_hook_active": True,
+                "transcript_path": str(self.log),
+            },
+            "plan-feature",
+        )
+        self.assertEqual(result, {})
+
     def test_other_agents_are_not_checked(self):
         self.assertEqual(self.check("review-code-quality", "Done."), {})
 

@@ -43,15 +43,15 @@ export function readPlanHistory(base: string, cwd = process.cwd()): string | nul
     encoding: 'utf8',
   }).trim().split(/\r?\n/).filter(Boolean);
   for (const commit of commits) {
-    try {
-      return execFileSync('git', ['cat-file', 'blob', `${commit}:${plan}`], {
-        cwd,
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-    } catch {
-      // A deletion touches the path but has no readable blob.
-    }
+    const entry = execFileSync('git', ['ls-tree', commit, '--', plan], {
+      cwd,
+      encoding: 'utf8',
+    }).trim();
+    if (!entry) continue;
+    return execFileSync('git', ['cat-file', 'blob', `${commit}:${plan}`], {
+      cwd,
+      encoding: 'utf8',
+    });
   }
   return null;
 }

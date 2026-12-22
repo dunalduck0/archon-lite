@@ -22,6 +22,14 @@ class PostedReviewTest(unittest.TestCase):
         self.run.side_effect = None
         self.run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(pr))
 
+    def review(self, head, *, body=None, author="author"):
+        return {
+            "state": "COMMENTED",
+            "commit": {"oid": head},
+            "author": {"login": author},
+            "body": body or f"Local review — Round 1\nHead: {head}",
+        }
+
     def check(self, status="completed"):
         response = (
             "Done.\n```implementation-handoff-json\n"
@@ -35,19 +43,25 @@ class PostedReviewTest(unittest.TestCase):
 
     def test_completed_requires_a_comment_review_on_an_open_pr(self):
         head = "a" * 40
-        self.respond({"number": 7, "state": "OPEN", "headRefOid": head, "reviews": []})
+        pr = {
+            "number": 7,
+            "state": "OPEN",
+            "headRefOid": head,
+            "author": {"login": "author"},
+        }
+        self.respond({**pr, "reviews": []})
         self.assertEqual(self.check()["decision"], "block")
-        self.respond({"number": 7, "state": "OPEN", "headRefOid": head,
-                      "reviews": [{"state": "COMMENTED",
-                                   "commit": {"oid": "b" * 40}}]})
+        self.respond({**pr, "reviews": [self.review("b" * 40)]})
         self.assertEqual(self.check()["decision"], "block")
-        self.respond({"number": 7, "state": "OPEN", "headRefOid": head,
-                      "reviews": [{"state": "COMMENTED",
-                                   "commit": {"oid": head}}]})
+        self.respond({**pr, "reviews": [self.review(head, body="thread reply")]})
+        self.assertEqual(self.check()["decision"], "block")
+        self.respond({**pr, "reviews": [self.review(head, author="outsider")]})
+        self.assertEqual(self.check()["decision"], "block")
+        self.respond({**pr, "reviews": [self.review(head)]})
         self.assertEqual(self.check(), {})
-        self.respond({"number": 7, "state": "CLOSED", "headRefOid": head,
-                      "reviews": [{"state": "COMMENTED",
-                                   "commit": {"oid": head}}]})
+        self.respond({**pr, "state": "MERGED", "reviews": [self.review(head)]})
+        self.assertEqual(self.check(), {})
+        self.respond({**pr, "state": "CLOSED", "reviews": [self.review(head)]})
         self.assertEqual(self.check()["decision"], "block")
 
     def test_gh_failure_blocks(self):
@@ -57,9 +71,76 @@ class PostedReviewTest(unittest.TestCase):
         self.assertEqual(self.check()["decision"], "block")
 
     def test_blocked_status_does_not_require_a_review(self):
-        self.respond({"number": 7, "state": "OPEN", "reviews": []})
+        self.run.side_effect = AssertionError("gh should not run")
         self.assertEqual(self.check("blocked"), {})
         self.assertEqual(self.check("needs_approved_plan"), {})
+
+    def test_only_the_final_terminal_handoff_selects_the_status(self):
+        blocked = (
+            "```implementation-handoff-json\n"
+            '{"status": "blocked"}\n'
+            "```\n"
+        )
+        completed = (
+            "```implementation-handoff-json\n"
+            '{"status": "completed"}\n'
+            "```\n"
+        )
+        self.run.side_effect = subprocess.CalledProcessError(1, "gh")
+        self.assertEqual(
+            hook.evaluate_hook(
+                {"cwd": str(self.root),
+                 "last_assistant_message": blocked + completed},
+                agent="code-feature",
+            )["decision"],
+            "block",
+        )
+        self.assertEqual(
+            hook.evaluate_hook(
+                {"cwd": str(self.root),
+                 "last_assistant_message": completed + "trailing text"},
+                agent="code-feature",
+            )["decision"],
+            "block",
+        )
+
+    def test_transcript_content_is_scoped_to_the_author(self):
+        log = self.root / "events.jsonl"
+        events = [
+            {
+                "type": "assistant.message",
+                "data": {
+                    "agent_id": "code-1",
+                    "content": [
+                        {"type": "text", "text": (
+                            "```implementation-handoff-json\n"
+                            '{"status": "blocked"}\n'
+                            "```"
+                        )},
+                    ],
+                },
+            },
+            {
+                "type": "assistant.message",
+                "data": {
+                    "agent_id": "review-1",
+                    "content": "Done.",
+                },
+            },
+        ]
+        log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+        self.run.side_effect = AssertionError("gh should not run")
+        self.assertEqual(
+            hook.evaluate_hook(
+                {
+                    "cwd": str(self.root),
+                    "agent_id": "code-1",
+                    "transcript_path": str(log),
+                },
+                agent="code-feature",
+            ),
+            {},
+        )
 
     def test_other_agents_are_not_checked(self):
         self.assertEqual(hook.evaluate_hook({}, agent="plan-feature"), {})

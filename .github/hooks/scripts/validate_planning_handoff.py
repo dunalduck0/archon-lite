@@ -63,42 +63,94 @@ def _events(path_value: Any) -> list[dict[str, Any]]:
     return events
 
 
-def _final_message(
-    payload: dict[str, Any],
-    events: list[dict[str, Any]],
-    target: str,
-) -> str:
-    for key in ("last_assistant_message", "response"):
-        if isinstance(payload.get(key), str):
-            return payload[key]
-    for event in reversed(events):
-        event_target = _event_target(event)
-        if event_target is not None and event_target != target:
-            continue
-        if event.get("type") == "assistant.message" and isinstance(
-            data := event.get("data"), dict
-        ) and isinstance(data.get("content"), str):
-            return data["content"]
+def _text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts = []
+        for part in value:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                text = part.get("text") or part.get("content")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
     return ""
 
 
-def _attempt(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _final_message(
+    payload: dict[str, Any],
+    events: list[dict[str, Any]],
+) -> str:
+    for key in ("last_assistant_message", "response"):
+        if content := _text(payload.get(key)):
+            return content
+    for event in reversed(events):
+        if event.get("type") == "assistant.message" and isinstance(
+            data := event.get("data"), dict
+        ) and (content := _text(data.get("content"))):
+            return content
+    return ""
+
+
+def _attempt(
+    events: list[dict[str, Any]],
+    stop_hook_active: bool = False,
+) -> list[dict[str, Any]]:
+    if stop_hook_active:
+        return events
     for i in range(len(events) - 1, -1, -1):
         if events[i].get("type") == "user.message":
             return events[i:]
     return events
 
 
-def _event_target(event: dict[str, Any]) -> str | None:
+def _event_identities(event: dict[str, Any]) -> set[str]:
+    identities: set[str] = set()
     data = event.get("data")
-    if not isinstance(data, dict):
-        return None
-    for source in (event, data):
-        for key in ("agent_name", "agentName", "agent_type", "agentType"):
+    for source in (event, data if isinstance(data, dict) else {}):
+        for key in (
+            "agent_name",
+            "agentName",
+            "agent_type",
+            "agentType",
+            "agent_id",
+            "agentId",
+        ):
             value = source.get(key)
             if isinstance(value, str):
-                return value
-    return None
+                identities.add(value)
+    return identities
+
+
+def _expected_identities(payload: dict[str, Any], target: str) -> set[str]:
+    identities = {target}
+    for key in (
+        "agent_name",
+        "agentName",
+        "agent_type",
+        "agentType",
+        "agent_id",
+        "agentId",
+    ):
+        value = payload.get(key)
+        if isinstance(value, str):
+            identities.add(value)
+    return identities
+
+
+def _scoped_events(
+    payload: dict[str, Any],
+    target: str,
+    events: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    expected = _expected_identities(payload, target)
+    return [
+        event
+        for event in events
+        if not (identities := _event_identities(event)) or identities & expected
+    ]
 
 
 def _path_matches(root: Path, path_value: str, artifacts: tuple[str, ...]) -> bool:
@@ -119,17 +171,14 @@ def _path_matches(root: Path, path_value: str, artifacts: tuple[str, ...]) -> bo
 
 def _wrote_expected(
     root: Path,
-    target: str,
     events: list[dict[str, Any]],
     artifacts: tuple[str, ...],
+    stop_hook_active: bool,
 ) -> bool:
-    attempt = _attempt(events)
+    attempt = _attempt(events, stop_hook_active)
     for event in attempt:
         data = event.get("data")
         if not isinstance(data, dict):
-            continue
-        event_target = _event_target(event)
-        if event_target is not None and event_target != target:
             continue
         edits = data.get("fileEdits") or []
         if event.get("type") == "tool.execution_complete":
@@ -145,13 +194,13 @@ def _wrote_expected(
     return False
 
 
-def _edited_any(target: str, events: list[dict[str, Any]]) -> bool:
-    for event in _attempt(events):
+def _edited_any(
+    events: list[dict[str, Any]],
+    stop_hook_active: bool,
+) -> bool:
+    for event in _attempt(events, stop_hook_active):
         data = event.get("data")
         if not isinstance(data, dict):
-            continue
-        event_target = _event_target(event)
-        if event_target is not None and event_target != target:
             continue
         if (
             event.get("type") == "tool.execution_complete"
@@ -174,19 +223,26 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
     if target not in TARGETS:
         return {}
     events = _events(payload.get("transcriptPath") or payload.get("transcript_path"))
-    message = _final_message(payload, events, target)
+    scoped_events = _scoped_events(payload, target, events)
+    message = _final_message(payload, scoped_events)
     raw_lines = [line.rstrip("\r") for line in message.splitlines()]
     while raw_lines and not raw_lines[-1]:
         raw_lines.pop()
     root = Path(_clean(str(payload.get("cwd") or "."))).resolve()
+    stop_hook_active = payload.get("stop_hook_active") is True
     if raw_lines and raw_lines[-1] == TARGETS[target]["no_write"]:
-        if not _edited_any(target, events):
+        if not _edited_any(scoped_events, stop_hook_active):
             return {}
         return {
             "decision": "block",
             "reason": f"{target} edited files but declared no write.",
         }
-    if _wrote_expected(root, target, events, TARGETS[target]["artifacts"]):
+    if _wrote_expected(
+        root,
+        scoped_events,
+        TARGETS[target]["artifacts"],
+        stop_hook_active,
+    ):
         return {}
     return {
         "decision": "block",

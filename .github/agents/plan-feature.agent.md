@@ -6,7 +6,6 @@ tools:
   - edit
   - search
   - execute
-  - agent
 target: github-copilot
 model: gpt-6.3-astra
 hooks:
@@ -108,7 +107,7 @@ After writing, even for a draft with open blockers, end with this fenced block. 
     "feature_plans": []
   },
   "design_approval": {
-    "revision": "sha256:<digest of the saved DESIGN bytes>",
+    "revision": "sha256:<digest of the approved design manifest>",
     "source": "user-approved"
   },
   "contracts": ["Web"],

@@ -32,27 +32,94 @@ def _events(path_value: Any) -> list[dict[str, Any]]:
     return events
 
 
-def _message(payload: dict[str, Any]) -> str:
+def _text(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts = []
+        for part in value:
+            if isinstance(part, str):
+                parts.append(part)
+            elif isinstance(part, dict):
+                text = part.get("text") or part.get("content")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return ""
+
+
+def _event_identities(event: dict[str, Any]) -> set[str]:
+    identities: set[str] = set()
+    data = event.get("data")
+    for source in (event, data if isinstance(data, dict) else {}):
+        for key in (
+            "agent_name",
+            "agentName",
+            "agent_type",
+            "agentType",
+            "agent_id",
+            "agentId",
+        ):
+            value = source.get(key)
+            if isinstance(value, str):
+                identities.add(value)
+    return identities
+
+
+def _expected_identities(payload: dict[str, Any], target: str) -> set[str]:
+    identities = {target}
+    for key in (
+        "agent_name",
+        "agentName",
+        "agent_type",
+        "agentType",
+        "agent_id",
+        "agentId",
+    ):
+        value = payload.get(key)
+        if isinstance(value, str):
+            identities.add(value)
+    return identities
+
+
+def _current_events(
+    payload: dict[str, Any],
+    events: list[dict[str, Any]],
+    target: str,
+) -> list[dict[str, Any]]:
+    expected = _expected_identities(payload, target)
+    scoped = [
+        event
+        for event in events
+        if not (identities := _event_identities(event)) or identities & expected
+    ]
+    return scoped
+
+
+def _message(
+    payload: dict[str, Any],
+    events: list[dict[str, Any]],
+) -> str:
     for key in ("last_assistant_message", "response"):
-        if isinstance(payload.get(key), str):
-            return payload[key]
-    events = _events(payload.get("transcriptPath") or payload.get("transcript_path"))
+        if content := _text(payload.get(key)):
+            return content
     for event in reversed(events):
         if event.get("type") == "assistant.message" and isinstance(
             data := event.get("data"), dict
-        ) and isinstance(data.get("content"), str):
-            return data["content"]
+        ) and (content := _text(data.get("content"))):
+            return content
     return ""
 
 
 def _handoff_status(message: str) -> str | None:
-    match = re.search(
+    matches = list(re.finditer(
         r"```implementation-handoff-json\s+(\{.*?\})\s+```",
         message,
         flags=re.DOTALL,
-    )
-    if match is None:
+    ))
+    if not matches or message[matches[-1].end():].strip():
         return None
+    match = matches[-1]
     try:
         handoff = json.loads(match.group(1))
     except json.JSONDecodeError:
@@ -68,7 +135,7 @@ def _handoff_status(message: str) -> str | None:
 def _posted_comment_review(cwd: Path) -> str | None:
     try:
         result = subprocess.run(
-            ["gh", "pr", "view", "--json", "number,state,headRefOid,reviews"],
+            ["gh", "pr", "view", "--json", "number,state,headRefOid,author,reviews"],
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -81,21 +148,36 @@ def _posted_comment_review(cwd: Path) -> str | None:
         pr = json.loads(result.stdout)
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
         return f"Cannot verify posted PR reviews with gh ({exc}). {POLICY_HINT}"
-    if not isinstance(pr, dict) or pr.get("state") != "OPEN":
-        return f"No open PR for this branch. {POLICY_HINT}"
+    if not isinstance(pr, dict) or pr.get("state") not in {"OPEN", "MERGED"}:
+        return f"No verified open or merged PR for this branch. {POLICY_HINT}"
     head = pr.get("headRefOid")
     if not isinstance(head, str) or not head:
         return f"PR #{pr.get('number')} has no verifiable head SHA. {POLICY_HINT}"
     reviews = pr.get("reviews")
+    author = pr.get("author")
+    expected_account = (
+        author.get("login")
+        if isinstance(author, dict) and isinstance(author.get("login"), str)
+        else None
+    )
     if not isinstance(reviews, list) or not any(
         isinstance(review, dict)
         and review.get("state") == "COMMENTED"
         and isinstance(commit := review.get("commit"), dict)
         and commit.get("oid") == head
+        and isinstance(review_author := review.get("author"), dict)
+        and (
+            expected_account is None
+            or review_author.get("login") == expected_account
+        )
+        and isinstance(body := review.get("body"), str)
+        and head in body
+        and re.search(r"\bRound [12]\b", body, flags=re.IGNORECASE)
         for review in reviews
     ):
         return (
-            f"PR #{pr.get('number')} has no posted COMMENT review for head {head}. "
+            f"PR #{pr.get('number')} has no posted Round 1 or Round 2 COMMENT "
+            f"review for head {head}. "
             f"{POLICY_HINT}"
         )
     return None
@@ -113,7 +195,9 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
     if target != TARGET_AGENT:
         return {}
     cwd = Path(str(payload.get("cwd") or ".")).resolve()
-    if _handoff_status(_message(payload)) in {"blocked", "needs_approved_plan"}:
+    events = _events(payload.get("transcriptPath") or payload.get("transcript_path"))
+    message = _message(payload, _current_events(payload, events, target))
+    if _handoff_status(message) in {"blocked", "needs_approved_plan"}:
         return {}
     issue = _posted_comment_review(cwd)
     return {"decision": "block", "reason": issue} if issue else {}
