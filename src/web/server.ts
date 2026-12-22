@@ -155,7 +155,10 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
       send(response, 403, 'Forbidden');
       return;
     }
-    redirect(response, '/', [clearCookie(sessionCookie)]);
+    // A sign-in this browser started earlier must not sign it back in.
+    const pending = readCookie(request, signInCookie);
+    if (pending) service.cancelSignIn(pending);
+    redirect(response, '/', [clearCookie(sessionCookie), ...(pending ? [clearCookie(signInCookie)] : [])]);
   } else if (path === '/') {
     const token = readCookie(request, sessionCookie);
     const service = token ? identity() : null;
@@ -168,7 +171,13 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
       html(response, 503, signInFailedPage);
       return;
     }
-    const started = await service.beginSignIn();
+    let started: { browserToken: string; maxAge: number };
+    try {
+      started = await service.beginSignIn(readCookie(request, signInCookie));
+    } catch {
+      html(response, 503, signInFailedPage);
+      return;
+    }
     redirect(response, '/auth/github/device', [setCookie(signInCookie, started.browserToken, started.maxAge)]);
   } else if (path === '/auth/github/device') {
     const token = readCookie(request, signInCookie);

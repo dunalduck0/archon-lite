@@ -50,6 +50,8 @@ function key(token: string): string {
 /** Web → Identity → GitHub. Admits by verified GitHub account ID and owns browser sign-in state. */
 export class Identity {
   private readonly pending = new Map<string, PendingSignIn>();
+  /** Starts waiting for GitHub; each holds a pending slot so overlapping starts cannot exceed the limit. */
+  private starting = 0;
   private readonly log: (message: string, secrets?: readonly string[]) => void;
   private readonly now: () => number;
 
@@ -58,17 +60,24 @@ export class Identity {
     this.now = options.now ?? Date.now;
   }
 
-  /** Starts GitHub's device flow; the returned token binds the pending sign-in to this browser. */
-  async beginSignIn(): Promise<{ browserToken: string; maxAge: number }> {
+  /**
+   * Starts GitHub's device flow; the returned token binds the pending sign-in to this browser.
+   * A browser's earlier pending sign-in, if any, is cancelled so restarting never takes another slot.
+   */
+  async beginSignIn(previousBrowserToken?: string): Promise<{ browserToken: string; maxAge: number }> {
+    if (previousBrowserToken) this.cancelSignIn(previousBrowserToken);
     const now = this.now();
     for (const [id, entry] of this.pending) if (entry.expiresAt <= now) this.pending.delete(id);
-    if (this.pending.size >= maxPendingSignIns) throw new Error('too many pending sign-ins');
+    if (this.pending.size + this.starting >= maxPendingSignIns) throw new Error('too many pending sign-ins');
     let device: DeviceAuthorization;
+    this.starting += 1;
     try {
       device = await this.options.github.startDeviceFlow();
     } catch (error) {
       this.log(`identity: sign-in could not start: ${String(error)}`);
       throw new Error('sign-in could not start');
+    } finally {
+      this.starting -= 1;
     }
     const browserToken = newToken();
     this.pending.set(key(browserToken), {
@@ -96,6 +105,11 @@ export class Identity {
     if (this.now() < entry.nextPollAt) return this.view(entry);
     entry.polling = this.poll(id, entry).finally(() => { entry.polling = null; });
     return entry.polling;
+  }
+
+  /** Forgets this browser's pending sign-in, so it can no longer complete. */
+  cancelSignIn(browserToken: string): void {
+    this.pending.delete(key(browserToken));
   }
 
   async authenticate(sessionToken: string): Promise<Member | null> {
@@ -127,8 +141,10 @@ export class Identity {
     };
   }
 
+  /** Polls GitHub once. A refresh meanwhile joins this poll; the entry is removed only once it is decided. */
   private async poll(id: string, entry: PendingSignIn): Promise<SignInProgress> {
     let token: string | undefined;
+    let done = true;
     try {
       const result = await this.options.github.pollToken(entry.deviceCode);
       switch (result.status) {
@@ -136,17 +152,17 @@ export class Identity {
         case 'slow-down':
           if (result.status === 'slow-down') entry.interval = Math.max(entry.interval + 5, result.interval);
           entry.nextPollAt = this.now() + entry.interval * 1000;
+          done = false;
           return this.view(entry);
         case 'denied':
         case 'expired':
-          this.pending.delete(id);
           this.log(`identity: sign-in ended at GitHub: ${result.status}`);
           return { status: 'failed' };
         case 'token':
           token = result.token;
       }
-      this.pending.delete(id);
       const account = await this.options.github.account(token);
+      if (this.pending.get(id) !== entry) return { status: 'failed' }; // cancelled by sign-out meanwhile
       const sessionToken = newToken();
       if (await this.options.store.createSession(sessionToken, account.id, account.login)) {
         this.log(`identity: signed in GitHub account ${account.id}`);
@@ -155,9 +171,10 @@ export class Identity {
       this.log(`identity: GitHub account ${account.id} is not admitted`);
       return { status: 'not-admitted' };
     } catch (error) {
-      this.pending.delete(id);
       this.log(`identity: sign-in failed: ${String(error)}`, token ? [token, entry.deviceCode] : [entry.deviceCode]);
       return { status: 'failed' };
+    } finally {
+      if (done && this.pending.get(id) === entry) this.pending.delete(id);
     }
   }
 }

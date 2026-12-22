@@ -21,7 +21,7 @@ test('redaction removes credentials and fails closed when content cannot be chec
     'Authorization: Bearer abc.def-ghi',
     'access_token=secret1&device_code=secret2&client_secret=secret3',
     '{"password":"secret4","code":"secret5"}',
-    `password="alpha secret8" token='beta secret9' "client_secret": "gamma \" secretA" code="delta secretB`,
+    `password="alpha secret8" token='beta secret9' "client_secret": "gamma \\" secretA" code="delta secretB`,
     'Cookie: __Host-archon_session=secret6',
     '-----BEGIN PRIVATE KEY-----\nsecret7\n-----END PRIVATE KEY-----',
     'configured value known-secret-value'
