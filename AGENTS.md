@@ -15,8 +15,9 @@ The owning session dispatches the authors in sequence, not through nested calls 
 
 - [Design](docs/design-docs/design.md) (`DESIGN`): product decisions, assumptions, mechanisms, component contracts, flows and invariants.
 - [UI design](docs/design-docs/ui.md): Sessions pages, theme, artifact browsing and rendering safety, with reference screenshots; part of `DESIGN`.
+- [Comparison with Archon](docs/design-docs/archon-comparison.md): how Archon at `e2ca482` informs the design's decisions and what Lite keeps or changes; part of `DESIGN`.
 - [Edge and SSH probe](docs/design-docs/edge-ssh-probe.md): live release-test procedure for the disposable Windows Edge profile and the Ubuntu server.
-- [Execution plan](docs/exec-plans/active/plan.md) (`PLAN`): sequencing, approval, enforcement and progress evidence.
+- [Execution plan](docs/exec-plans/active/plan.md) (`PLAN`): roadmap, current release, sequencing, approval, enforcement and progress evidence.
 - [Review and PR lifecycle](docs/review-pr-lifecycle.md) (`LIFECYCLE`): the whole review and PR sequence, from draft PR to merge.
 - [README](README.md): repository overview and the PostgreSQL image mirror used by CI.
 
@@ -39,6 +40,6 @@ The design approval revision is the SHA-256 digest of the sorted `docs/design-do
 
 | Environment | What it is | What you can do with it |
 |---|---|---|
-| Windows machine | Runs the GitHub Copilot app, where the user drives agents that write Archon-Lite's code. Archon-Lite is not deployed or run here. | Edit code, run agents, commit, push and open PRs. Run one non-interactive command at a time on the Ubuntu server with `ssh homeserver-dev '<command>'`. Open Sessions in Edge once deployed; browser tests use a disposable profile. |
-| GitHub Actions | Runs `npm run gate` on pushes and PRs with Node 24 and Docker, including PostgreSQL integration tests. Scripted browser checks are planned. | Check whether a commit passes the required gate before merge. |
-| Ubuntu server | The home server `homeserver-dev`, running rootless Docker 29 with no sudo. PostgreSQL runs only in containers. SSH forwarding is disabled; test servers bind to `192.168.1.55:<port>` with self-signed TLS and Edge reaches them over the LAN. | Deploy and run Archon-Lite, and test it end to end over `ssh homeserver-dev` and in Edge from Windows. |
+| Windows machine | Runs the GitHub Copilot app, where the user drives agents that write Archon-Lite's code. Archon-Lite is not deployed or run here. | Edit code, run agents, commit, push and open PRs. Run one non-interactive command at a time on the Ubuntu server with `ssh homeserver-dev '<command>'`, which uses key-only sign-in and never prompts. A bare `ssh homeserver-dev` with no command is not a valid check. Open Sessions in Edge once it is deployed. Browser tests use Edge with a new disposable profile, never the everyday one. |
+| GitHub Actions | The **Linux Verification Gate (Offline + Docker/Postgres Integration)** job runs on every push and PR. It always verifies repository policy hooks and runs the optional Node test command when `package.json` exists. Plan M-01 adds the PostgreSQL 17 integration gate; scripted browser checks come later. It does not run Archon-Lite as a service. | See whether a commit passes the required gate before merge. |
+| Ubuntu server | The only Ubuntu 26 server, `homeserver-dev`, on the home network. It runs rootless Docker 29, and the agent's account has no sudo. PostgreSQL runs only as containers, never on the host. SSH has `DisableForwarding yes`, so there are no tunnels: test servers bind to `192.168.1.55:<port>` with self-signed TLS, and Edge on Windows reaches them over the LAN. Archon-Lite will be deployed here and run with PostgreSQL and rootless Docker dev containers, serving Sessions over HTTPS. | Deploy and run Archon-Lite, and check it end to end with commands over `ssh homeserver-dev` and in Edge from the Windows machine. |

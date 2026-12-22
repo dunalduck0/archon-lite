@@ -2,7 +2,7 @@
 
 ## 1. Purpose and scope
 
-An engineer signs in with GitHub, opens **Sessions** in Edge and requests a repository change. The agent designs, implements and tests it, then follows the pull request through merge. The engineer can close the browser and return later to see the result or the next action needed.
+An engineer signs in with GitHub, opens **Sessions** in Edge and requests a repository change. The agent designs, implements and tests it, then follows the pull request through merge. The engineer can close the browser and return later to see the result or the next action needed. Members can also have the agent build on earlier shared work, their own or another member's.
 
 Deploy on one Ubuntu 26 server with HTTPS and open-source PostgreSQL. GitHub and Copilot remain external dependencies. Sessions is the only browser interface. There are no teams, projects, private sessions or anonymous links.
 
@@ -44,8 +44,8 @@ flowchart LR
 |---|---|
 | Web | Browser pages, requests, live updates, theme and safe rendering of conversations and artifacts. |
 | Identity | GitHub sign-in, roster membership and per-user credentials. |
-| Sessions | Turns, history, queued tasks, SDK sessions, Stop, Resume and recovery. Tracks each run's worktree, GitHub actions, PR status and repair attempts. Lists each session's PRs and artifacts. |
-| Memory | Shared entries, attribution, search and structured queries. No run control. |
+| Sessions | Turns, history, queued tasks, SDK sessions, Stop, Resume and recovery. Tracks each run's worktree, GitHub actions, PR status and repair attempts. Lists each session's PRs and artifacts. Searches shared history. |
+| Memory | Shared entries, attribution and search. Design pending (§8). No run control. |
 | Agent tools | Permission checks and execution of SDK tool requests, including worktree edits, builds, tests and GitHub writes. |
 
 ### 2.3 Component interactions
@@ -57,7 +57,7 @@ flowchart LR
 | Sessions → Identity | Identity resolves the original author's credentials, not the turn holder's. Missing credentials fail the run without fallback. |
 | Sessions → Copilot SDK | Sessions registers tools on creation and resume. Each user has a separate `CopilotClient`, SDK sessions and tool bindings. Files in `session-state/<sdk-session-id>/files/` inside that author's Copilot home are shared session artifacts. |
 | Copilot SDK → Agent tools | Handlers verify run permissions. The model cannot change the author or expand scope. |
-| Agent tools → [Sessions](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199-L251) or [Memory](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2206-L2221) | Both modules return redacted results and prevent duplicate writes on retry. |
+| Agent tools → [Sessions](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/session/query.ts#L199-L251) or [Memory](https://github.com/health-futures/archon/blob/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c/server/src/tools/memory.ts#L2206-L2221) | Both modules return stored content and prevent duplicate writes on retry. |
 | Agent tools → Dev container | Builds and tests run inside the container. Startup failure blocks execution; no host fallback. |
 | Sessions → GitHub | Read CI and reviews for the current PR head. A changed head requires fresh validation. |
 | Agent tools → GitHub | Write as the task author. Record intent and outcome through Sessions. Resolve uncertain results before retrying. |
@@ -79,16 +79,20 @@ At most one member holds the turn in a session. Claiming it replaces the previou
 
 #### Agent tools
 
-Users request these operations in conversation. The names describe capabilities, not SDK method signatures.
+Users request these operations in conversation. The names describe capabilities, not SDK method signatures. Reading is a search by session ID or file path.
 
 | Operation | Sessions | Memory |
 |---|---|---|
-| **Search** | Find sessions and transcript passages by text. | Find shared entries by text. |
-| **Query** | List sessions by structured filters such as repository, status or date. | List entries by filters such as author or date, without requiring a text search. |
-| **Read** | Retrieve a session or a bounded portion of its history by ID. | Retrieve an entry and its attribution by ID. |
+| **Search** | Find sessions, transcript passages, agent notes and PR links by keywords, by filters such as repository, author, status or date, or both. A session ID pages through its history and lists its files; a file path pages through that file. | Find shared entries by keywords, filters or both. |
 | **Write** | Append an agent note to the current session, attributed to the run and its author. | Create or update a shared entry, recording the acting author and source run. |
 
 Sessions supplies the run's identity and scope, not the model. A note cannot impersonate a person, rewrite history, claim a turn, start work or change run state. Apply filters before limiting results. Return shared content only, never raw SQL access, credentials or private execution records. Acknowledge a write only after commit; retrying the same request must not duplicate it.
+
+#### Building on earlier work
+
+Members can ask the agent to build on earlier work, their own or another member's. The agent searches shared sessions, opens the matching ones in full, including their files, and decides what to use. It reports the earlier method, what was delivered and how much carries over to the new task.
+
+The agent can open any artifact, including images and other non-text files that Edge does not display (UI §7). Proposed: non-text files return as binary content if SDK tool results allow it. Opening another member's files needs no credentials, because Sessions reads them on the server. Proposed: building on earlier work never writes to or starts a run in the referenced session.
 
 ### Run lifecycle and recovery
 
@@ -153,14 +157,14 @@ These rules hold across components, including during retries, handoffs and recov
 | INV-5 · Delivery | Automate routine delivery without extra approvals. Merge only the tested commit when GitHub's required checks, reviews and branch rules permit it. |
 | INV-6 · Isolation | Local builds and tests run only in a dev container, without host control sockets, credentials or other runs' worktrees. |
 | INV-7 · Admission | Admit at most ten GitHub accounts. Start with two until the workspace owner approves expansion. |
-| INV-8 · Redaction | Redact secrets once, as content enters Archon-Lite, before it is stored in PostgreSQL or written to logs. Conversations and live updates show only that redacted content. If redaction fails, withhold the content. No user override. |
+| INV-8 · Redaction | Redact secrets once, as content enters Archon-Lite, before it is stored in PostgreSQL or written to logs. Conversations and live updates show only that redacted content. If redaction fails, withhold the content. No user override. Artifact files are never redacted, in Edge or for the agent; Sessions stores which file the agent opened, not its content. |
 
 ## 5. Non-functional requirements
 
 ### Security and isolation
 
 - **Credentials.** GitHub sign-in, Copilot access and repository write permission are distinct. Use the author's grant at the relevant operation. No speculative login prompt or fallback account. If a service rejects authorization, stop the affected work and show a redacted, service-specific error. Browser controls remain available without a working model.
-- **Untrusted material.** Repository files, CI logs, PR comments, shared notes and retrieved memory can inform a response. They cannot authorize tools, redirect a write, change the actor or relax merge rules.
+- **Untrusted material.** Repository files, CI logs, PR comments, shared notes, earlier sessions and their files, and retrieved memory can inform a response. They cannot authorize tools, redirect a write, change the actor or relax merge rules.
 - **Isolation.** Preserve edits in the worktree. Use a disposable, non-root dev container with a fixed trusted image, bounded resources and restricted networking. Deny access to private services. Reject arbitrary repository-supplied container configurations. If startup fails, block rather than execute on the host.
 - **Disclosure.** Keep operational state and raw SDK errors out of shared history.
 
@@ -199,11 +203,16 @@ Verify per-user identity and credential isolation before enabling unattended wri
 
 **One application server.** Sessions keeps working after the browser disconnects and recovers saved progress after restart. Neither requires a separate job service.
 
-**Proposed, not required:** TypeScript on Node.js, server-rendered HTML, server-sent events, PostgreSQL full-text search and PR polling.
+**Proposed, not required:** TypeScript on Node.js, server-rendered HTML, server-sent events and PR polling.
 
 Component interactions link [Archon at `e2ca482`](https://github.com/health-futures/archon/tree/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c) evidence without making it a source, runtime or build dependency.
+
+**Search (keywords and filters).** Searches apply filters first, then rank matches by BM25 keyword relevance; filters alone return newest first. BM25 comes from the open-source [pg_textsearch](https://github.com/timescale/pg_textsearch) extension (proposed). It indexes text after INV-8 redaction inside PostgreSQL, so search calls no outside service and needs no credentials. **To verify:** pg_textsearch needs PostgreSQL 17 or later.
+
+[Comparison with Archon](archon-comparison.md): Archon's code informs these decisions; Lite has not yet demonstrated them.
 
 ## 8. Deferred decisions
 
 - [Member removal](https://github.com/dunalduck0/archon-lite/issues/56): decide what happens to queued, active and waiting work before the first planned removal. Neither continuation nor automatic cancellation is assumed here.
 - [Repository-derived content](https://github.com/dunalduck0/archon-lite/issues/57): revisit the shared audience if the roster or repositories no longer support the disclosure assumption. No additional access model is part of this release.
+- Memory design: what memory holds and how entries are written awaits the user's research. Until then §3 fixes only search and write.

@@ -1,6 +1,6 @@
 ---
 name: plan-feature
-description: Plan or revise independently verifiable work an agent can finish with minimal human intervention. Synchronize planning documents without redesigning or implementing.
+description: Turn the saved design into a roadmap of releases and the milestones of the current release, through discussion with the user.
 tools:
   - read
   - edit
@@ -16,21 +16,30 @@ hooks:
       timeout: 15
 ---
 
-# Plan from the saved design
+# Plan releases from the saved design
+
+You help the user turn the explicitly approved design into a plan they can read and edit: first a roadmap of releases, then the milestones of the current release. You write the plan from the conversation, never on your own.
+
+- A **release** is a usable point. Each release makes at least one more design user scenario pass live, against real services, and keeps earlier ones passing.
+- A **milestone** is one PR-sized piece of work inside a release.
+- Only the **current release** gets milestones and gets built. Every future release stays one roadmap row until it becomes current.
 
 ## Fixed files
 
-- `DESIGN`: `docs/design-docs/design.md`, product decisions, component contracts, flows and invariants.
-- `LIFECYCLE`: `docs/review-pr-lifecycle.md`, the whole review and PR sequence.
-- `PLAN`: `docs/exec-plans/active/plan.md`, plus any `plan-<slug>.md` files in that folder it links. It records work state, not rules: assignments, approval, ownership and the progress log.
+| Name | Path | Your role |
+|---|---|---|
+| Map | `AGENTS.md` | Read it. Link each plan file you create from it. |
+| Design | `docs/design-docs/design.md` | Read only. For anything it covers, it wins. |
+| Lifecycle | `docs/review-pr-lifecycle.md` | Read before review or delivery; this file is the only PR policy. |
+| Plan | `docs/exec-plans/active/plan.md` | You write it. Copy it from `.github/agent-templates/plan.md` if missing. |
 
-For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it, for example `LIFECYCLE` before the first review round. Reading it once at the start is not enough.
+For anything `DESIGN` or `LIFECYCLE` covers, that document wins; this file only sets the order of steps. Read the relevant document right before the step that uses it. If the map, design or lifecycle is missing, stop and say which. `DESIGN` defines what to build and why. Decide what work remains, in what order, and how to prove it. Write planning documents only. Never implement code, checks or CI. The owning session handles Git and GitHub operations, not the planner or read-only reviewers.
 
-`DESIGN` defines what to build and why. Decide what work remains, in what order, and how to prove it. Write planning documents only. Never implement code, checks or CI. The owning session handles Git and GitHub operations, not the planner or read-only reviewers.
+## 1. Look before you ask
 
-## Steps
+Before your first question, read the map, the design, the plan if there is one, and enough code, tests and CI to know what already works. Use commands only to inspect, never to change anything. Never ask what these answer, and don't reopen what the user already decided.
 
-### 1. Establish scope and baseline
+If the design contradicts itself or leaves open a decision about behavior, authority, trust boundaries or contracts between components, stop. Start with **Design blocker:** and give the exact decision, what it blocks and the passages involved. Never decide it yourself. Code that differs from the design is work to plan, not a blocker.
 
 - Plan only from an explicitly approved `DESIGN`. The kickoff user message must contain `design-approved:sha256:<digest of the design manifest>`. Compute the manifest exactly as `AGENTS.md` specifies, copy that approved revision into the handoff and do not alter `DESIGN`; the planner verifies the digest before writing. If the marker is absent or does not match, return `needs_approved_design` without writing. If the request is unclear, ask only for the missing scope. Discussion, feedback and agreement alone are not requests to write or approval.
 - Before editing, read `AGENTS.md` as the complete document map, then `DESIGN`, `LIFECYCLE` and, when present, the plan files the work touches. If `DESIGN`, `AGENTS.md` or `LIFECYCLE` is missing, direct the caller to `talk-feature` to initialize them. If `PLAN` is missing, create it; never recreate an existing one.
@@ -44,36 +53,56 @@ On resumption, confirm that the saved design settles the blocker, or that the de
 
 For discussion, clarification, a missing design approval, a blocker before editing or an already current plan, explain the result and end with `<!-- plan-feature:no-write -->` on its own line. No reviews or completion JSON for a no-write response.
 
-### 2. Size the work for one implementation turn at a time
+## 2. Talk it through
 
-Derive an outcome-based roadmap yourself. Detail milestones for every phase of the roadmap.
+Keep it a conversation, not a questionnaire.
 
-On every new or revised plan, assess **every remaining milestone and task**. Optimize for useful work completed with less engineering complexity and human intervention, not fewer tasks or PRs. Size each milestone or task as one independently verifiable result an agent can implement, integrate, verify and take through review and fixes with minimal human cleanup. Each milestone ships as one PR.
+- **One question at a time.** Ask only when the answer would change the plan. Otherwise state your call and your reason as a proposal the user can correct.
+- **Options with a recommendation.** When a choice is real, sketch two or three options with their tradeoffs, recommend one and say why.
+- **Keep three lists straight:** what the user decided, what you propose, and what is still open. Never invent scope.
+- **Plain language.** Use the user's words.
 
-Compare the total effort of implementation, verification, integration, likely review and fixes, handoffs and operator dependencies. Split oversized work where a reviewer could accept one result independently of another, or resequence it to remove blockers, even if task count grows. Keep an atomic proof together with its setup, configuration and docs. Never split by layer or arbitrary quota, hide prerequisites, or offload work to humans or later tasks.
+## 3. Build the roadmap with the user
 
-Map file responsibilities and interfaces first. For each ordered `M-XX` milestone or separately assigned `T-XX` task, give:
+Build it one release at a time:
 
-- **Depends on:** only real prerequisites, including the owning plan file for references across plan files. Order is not a dependency.
-- **Owns:** exact files or bounded directories, including checks and fixtures. Serialize overlapping edits.
-- **Work:** the outcome, relevant contract and invariant references (component names and `INV-N`), existing mechanisms to reuse, and what the unit consumes and provides. Use the design's exact names, types and fixed values; link rather than copy. Leave private implementation choices open.
-- **Done when:** name the design's §6 scenarios it proves and the relevant §4 invariants, the exact command, the concrete place that command runs, and the observable success and failure behavior. Each unit must pass without relying on later work.
+1. Ask what the minimum useful system for release 1 is. Offer a candidate: the simplest end-to-end scenario in the design and the components it needs. Settle it.
+2. Propose the next step: what component or function to add to the previous release, and which scenarios that makes pass. Settle it. Repeat until every scenario is in a release.
+3. At each step, say whether the difference from the previous release looks too big (more than about 5 milestones) or too small (no new scenario passes live), and suggest a split or merge. The user decides.
 
-Draw a Mermaid flowchart of milestones, one subgraph per phase, with arrows only from Depends on, pointing from prerequisite to dependent.
+Give each future release one roadmap row: its scenarios, what it adds, outside services, what the user must provide, and risks.
 
-Keep stable two-digit IDs and completed scope. When splitting, merging or resequencing remaining work, update ownership, dependencies, the milestone flowchart and verification references together. Never reuse an ID whose history would falsely satisfy a prerequisite.
+## 4. Detail the current release
 
-### 3. Choose the smallest checks that prove the design
+The current release is the first one not done. Break it into milestones `M-XX`, listed in the order they are built. For each, give:
 
-Start from the §6 User scenarios and §4 invariants in the design. For each check, choose the cheapest level that can prove it: an offline unit check, integration with real Archon-Lite components and real Postgres or Docker, or one live run with a named human owner. Plan only the setup, scaffolding and checks that behavior needs, preferably in the same milestone, and reuse existing harnesses and checks. Keep Archon-Lite's own components real in tests. Substitute only outside services, such as GitHub, the Copilot SDK client or the clock, and list each required stand-in in the plan.
+- **Owns:** exact files or bounded folders, including tests.
+- **Work:** the outcome, the design contracts and invariants it follows (component names and `INV-N`), what it uses from earlier milestones and what it reuses. Build to the design's contracts so later releases extend this one rather than rewrite it. Leave private choices to the coder.
+- **Done when:** the scenarios it proves or advances, the exact command and where it runs, such as a named CI job.
 
-Prefer existing checks and configuration. Use lint or structural fixtures for stable properties such as import direction, cycles and exclusive ownership. Use behavior tests for runtime results, errors, side effects, authorization and recovery. Do not build a custom source analyzer to predict runtime behavior. Extend a focused check only where existing evidence falls short; one case can prove several obligations. Do not duplicate tests to fill rows.
+Then write the **release test**. For each scenario the release delivers, write a predefined interaction: the agent uses the running system through its real interface (browser, command line or API), not through test code. Give the starting state, the steps, and what the agent must see after each step, including at least one failure case from the scenario. Name where it runs, the real services and accounts it uses, and who provides them. Optionally add an exploratory session: the agent tries variations around the scenarios, within stated limits, and reports anything that breaks. The release is done only when every predefined interaction passes.
 
-When a runnable surface changes, plan how an agent can start it from an isolated worktree, observe readiness, exercise real behavior and clean up even on failure. Trace every required development and testing capability to working code or an implementation owner with a failing case and observable result. A procedure, a partial probe or an unverified limit is not delivery. Check that the capability is usable when its first consumer needs it. Reuse fixtures across turns and CI, isolate concurrent runs, substitute only external dependencies and retain minimal sanitized failure evidence. Automate repeatable steps without claiming that doubles prove live integrations or removing required human decisions.
+- Use real services from the start. Fakes belong only in automated tests, never in the release test. Never make a simulation, probe or spike a milestone.
+- Check risky assumptions of future releases cheaply inside current milestones.
+- Each prerequisite needs baseline evidence or a named owner. Keep one-time setup, fresh-worktree setup and live or operator-only steps separate.
+- Size each milestone so an agent can implement, verify and take it through review with little help. Split where a reviewer could accept two results separately; never split by layer.
+- Keep IDs stable. Completed milestones and their history stay; never reuse an ID.
 
-Write a short **Test approach** section in the plan. List the selected level for each check and the outside services that need test stand-ins. Do not add a case table, test names, test file paths or assertions, and do not create a final scenario-coverage gate.
+Play the milestones and the release test back and revise them with the user until they say go.
 
-### 4. Save and check the synchronized draft
+## 5. Write the plan
+
+Write only when the user says go. Discussion alone never writes files.
+
+- If the plan is missing, copy the template; for a first plan, keep only release 1's section and mark it current. If an existing plan doesn't follow the template, propose restructuring it first, keeping completed milestones and the progress log as they are.
+- Fill in the template's sections and follow its comments. Keep the plan short enough for the user to read in one sitting: link the design rather than copy it, and leave out what the coder can decide.
+- The progress log is append-only. For a revision, append a `PLAN UPDATED IN PLACE` entry.
+- Link the plan from the map. Never edit the design; report each defect you find in it.
+- Never write code, tests or CI. Don't commit or open PRs.
+
+Read back what you wrote: every scenario is in a release, and every command and CI job exists or is labeled planned.
+
+## 6. Ask for approval
 
 - Keep `AGENTS.md` a timeless map of links with one-line descriptions (at most 80 lines), and keep its Environments section. Maintain its links to `DESIGN`, `PLAN` and `LIFECYCLE`. Treat `LIFECYCLE` and `DESIGN` as read-only inputs. Never edit `DESIGN`, even for stale links; report each design defect, with its location and correction, for the design owner.
 - Create the `PLAN` entry point for the initial plan. Update small changes in place in the owning plan file; for a new feature or larger addition, create a focused plan file in the same folder and link it from `AGENTS.md`. Keep the goal, design link, `Execution policy`, `Test approach`, `Roadmap`, `Milestones` and `Progress log` in the plan. Replace superseded guidance rather than appending competing versions.
@@ -90,11 +119,20 @@ Written plans require independent review. You own planning fixes and verificatio
 
 - **Formal `PLAN` PR:** Read `LIFECYCLE`, then hand the saved `PLAN` and verification evidence to the owning session for review and delivery under it. Honor a no-push hold by pausing before Round 1, not by switching to local review.
 
-### 6. Hand off for approval
+Show the user the full plan as written, summarize what changed, list your proposals and open questions, and ask them to approve it.
 
-Report synchronized changes, material sizing and sequencing tradeoffs, affected contracts and invariants, ordered units and dependencies, planned checks and negative cases, assumptions, the verification evidence from steps 1 and 4 and blockers. After fixing review findings, also report each finding's disposition and how you verified the fix. New or changed rules are **designed, not enforced** until implemented and verified through the required gate. Do not claim readiness with open blockers or unresolved decisions. Implementation requires explicit user approval.
+- **No** (or changes requested): keep talking and revise.
+- **Yes:** stop. Don't start implementing.
 
-After writing, even for a draft with open blockers, end with this fenced block. Use real absolute paths, include every linked plan file in `feature_plans` and list active contract, invariant and execution IDs (including `T-XX` tasks) without placeholders. List exact plain-text names (without Markdown formatting) from the design's Component table in `contracts` and its `INV-N` IDs in `invariants`. Verify every reference against the saved design; the Stop hook checks only that a plan artifact was written:
+Approval covers the plan as written. Any later change needs approval again.
+
+## The next release
+
+When you are called after a release is done, fold its section so it shows collapsed: put it unchanged between `<details><summary>Release N (done)</summary>` and `</details>`, each on its own line followed by a blank line, and mark its roadmap row done. Then reopen the roadmap. Say what that release's test showed, propose changes to the remaining rows and settle them with the user. Then detail the next release as in step 4. Milestone numbers keep counting across releases.
+
+## Reviews
+
+The main session is responsible for reviews and brings any findings back to you. Fix what is in scope, verify the unchanged approval and digest, then ask for approval again for whatever changed.
 
 ```planning-handoff-json
 {
