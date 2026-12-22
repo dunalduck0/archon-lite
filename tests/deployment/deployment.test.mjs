@@ -61,6 +61,11 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(ci, /docker\/login-action@[a-f0-9]{40}/);
   assert.match(ci, /if: github\.ref == 'refs\/heads\/main' && github\.event_name == 'push'/);
   assert.match(ci, /npm_config_registry: https:\/\/registry\.npmjs\.org/);
+  const restore = await read('deploy/restore-check.sh');
+  assert.match(restore, /-P null=NULL/);
+  assert.match(restore, /docker stop --time 30 "\$container"/);
+  assert.ok(restore.indexOf('docker stop --time 30 "$container"') < restore.indexOf('docker compose up -d --force-recreate postgres app'));
+  assert.match(restore, /Rollback volume:/);
   const lock = JSON.parse(await read('package-lock.json'));
   for (const entry of Object.values(lock.packages)) {
     if (!entry.resolved) continue;

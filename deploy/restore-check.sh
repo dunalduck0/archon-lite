@@ -37,13 +37,22 @@ docker exec "$container" psql -U archon -d archon -At -v ON_ERROR_STOP=1 \
   -c "SELECT current_database(), current_setting('server_version_num')::int / 10000" |
   grep -Fx 'archon|17'
 if [[ -n ${RESTORE_CHECK_SQL:-} ]]; then
-  result=$(docker exec -i "$container" psql -U archon -d archon -At -v ON_ERROR_STOP=1 <<< "$RESTORE_CHECK_SQL")
+  result=$(docker exec -i "$container" psql -U archon -d archon -At -P null=NULL -v ON_ERROR_STOP=1 <<< "$RESTORE_CHECK_SQL")
   [[ $result == t ]] || { echo 'Restored data did not match the expected true result' >&2; exit 1; }
 fi
 if $retain; then
   keep=true
   printf 'Isolated restore verified; retained volume: %s\n' "$volume"
   if [[ ${ACTIVATE:-0} == 1 ]]; then
+    docker stop --time 30 "$container" >/dev/null
+    previous=$(docker compose ps -a -q postgres)
+    if [[ -n $previous ]]; then
+      previous=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$previous")
+    fi
+    previous=${previous:-archon-lite-r1-m01_pgdata}
+    [[ $previous == archon-lite-r1-m01_pgdata || $previous =~ ^archon-lite-r1-m01-recovery-[a-zA-Z0-9_-]+$ ]] ||
+      { echo 'Candidate database volume is outside this project' >&2; exit 1; }
+    printf 'Rollback volume: %s\n' "$previous"
     export PG_VOLUME="$volume"
     docker compose stop app postgres
     docker compose up -d --force-recreate postgres app
