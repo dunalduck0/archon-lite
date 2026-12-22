@@ -61,7 +61,8 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(ci, /name: Linux tests/);
   assert.match(ci, /npm ci/);
   assert.match(ci, /npm run gate/);
-  assert.match(ci, /ghcr\.io\/dunalduck0\/archon-lite\/postgres:17-bookworm@sha256:/);
+  assert.match(ci, /ghcr\.io\/dunalduck0\/archon-lite\/postgres:17-bookworm/);
+  assert.match(ci, /DIGEST: sha256:[a-f0-9]{64}/);
   assert.match(ci, /packages: write/);
   assert.match(ci, /docker\/login-action@[a-f0-9]{40}/);
   assert.match(ci, /if: github\.ref == 'refs\/heads\/main' && github\.event_name == 'push'/);
@@ -69,7 +70,15 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   const restore = await read('deploy/restore-check.sh');
   assert.match(restore, /-P null=NULL/);
   assert.match(restore, /docker stop --time 30 "\$container"/);
-  assert.ok(restore.indexOf('docker stop --time 30 "$container"') < restore.indexOf('docker compose up -d --force-recreate postgres app'));
+  assert.ok(restore.indexOf('docker stop --time 30 "$container"') < restore.indexOf('docker compose up -d --force-recreate postgres'));
+  assert.match(restore, /docker compose run --rm db-setup/);
+  assert.match(restore, /docker compose run --rm db-migrate/);
+  assert.match(restore, /database-roles\.sql/);
+  assert.match(restore, /hba_file=\/etc\/postgresql\/archon_hba\.conf/);
+  assert.match(await read('deploy/backup.sh'), /pg_dump -h 127\.0\.0\.1/);
+  assert.match(await read('deploy/Dockerfile'), /COPY deploy\/database-roles\.sql/);
+  assert.match(await read('.github/agents/plan-feature.agent.md'), /docs\/operations\.md/);
+  assert.match(await read('.github/agent-templates/AGENTS.md'), /docs\/operations\.md/);
   assert.match(restore, /Rollback volume:/);
   assert.match(restore, /docker compose --profile operator run --rm db-check\r?\n\s+bash \.\/persist-volume\.sh "\$volume"/);
   assert.match(await read('deploy/.gitignore'), /^\.env$/m);
@@ -79,6 +88,30 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
     assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//);
     assert.match(entry.integrity, /^sha512-/);
   }
+});
+
+test('deployment separates bootstrap, migrations and runtime; local superuser login is rejected', async () => {
+  const compose = await read('deploy/compose.yaml');
+  assert.match(service(compose, 'app'), /PGUSER: archon_app/);
+  assert.doesNotMatch(service(compose, 'app'), /PGPASSWORD|networks: \[[^\]]*database/);
+  assert.match(service(compose, 'db-setup'), /PGUSER: archon/);
+  assert.match(service(compose, 'db-setup'), /PGMIGRATE_PASSWORD_FILE/);
+  assert.match(service(compose, 'db-migrate'), /PGUSER: archon_migrate/);
+  assert.match(service(compose, 'db-migrate'), /condition: service_completed_successfully/);
+  assert.match(service(compose, 'db-check'), /PGUSER: archon_app/);
+  assert.doesNotMatch(service(compose, 'db-check'), /PGPASSWORD|networks: \[[^\]]*database/);
+  const hba = await read('deploy/pg_hba.conf');
+  assert.match(hba, /local\s+archon\s+archon_app\s+trust/);
+  assert.match(hba, /local\s+all\s+all\s+reject/);
+  assert.match(hba, /host\s+all\s+all\s+0\.0\.0\.0\/0\s+scram-sha-256/);
+  const ci = await read('.github/workflows/ci.yml');
+  assert.match(ci, /needs\.mirror\.outputs\.image/);
+  assert.match(ci, /docker\.io\/library\/postgres@/);
+  assert.match(ci, /PGMIGRATE_PASSWORD: ci-migrate-only/);
+  assert.match(ci, /PGAPP_PASSWORD: ci-runtime-only/);
+  assert.match(await read('README.md'), /docs\/operations\.md/);
+  assert.match(await read('AGENTS.md'), /docs\/operations\.md/);
+  assert.match(await read('docs/operations.md'), /rollback/i);
 });
 
 test('recovery writes only the selected volume to its environment file', async t => {

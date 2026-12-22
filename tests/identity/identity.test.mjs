@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import pg from 'pg';
 import { GitHubClient, GitHubError } from '../../dist/identity/github.js';
 import { Identity, identityFromEnvironment } from '../../dist/identity/identity.js';
+import { migrate } from '../../dist/identity/migrations.js';
 import { redact, redactedLogger, RedactionError } from '../../dist/identity/redaction.js';
 import { IdentityStore, RosterFullError, githubAccountId, identityDatabaseConfig, rosterLimit } from '../../dist/identity/store.js';
-import { query, startFakeGitHub, temporaryDatabase, waitFor } from './helpers.mjs';
+import { runtimeDatabaseReady } from '../../dist/server/database.js';
+import { adminConfig, query, startFakeGitHub, temporaryDatabase, waitFor } from './helpers.mjs';
 
 const githubToken = `gho_${'a1B2'.repeat(9)}`;
 
@@ -57,11 +60,13 @@ test('roster limit starts at two and can never exceed ten accounts', () => {
 });
 
 test('identity database settings accept a private socket directory and reject unsafe values', () => {
-  const env = { PGUSER: 'archon', PGDATABASE: 'archon' };
+  const env = { PGUSER: 'archon_app', PGDATABASE: 'archon' };
   assert.equal(identityDatabaseConfig({ ...env, PGHOST: '/run/postgresql' }).host, '/run/postgresql');
   assert.equal(identityDatabaseConfig({ ...env, PGHOST: 'postgres' }).host, 'postgres');
   assert.throws(() => identityDatabaseConfig({ ...env, PGHOST: '/run/post gres' }), /PGHOST/);
   assert.throws(() => identityDatabaseConfig({ ...env, PGHOST: 'not a host' }), /PGHOST/);
+  assert.throws(() => identityDatabaseConfig({ ...env, PGUSER: 'archon' }), /runtime database role/);
+  assert.throws(() => IdentityStore.fromConfig({ user: 'archon' }), /runtime database role/);
   assert.throws(() => identityFromEnvironment({ ...env, PGHOST: '/run/postgresql' }), /GITHUB_CLIENT_ID_FILE is required/);
   assert.throws(() => identityFromEnvironment({ ...env, GITHUB_CLIENT_ID_FILE: '/missing/client-id' }), /GITHUB_CLIENT_ID_FILE is unavailable/);
 });
@@ -71,12 +76,75 @@ test('migrations create Identity tables once on real PostgreSQL 17', async t => 
   const first = await storeFor(t, config);
   const second = await storeFor(t, config);
   await Promise.all([first.ready(), second.ready(), first.ready()]);
+  const admin = adminConfig(config);
+  const migration = new pg.Pool({ ...admin, user: 'archon_migrate', password: process.env.PGMIGRATE_PASSWORD ?? 'ci-migrate-only' });
+  migration.on('error', () => undefined);
+  let closed = false;
+  t.after(() => closed ? undefined : migration.end());
+  await Promise.all([migrate(migration), migrate(migration)]);
+  await migration.end();
+  closed = true;
   const versions = await query(config, 'SELECT version FROM identity_migrations');
   assert.deepEqual(versions.rows, [{ version: 1 }]);
   const tables = await query(config, "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename");
   assert.deepEqual(tables.rows.map(row => row.tablename), ['identity_members', 'identity_migrations', 'identity_sessions']);
   const version = await query(config, "SELECT current_setting('server_version_num')::int AS version");
   assert.ok(version.rows[0].version >= 170000 && version.rows[0].version < 180000);
+});
+
+test('runtime access cannot migrate, change database privileges or use the privileged login', async t => {
+  const config = await temporaryDatabase(t);
+  const store = await storeFor(t, config);
+  await store.ready();
+  assert.equal(await store.admit(101, 2), 'admitted');
+  assert.equal(await store.createSession('A'.repeat(43), 101, 'octocat'), true);
+  assert.deepEqual(await store.sessionMember('A'.repeat(43)), { githubId: 101, login: 'octocat' });
+  assert.equal(await runtimeDatabaseReady(config), true);
+  await assert.rejects(runtimeDatabaseReady({ ...config, user: 'archon' }), /runtime database user/);
+  const client = new pg.Client(config);
+  await client.connect();
+  t.after(() => client.end());
+  const access = await client.query("SELECT current_user AS user, rolsuper AS superuser, rolcreaterole AS roles, rolcreatedb AS databases FROM pg_roles WHERE rolname = current_user");
+  assert.deepEqual(access.rows, [{ user: 'archon_app', superuser: false, roles: false, databases: false }]);
+  const runtimePool = new pg.Pool(config);
+  runtimePool.on('error', () => undefined);
+  await assert.rejects(migrate(runtimePool), /separate migration role/);
+  await runtimePool.end();
+  for (const sql of [
+    'CREATE TABLE runtime_forbidden (id int)',
+    'ALTER TABLE identity_members ADD COLUMN runtime_forbidden int',
+    'TRUNCATE identity_sessions',
+    'DELETE FROM identity_members',
+    'CREATE ROLE runtime_forbidden',
+    "ALTER ROLE archon_app SUPERUSER",
+    'INSERT INTO identity_migrations (version) VALUES (99)'
+  ]) await assert.rejects(client.query(sql), error => ['42501', '0A000'].includes(error.code), sql);
+  const migration = new pg.Pool({ ...adminConfig(config), user: 'archon_migrate', password: process.env.PGMIGRATE_PASSWORD ?? 'ci-migrate-only' });
+  migration.on('error', () => undefined);
+  let closed = false;
+  t.after(() => closed ? undefined : migration.end());
+  const privileged = await migration.query("SELECT current_user AS user, rolsuper AS superuser FROM pg_roles WHERE rolname = current_user");
+  assert.deepEqual(privileged.rows, [{ user: 'archon_migrate', superuser: false }]);
+  await migration.end();
+  closed = true;
+  const forbidden = new pg.Client({ ...config, user: 'archon', password: 'not-the-operator-password' });
+  await assert.rejects(forbidden.connect(), error => error.code === '28P01');
+  await forbidden.end().catch(() => undefined);
+  await client.end();
+});
+
+test('upgrade transfers legacy Identity tables and preserves admission data', async t => {
+  const config = await temporaryDatabase(t, { legacy: true });
+  assert.deepEqual((await query(config, 'SELECT github_id::int AS id FROM identity_members')).rows, [{ id: 101 }]);
+  const store = await storeFor(t, config);
+  await store.ready();
+  assert.deepEqual(await store.members(), [{ githubId: 101, login: 'legacy' }]);
+  const owners = await query(config, "SELECT tablename, tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename LIKE 'identity_%' ORDER BY tablename");
+  assert.deepEqual(owners.rows, [
+    { tablename: 'identity_members', tableowner: 'archon_migrate' },
+    { tablename: 'identity_migrations', tableowner: 'archon_migrate' },
+    { tablename: 'identity_sessions', tableowner: 'archon_migrate' }
+  ]);
 });
 
 test('concurrent admissions never exceed the roster limit', async t => {

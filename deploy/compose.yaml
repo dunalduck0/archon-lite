@@ -17,7 +17,7 @@ services:
       # Identity reaches PostgreSQL only through the private socket volume, not a network.
       PGHOST: /run/postgresql
       PGDATABASE: archon
-      PGUSER: archon
+      PGUSER: archon_app
       GITHUB_CLIENT_ID_FILE: /run/archon/github/client-id
     ports:
       - "192.168.1.55:${APP_PORT:-4543}:8443"
@@ -29,6 +29,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
     networks: [web]
     healthcheck:
       # Local probe only: the browser verifies the operator's LAN certificate.
@@ -45,10 +47,12 @@ services:
       POSTGRES_DB: archon
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
       PGDATA: /var/lib/postgresql/data/pgdata
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/archon_hba.conf"]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - pgsocket:/var/run/postgresql
       - ./secrets/postgres-password:/run/secrets/postgres-password:ro
+      - ./pg_hba.conf:/etc/postgresql/archon_hba.conf:ro
     networks: [database]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U archon -d archon"]
@@ -60,34 +64,70 @@ services:
     <<: *build
     profiles: [operator]
     environment:
+      PGHOST: /run/postgresql
+      PGDATABASE: archon
+      PGUSER: archon_app
+    volumes:
+      - pgsocket:/run/postgresql:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    networks: [web]
+    command: ["node", "dist/server/database.js"]
+    restart: "no"
+
+  db-setup:
+    <<: *build
+    environment:
       PGHOST: postgres
       PGDATABASE: archon
       PGUSER: archon
       PGPASSWORD_FILE: /run/secrets/postgres-password
+      PGMIGRATE_PASSWORD_FILE: /run/secrets/postgres-migration-password
     volumes:
       - ./secrets/postgres-password:/run/secrets/postgres-password:ro
+      - ./secrets/postgres-migration-password:/run/secrets/postgres-migration-password:ro
     depends_on:
       postgres:
         condition: service_healthy
     networks: [database]
-    command: ["node", "dist/server/database.js"]
+    command: ["node", "dist/identity/database-setup.js"]
+    restart: "no"
+
+  db-migrate:
+    <<: *build
+    environment:
+      PGHOST: postgres
+      PGDATABASE: archon
+      PGUSER: archon_migrate
+      PGPASSWORD_FILE: /run/secrets/postgres-migration-password
+    volumes:
+      - ./secrets/postgres-migration-password:/run/secrets/postgres-migration-password:ro
+    depends_on:
+      db-setup:
+        condition: service_completed_successfully
+    networks: [database]
+    command: ["node", "dist/identity/migrate.js"]
     restart: "no"
 
   identity-admin:
     <<: *build
     profiles: [operator]
     environment:
-      PGHOST: postgres
+      PGHOST: /run/postgresql
       PGDATABASE: archon
-      PGUSER: archon
-      PGPASSWORD_FILE: /run/secrets/postgres-password
+      PGUSER: archon_app
       ROSTER_LIMIT: ${ROSTER_LIMIT:-2}
     volumes:
-      - ./secrets/postgres-password:/run/secrets/postgres-password:ro
+      - pgsocket:/run/postgresql:ro
     depends_on:
       postgres:
         condition: service_healthy
-    networks: [database]
+      db-migrate:
+        condition: service_completed_successfully
+    networks: [web]
     entrypoint: ["node", "dist/identity/admin.js"]
     restart: "no"
 

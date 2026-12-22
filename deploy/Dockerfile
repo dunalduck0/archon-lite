@@ -12,6 +12,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/dist ./dist
+COPY deploy/database-roles.sql ./deploy/database-roles.sql
 USER node
 EXPOSE 8443
 CMD ["node", "dist/server/index.js"]

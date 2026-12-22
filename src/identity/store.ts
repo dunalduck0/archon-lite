@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { databaseConfig } from '../server/database.js';
-import { migrate } from './migrations.js';
+import { runtimeRole, verifyMigrations } from './migrations.js';
 
 export type Member = { githubId: number; login: string | null };
 
@@ -29,10 +29,8 @@ export function githubAccountId(value: unknown): number {
 
 /** PostgreSQL settings for Identity. PGHOST may be an absolute Unix socket directory. */
 export function identityDatabaseConfig(env: NodeJS.ProcessEnv): pg.ClientConfig {
-  const socket = env.PGHOST?.startsWith('/') ? env.PGHOST : undefined;
-  if (socket !== undefined && !/^\/[A-Za-z0-9_./-]+$/.test(socket)) throw new Error('PGHOST is invalid');
-  const config = databaseConfig(socket === undefined ? env : { ...env, PGHOST: '127.0.0.1' });
-  return socket === undefined ? config : { ...config, host: socket };
+  if (env.PGUSER && env.PGUSER !== runtimeRole) throw new Error('Identity requires the runtime database role');
+  return databaseConfig({ ...env, PGUSER: runtimeRole });
 }
 
 export function readConfigFile(path: string | undefined, name: string): string {
@@ -57,13 +55,14 @@ export class IdentityStore {
   constructor(private readonly pool: pg.Pool) {}
 
   static fromConfig(config: pg.ClientConfig): IdentityStore {
+    if (config.user !== runtimeRole) throw new Error('Identity requires the runtime database role');
     const pool = new pg.Pool({ ...config, max: 5, connectionTimeoutMillis: 5000, query_timeout: 5000 });
     pool.on('error', () => undefined);
     return new IdentityStore(pool);
   }
 
   ready(): Promise<void> {
-    this.migrated ??= migrate(this.pool).catch(error => {
+    this.migrated ??= verifyMigrations(this.pool).catch(error => {
       this.migrated = undefined;
       throw error;
     });
