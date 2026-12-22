@@ -177,6 +177,11 @@ export class Identity {
       if (this.pending.get(id) !== entry) return { status: 'failed' }; // cancelled by sign-out meanwhile
       const sessionToken = newToken();
       if (await this.options.store.createSession(sessionToken, account.id, account.login)) {
+        if (this.pending.get(id) !== entry) {
+          // Signed out while the session was being saved: revoke it instead of handing it over.
+          await this.options.store.deleteSession(sessionToken);
+          return { status: 'failed' };
+        }
         this.log(`identity: signed in GitHub account ${account.id}`);
         return { status: 'signed-in', sessionToken, maxAge: sessionMaxAge };
       }
