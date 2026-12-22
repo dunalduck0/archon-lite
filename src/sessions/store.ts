@@ -60,12 +60,13 @@ const summaryColumns = `s.id, s.title, s.repository, s.creator_id::text, s.creat
            FROM sessions_runs r WHERE r.session_id = s.id GROUP BY author_id) p) AS participants`;
 
 function summary(row: SessionRow): SessionSummary {
-  const creator = { githubId: Number(row.creator_id), login: row.creator_login };
-  const others = row.participants
-    .map(person => ({ githubId: Number(person.id), login: person.login }))
-    .filter(person => person.githubId !== creator.githubId);
+  const creatorId = Number(row.creator_id);
+  const people = row.participants.map(person => ({ githubId: Number(person.id), login: person.login }));
+  // The creator wrote the first task, so their entry carries their latest login like everyone else's.
+  const creator = people.find(person => person.githubId === creatorId) ?? { githubId: creatorId, login: row.creator_login };
   return {
-    id: row.id, title: row.title, repository: row.repository, creator, participants: [creator, ...others],
+    id: row.id, title: row.title, repository: row.repository, creator,
+    participants: [creator, ...people.filter(person => person.githubId !== creatorId)],
     state: row.queued ? 'queued' : 'idle', createdAt: row.created_at, lastActivityAt: row.last_activity_at
   };
 }
@@ -122,7 +123,9 @@ export class SessionsStore {
       if (replay) return replay;
       if (Number(row.turn_holder_id) !== task.author.githubId) throw new TurnError('author does not hold the turn');
       await this.insertTask(client, sessionId, row.repository, task);
-      await client.query('UPDATE sessions_sessions SET last_activity_at = now() WHERE id = $1', [sessionId]);
+      // clock_timestamp(), not now(): now() is fixed when this transaction began, possibly before a
+      // submission that held the lock first, which would move the session's activity backwards.
+      await client.query('UPDATE sessions_sessions SET last_activity_at = clock_timestamp() WHERE id = $1', [sessionId]);
       return { sessionId, runId: task.runId, replayed: false };
     }, false);
   }

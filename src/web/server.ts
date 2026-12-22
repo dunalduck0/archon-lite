@@ -136,9 +136,20 @@ function options(choices: readonly (readonly [string, string])[], selected: stri
     `<option value="${escape(value)}"${value === selected ? ' selected' : ''}>${escape(label)}</option>`).join('');
 }
 
-function sessionRow(session: SessionSummary): string {
+/** The view as a query string for the app's own links, keeping only what differs from the default list at `/`. */
+function viewQuery(view: HomeView): string {
+  const query = new URLSearchParams();
+  if (view.sort !== 'activity') query.set('sort', view.sort);
+  if (view.order !== (view.sort === 'title' ? 'asc' : 'desc')) query.set('order', view.order);
+  if (view.creator) query.set('creator', view.creator);
+  if (view.participant) query.set('participant', view.participant);
+  const text = query.toString();
+  return text ? `?${text}` : '';
+}
+
+function sessionRow(session: SessionSummary, view: string): string {
   return `<li class="session-row">
-<a class="session-link" href="/sessions/${session.id}">${escape(session.title)}</a>
+<a class="session-link" href="/sessions/${session.id}${escape(view)}">${escape(session.title)}</a>
 <span class="session-meta"><code>${escape(session.repository)}</code> <span aria-hidden="true">·</span> Created by ${name(session.creator)}</span>
 <span class="participants" aria-label="Participants">${session.participants.map(avatar).join('')}</span>
 <span class="state state-${session.state}">${sessionStates[session.state]}</span>
@@ -149,11 +160,14 @@ function sessionRow(session: SessionSummary): string {
 function homePage(viewer: Viewer, view: HomeView, sessions: SessionSummary[], people: Person[]): string {
   const filtered = view.creator !== '' || view.participant !== '';
   const members: [string, string][] = [['', 'Anyone'], ['me', 'Me'], ...people.map((person): [string, string] => [String(person.githubId), person.login ?? `#${person.githubId}`])];
+  // A member chosen by ID who is not listed stays selectable, so applying the form keeps the filter.
+  const choices = (selected: string) => members.some(([value]) => value === selected) ? members : [...members, [selected, `#${selected}`] as const];
+  const query = viewQuery(view);
   const list = sessions.length
-    ? `<ul class="sessions">${sessions.map(sessionRow).join('\n')}</ul>${sessions.length >= listLimit ? `<p class="hint">Showing the first ${listLimit} sessions.</p>` : ''}`
+    ? `<ul class="sessions">${sessions.map(session => sessionRow(session, query)).join('\n')}</ul>${sessions.length >= listLimit ? `<p class="hint">Showing the first ${listLimit} sessions.</p>` : ''}`
     : `<p class="empty">${filtered ? 'No sessions match these filters.' : 'No sessions yet.'}</p>`;
   return signedInPage(viewer, `<h1 id="title">Sessions</h1>
-<form method="post" action="/sessions" class="panel new-session" aria-labelledby="new-session">
+<form method="post" action="/sessions${escape(query)}" class="panel new-session" aria-labelledby="new-session">
 <h2 id="new-session">New session</h2>
 ${hiddenFields(viewer)}
 <label>Title <input name="title" required maxlength="${maxTitleLength}" autocomplete="off"></label>
@@ -164,8 +178,8 @@ ${hiddenFields(viewer)}
 <form method="get" action="/" class="filters">
 <label>Sort <select name="sort">${options(Object.entries(sortLabels), view.sort)}</select></label>
 <label>Order <select name="order">${options(Object.entries(orderLabels), view.order)}</select></label>
-<label>Creator <select name="creator">${options(members, view.creator)}</select></label>
-<label>Participant <select name="participant">${options(members, view.participant)}</select></label>
+<label>Creator <select name="creator">${options(choices(view.creator), view.creator)}</select></label>
+<label>Participant <select name="participant">${options(choices(view.participant), view.participant)}</select></label>
 <button type="submit">Apply</button>
 </form>
 ${list}`);
@@ -178,14 +192,14 @@ function runBadge(message: Message): string {
   return `<span class="state state-${state}">${label}</span>`;
 }
 
-function sessionPage(viewer: Viewer, session: SessionDetail): string {
+function sessionPage(viewer: Viewer, session: SessionDetail, view: string): string {
   const history = session.messages.map(message => `<li class="message">
 <div class="message-head">${avatar(message.author)}<strong>${name(message.author)}</strong>${time(message.createdAt)}${runBadge(message)}</div>
 <div class="message-body">${escape(message.body)}</div>
 </li>`).join('\n');
   const holder = name(session.turnHolder);
   const compose = session.turnHolder.githubId === viewer.member.githubId
-    ? `<form method="post" action="/sessions/${session.id}/tasks" class="panel task-form">
+    ? `<form method="post" action="/sessions/${session.id}/tasks${escape(view)}" class="panel task-form">
 ${hiddenFields(viewer)}
 <label>Task <textarea name="task" required rows="4"></textarea></label>
 <button type="submit">Queue task</button>
@@ -197,13 +211,13 @@ ${hiddenFields(viewer)}
 <ol class="history">
 ${history}
 </ol>
-${compose}`, `<a href="/">Sessions</a> <span aria-hidden="true">/</span> ${escape(session.title)}`);
+${compose}`, `<a href="/${escape(view)}">Sessions</a> <span aria-hidden="true">/</span> ${escape(session.title)}`);
 }
 
 function noticePage(viewer: Viewer, heading: string, message: string, back = '/'): string {
   return signedInPage(viewer, `<h1 id="title">${escape(heading)}</h1>
 <p class="notice" role="alert">${escape(message)}</p>
-<p><a href="${escape(back)}">${back === '/' ? 'Back to sessions' : 'Back to the session'}</a></p>`);
+<p><a href="${escape(back)}">${back.startsWith('/sessions/') ? 'Back to the session' : 'Back to sessions'}</a></p>`);
 }
 
 const css = `:root{color-scheme:light dark;--bg:#f8f9fb;--panel:#fff;--rail:#f0f2f5;--text:#1d2430;--muted:#515e71;--border:#dce1e8;--accent:#2563eb;--button:#202a3a;--button-text:#fff}
@@ -379,6 +393,12 @@ function homeView(search: URLSearchParams, member: Member): { view: HomeView; qu
   };
 }
 
+/** The list view a session page came from, so its links lead back to it; an unusable view falls back to `/`. */
+function carriedView(search: URLSearchParams, member: Member): string {
+  const parsed = homeView(search, member);
+  return parsed ? viewQuery(parsed.view) : '';
+}
+
 async function route(request: IncomingMessage, response: ServerResponse, identity: IdentityProvider, sessions: SessionsProvider, path: string, search: URLSearchParams): Promise<void> {
   if (path === '/auth/sign-out') {
     const service = identity();
@@ -408,16 +428,22 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
     });
   } else if (path === '/sessions' || taskPath.test(path)) {
     const id = taskPath.exec(path)?.[1];
+    const form = await postedForm(request, response, await signedIn(request, identity));
+    if (!form) return;
+    // Checked again once the body has arrived, so a slow request cannot outlast sign-out or removal.
     const viewer = await signedIn(request, identity);
-    const form = await postedForm(request, response, viewer);
-    if (!viewer || !form) return;
-    await withSessions(response, viewer, sessions, id === undefined ? '/' : `/sessions/${encodeURIComponent(id)}`, async service => {
+    if (!viewer) {
+      send(response, 403, 'Forbidden');
+      return;
+    }
+    const view = carriedView(search, viewer.member);
+    await withSessions(response, viewer, sessions, id === undefined ? `/${view}` : `/sessions/${encodeURIComponent(id)}${view}`, async service => {
       const requestId = form.get('request');
       const task = form.get('task');
       const { sessionId } = id === undefined
         ? await service.createSession(viewer.member, { requestId, title: form.get('title'), repository: form.get('repository'), task })
         : await service.submitTask(viewer.member, id, { requestId, task });
-      redirect(response, `/sessions/${sessionId}`);
+      redirect(response, `/sessions/${sessionId}${view}`);
     });
   } else if (sessionPath.test(path)) {
     const viewer = await signedIn(request, identity);
@@ -425,10 +451,11 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
       redirect(response, '/', readCookie(request, sessionCookie) ? [clearCookie(sessionCookie)] : []);
       return;
     }
-    await withSessions(response, viewer, sessions, '/', async service => {
+    const view = carriedView(search, viewer.member);
+    await withSessions(response, viewer, sessions, `/${view}`, async service => {
       const session = await service.session(sessionPath.exec(path)?.[1] ?? '');
-      if (session) html(response, 200, sessionPage(viewer, session));
-      else html(response, 404, noticePage(viewer, errorHeading['not-found'], 'This session does not exist.'));
+      if (session) html(response, 200, sessionPage(viewer, session, view));
+      else html(response, 404, noticePage(viewer, errorHeading['not-found'], 'This session does not exist.', `/${view}`));
     });
   } else if (path === '/auth/github') {
     const service = identity();

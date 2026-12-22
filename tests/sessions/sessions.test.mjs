@@ -98,17 +98,22 @@ test('a task commits its message and queued run together, bound to its author an
   assert.equal(await count(config, 'sessions_messages'), 3);
 });
 
-test('concurrent submissions keep submission order and each message is paired with its run', async t => {
+test('submissions get one order that history and the queue share', async t => {
   const { config, sessions } = await startSessions(t);
   const { sessionId } = await create(sessions, alice, 'Ordered');
+  // Concurrent submissions are ordered where Sessions accepts them, under the session lock.
   const tasks = Array.from({ length: 8 }, (_, index) => `task ${index}`);
   await Promise.all(tasks.map(task => sessions.submitTask(alice, sessionId, { requestId: newRequest(), task })));
+  // Sequential submissions keep the order in which they were submitted.
+  for (const task of ['then a', 'then b', 'then c']) await sessions.submitTask(alice, sessionId, { requestId: newRequest(), task });
   const rows = (await query(config, `SELECT m.id::int AS message, r.position::int AS position FROM sessions_messages m
     JOIN sessions_runs r ON r.message_id = m.id WHERE m.session_id = $1 ORDER BY m.id`, [sessionId])).rows;
-  assert.equal(rows.length, 9);
+  assert.equal(rows.length, 12);
   for (let index = 1; index < rows.length; index += 1) assert.ok(rows[index].position > rows[index - 1].position);
   const detail = await sessions.session(sessionId);
-  assert.deepEqual(detail.messages.map(item => item.run.queuePosition), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.deepEqual(detail.messages.map(item => item.run.queuePosition), Array.from({ length: 12 }, (_, index) => index + 1));
+  assert.deepEqual(detail.messages.slice(-3).map(item => item.body), ['then a', 'then b', 'then c']);
+  assert.deepEqual(new Set(detail.messages.slice(1, 9).map(item => item.body)), new Set(tasks));
 });
 
 test('an identical retry returns the original run and changed content under the same request is rejected', async t => {
@@ -165,6 +170,40 @@ test('a failed submission commits neither the message nor the run (#96)', async 
   // The next submission still succeeds and pairs its own message with its run.
   const ok = await sessions.submitTask(alice, sessionId, { requestId: newRequest(), task: 'stored' });
   assert.equal(await count(config, 'sessions_runs r JOIN sessions_messages m ON m.id = r.message_id', 'r.id = $1 AND m.body = $2', [ok.runId, 'stored']), 1);
+});
+
+test('a submission that waited for the session records when it ran, not when it began', async t => {
+  const { config, sessions } = await startSessions(t);
+  const { sessionId } = await create(sessions, alice, 'Contended');
+  const holder = new pg.Client(config);
+  await holder.connect();
+  try {
+    await holder.query('BEGIN');
+    await holder.query('SELECT 1 FROM sessions_sessions WHERE id = $1 FOR UPDATE', [sessionId]);
+    const waiting = sessions.submitTask(alice, sessionId, { requestId: newRequest(), task: 'waited' });
+    while (Number((await holder.query('SELECT count(*) FROM pg_locks WHERE NOT granted')).rows[0].count) === 0) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    await new Promise(resolve => setTimeout(resolve, 50));
+    const held = (await holder.query('UPDATE sessions_sessions SET last_activity_at = clock_timestamp() WHERE id = $1 RETURNING last_activity_at', [sessionId])).rows[0];
+    await holder.query('COMMIT');
+    await waiting;
+    assert.ok((await sessions.session(sessionId)).lastActivityAt.getTime() >= held.last_activity_at.getTime());
+  } finally {
+    await holder.end();
+  }
+});
+
+test('the creator is shown by the login of their latest task', async t => {
+  const { sessions } = await startSessions(t);
+  const { sessionId } = await create(sessions, alice, 'Renamed');
+  const renamed = { githubId: alice.githubId, login: 'alice-renamed' };
+  await sessions.submitTask(renamed, sessionId, { requestId: newRequest(), task: 'after the rename' });
+  const detail = await sessions.session(sessionId);
+  assert.deepEqual(detail.creator, renamed);
+  assert.deepEqual(detail.participants, [renamed]);
+  assert.deepEqual(detail.turnHolder, renamed);
+  assert.deepEqual((await sessions.list({ sort: 'activity', order: 'desc' }))[0].creator, renamed);
 });
 
 test('only the turn holder submits; every admitted member can read the session', async t => {
@@ -259,6 +298,19 @@ test('content is redacted once on entry and withheld when it cannot be redacted'
   assert.equal(await count(config, 'sessions_sessions', 'title = $1', ['Too long']), 0);
 });
 
+test('a secret Sessions is configured with is masked even in plain prose', async t => {
+  const { config, sessions } = await startSessions(t);
+  const secret = runtimeConfig(config).password;
+  assert.ok(typeof secret === 'string' && secret.length >= 4);
+  const { sessionId } = await create(sessions, alice, `Rotate ${secret} soon`, `The passphrase is ${secret} today`);
+  await sessions.submitTask(alice, sessionId, { requestId: newRequest(), task: `Again: ${secret}.` });
+  const bodies = (await query(config, 'SELECT body FROM sessions_messages WHERE session_id = $1 ORDER BY id', [sessionId])).rows.map(row => row.body);
+  const title = (await query(config, 'SELECT title FROM sessions_sessions WHERE id = $1', [sessionId])).rows[0].title;
+  for (const text of [...bodies, title, JSON.stringify(await sessions.session(sessionId))]) assert.ok(!text.includes(secret));
+  assert.match(bodies[0], /^The passphrase is .+ today$/);
+  assert.match(title, /^Rotate .+ soon$/);
+});
+
 test('invalid input is rejected before anything is stored', async t => {
   const { config, sessions } = await startSessions(t);
   const valid = { requestId: newRequest(), title: 'Valid', repository, task: 'task' };
@@ -272,6 +324,7 @@ test('invalid input is rejected before anything is stored', async t => {
     [{ ...valid, repository: '-owner/repo' }],
     [{ ...valid, repository: 'owner/..' }],
     [{ ...valid, task: ' \n ' }],
+    [{ ...valid, task: 'before\u0000after' }],
     [{ ...valid, task: 42 }]
   ];
   for (const [input] of cases) await assert.rejects(sessions.createSession(alice, input), { code: 'invalid' }, JSON.stringify(input));
@@ -281,6 +334,8 @@ test('invalid input is rejected before anything is stored', async t => {
   assert.equal(await count(config, 'sessions_messages'), 0);
 
   const ok = await sessions.createSession({ githubId: 5, login: null }, { ...valid, repository: '  Octo-Org/hello.world_1  ' });
+  await assert.rejects(sessions.submitTask({ githubId: 5, login: null }, ok.sessionId, { requestId: newRequest(), task: 'nul\u0000' }), { code: 'invalid' });
+  assert.equal(await count(config, 'sessions_messages'), 1);
   const detail = await sessions.session(ok.sessionId);
   assert.equal(detail.repository, 'Octo-Org/hello.world_1');
   assert.deepEqual(detail.creator, { githubId: 5, login: null });

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { test } from 'node:test';
 import { query } from '../identity/helpers.mjs';
 import { alice, bob, count, failRunInsert, newRequest } from '../sessions/helpers.mjs';
@@ -26,8 +27,17 @@ async function submitTask(browser, id, task) {
 
 /** Session titles in the order the home page lists them. */
 function listed(page) {
-  return [...page.body.matchAll(/<a class="session-link" href="\/sessions\/[0-9a-f-]{36}">([^<]*)<\/a>/g)].map(match => match[1]);
+  return [...page.body.matchAll(/<a class="session-link" href="\/sessions\/[0-9a-f-]{36}(?:\?[^"]*)?">([^<]*)<\/a>/g)].map(match => match[1]);
 }
+
+/** The href of the first link labelled `label`, decoded from HTML. */
+function linkTo(page, label) {
+  const href = page.body.match(new RegExp(`<a (?:class="[^"]*" )?href="([^"]*)">${label}</a>`))?.[1];
+  assert.ok(href, `link ${label}`);
+  return decoded(href);
+}
+
+const decoded = attribute => attribute.replace(/&(?:amp|#38);/g, '&');
 
 test('a member creates a session, queues tasks and reopens it by its real link', async t => {
   const { config, signIn } = await sessionsSite(t);
@@ -109,12 +119,45 @@ test('sort and filters live in the URL and exclude nonmatching sessions', async 
   assert.match(view.body, new RegExp(`<option value="${alice.githubId}">alice</option>`));
   const filtered = await aliceEdge.get(`/?creator=${bob.githubId}`);
   assert.match(filtered.body, new RegExp(`<select name="creator"[^>]*>[\\s\\S]*?<option value="${bob.githubId}" selected>bob</option>`));
+  // A member chosen by ID who has no sessions stays selected, so Apply keeps the same filter.
+  assert.match((await aliceEdge.get('/?participant=4242')).body, /<select name="participant">[^]*?<option value="4242" selected>#4242<\/option><\/select>/);
 
   for (const bad of ['/?sort=rank', '/?order=up', '/?creator=alice', '/?participant=0', '/?creator=me&creator=me']) {
     const response = await aliceEdge.get(bad);
     assert.equal(response.status, 400, bad);
     assert.doesNotMatch(response.body, /Alice shared|Bob only/);
   }
+});
+
+test('opening a session and returning keeps the sort and filters', async t => {
+  const { signIn } = await sessionsSite(t);
+  const aliceEdge = await signIn(alice);
+  const bobEdge = await signIn(bob);
+  const { id } = await createSession(aliceEdge, 'beta Alice');
+  await createSession(aliceEdge, 'Alpha Alice');
+  await createSession(bobEdge, 'gamma Bob');
+  const start = '/?sort=title&order=desc&creator=me';
+  const home = await aliceEdge.get(start);
+  assert.deepEqual(listed(home), ['beta Alice', 'Alpha Alice']);
+
+  const open = linkTo(home, 'beta Alice');
+  assert.equal(open, `/sessions/${id}?sort=title&order=desc&creator=me`);
+  const page = await aliceEdge.get(open);
+  assert.equal(page.status, 200);
+  const back = linkTo(page, 'Sessions');
+  assert.deepEqual(listed(await aliceEdge.get(back)), ['beta Alice', 'Alpha Alice']);
+
+  // Queuing a task from that page returns to it with the view still attached.
+  const action = page.body.match(/<form method="post" action="([^"]*)" class="panel task-form">/)?.[1];
+  assert.equal(decoded(action), `/sessions/${id}/tasks?sort=title&order=desc&creator=me`);
+  const { csrf, request } = formFields(page, action);
+  const queued = await aliceEdge.post(decoded(action), { csrf, request, task: 'Next step' });
+  assert.equal(queued.status, 303);
+  assert.equal(queued.location, open);
+
+  // The default view adds nothing, and an unusable view falls back to the default list.
+  assert.equal(linkTo(await aliceEdge.get('/?sort=activity&order=desc'), 'beta Alice'), `/sessions/${id}`);
+  assert.equal(linkTo(await aliceEdge.get(`/sessions/${id}?sort=rank`), 'Sessions'), '/');
 });
 
 test('signed-out, unadmitted and cross-site requests reveal nothing and change nothing', async t => {
@@ -173,6 +216,36 @@ test('signed-out, unadmitted and cross-site requests reveal nothing and change n
   await revealsNothing(edge);
   assert.equal(await count(config, 'sessions_messages'), 1);
   assert.equal(await count(config, 'sessions_sessions'), 1);
+});
+
+test('a task still arriving when its sender signs out is refused and not stored', async t => {
+  const { config, base, signIn } = await sessionsSite(t);
+  const edge = await signIn(alice);
+  const { id } = await createSession(edge, 'Slow');
+  const page = await edge.get(`/sessions/${id}`);
+  const { csrf, request } = formFields(page, `/sessions/${id}/tasks`);
+  const body = new URLSearchParams({ csrf, request, task: 'sent after sign-out' }).toString();
+  const slow = http.request(`${base}/sessions/${id}/tasks`, {
+    method: 'POST',
+    headers: {
+      cookie: [...edge.cookies].map(([name, value]) => `${name}=${value}`).join('; '),
+      'content-type': 'application/x-www-form-urlencoded', 'content-length': Buffer.byteLength(body), 'sec-fetch-site': 'same-origin', origin: 'null'
+    }
+  });
+  const answered = new Promise((resolve, reject) => {
+    slow.on('response', response => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    slow.on('error', reject);
+  });
+  slow.write(body.slice(0, 10));
+  // The server authenticates on the headers, then waits for the rest of the body.
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal((await edge.post('/auth/sign-out', { csrf: formFields(page, '/auth/sign-out').csrf })).status, 303);
+  slow.end(body.slice(10));
+  assert.equal(await answered, 403);
+  assert.equal(await count(config, 'sessions_messages', 'body = $1', ['sent after sign-out']), 0);
 });
 
 test('content is escaped, redacted and withheld when it cannot be checked', async t => {

@@ -27,6 +27,9 @@ const repositoryPattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.\.?$)[A-Za-z0-9.
 const sorts = new Set(['activity', 'created', 'title']);
 const orders = new Set(['asc', 'desc']);
 
+/** The shortest exact secret the redaction library accepts. */
+const minSecretLength = 4;
+
 const invalid = (message: string) => new SessionsError('invalid', message);
 
 function author(value: Person): Person {
@@ -43,33 +46,34 @@ function requestId(value: unknown): string {
 }
 
 /** INV-8: redact once, as content enters; content that cannot be checked is withheld, not stored. */
-function redacted(text: string): string {
+function redacted(text: string, secrets: readonly string[]): string {
   try {
-    return redactText(text);
+    return redactText(text, { exactSecrets: secrets });
   } catch {
     throw new SessionsError('withheld', 'This content could not be checked for secrets, so it was not saved.');
   }
 }
 
-function taskText(value: unknown): string {
+function taskText(value: unknown, secrets: readonly string[]): string {
   if (typeof value !== 'string') throw invalid('Enter a task.');
   const text = value.replace(/\r\n?/g, '\n').trim();
   if (!text) throw invalid('Enter a task.');
-  return redacted(text);
+  if (text.includes('\0')) throw invalid('Remove the NUL character from the task.');
+  return redacted(text, secrets);
 }
 
-function titleText(value: unknown): string {
+function titleText(value: unknown, secrets: readonly string[]): string {
   const text = typeof value === 'string' ? value.trim() : '';
   if (!text || text.length > maxTitleLength || /\p{Cc}/u.test(text)) {
     throw invalid(`Enter a title of at most ${maxTitleLength} characters on one line.`);
   }
-  return redacted(text);
+  return redacted(text, secrets);
 }
 
-function repositoryName(value: unknown): string {
+function repositoryName(value: unknown, secrets: readonly string[]): string {
   const name = typeof value === 'string' ? value.trim() : '';
   if (!repositoryPattern.test(name)) throw invalid('Enter the target repository as owner/name.');
-  if (redacted(name) !== name) throw invalid('Enter the target repository as owner/name.');
+  if (redacted(name, secrets) !== name) throw invalid('Enter the target repository as owner/name.');
   return name;
 }
 
@@ -91,19 +95,21 @@ function task(person: Person, id: string, body: string, parts: readonly string[]
  * acknowledges it only after its message and queued run commit together. Web checks admission first.
  */
 export class Sessions {
-  constructor(private readonly store: SessionsStore) {}
+  /** `secrets` are exact values Sessions knows; they are masked wherever they appear, not only in credential patterns. */
+  constructor(private readonly store: SessionsStore, private readonly secrets: readonly string[] = []) {}
 
   static fromConfig(config: pg.ClientConfig): Sessions {
     if (config.user !== runtimeRole) throw new Error('Sessions requires the runtime database role');
-    return new Sessions(SessionsStore.fromConfig(config));
+    const password = typeof config.password === 'string' && config.password.length >= minSecretLength ? [config.password] : [];
+    return new Sessions(SessionsStore.fromConfig(config), password);
   }
 
   async createSession(member: Person, input: { requestId: unknown; title: unknown; repository: unknown; task: unknown }): Promise<Submission> {
     const person = author(member);
     const id = requestId(input.requestId);
-    const title = titleText(input.title);
-    const repository = repositoryName(input.repository);
-    const body = taskText(input.task);
+    const title = titleText(input.title, this.secrets);
+    const repository = repositoryName(input.repository, this.secrets);
+    const body = taskText(input.task, this.secrets);
     return this.translate(() => this.store.createSession({
       sessionId: randomUUID(), title, repository, task: task(person, id, body, ['create', title, repository, body])
     }));
@@ -114,7 +120,7 @@ export class Sessions {
     const id = sessionId(session);
     if (!id) throw new SessionsError('not-found', 'This session does not exist.');
     const request = requestId(input.requestId);
-    const body = taskText(input.task);
+    const body = taskText(input.task, this.secrets);
     return this.translate(() => this.store.submitTask(id, task(person, request, body, ['task', id, body])));
   }
 

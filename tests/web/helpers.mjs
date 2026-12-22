@@ -66,7 +66,7 @@ export async function sessionsSite(t, { sessions: provide, log = () => undefined
 
 /** The hidden fields of the form posting to `action`. */
 export function formFields(page, action) {
-  const form = page.body.match(new RegExp(`<form method="post" action="${action.replace(/[/.]/g, '\\$&')}"[^>]*>([\\s\\S]*?)</form>`))?.[1];
+  const form = page.body.match(new RegExp(`<form method="post" action="${action.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}"[^>]*>([\\s\\S]*?)</form>`))?.[1];
   assert.ok(form, `form ${action}`);
   const field = name => form.match(new RegExp(`name="${name}" value="([^"]*)"`))?.[1];
   return { csrf: field('csrf'), request: field('request') };
