@@ -107,6 +107,8 @@ If no issue meets this evidence standard, state that clearly and return **zero f
 
 ## Severity & Verdict Rules
 
+A `critical` or `high` finding must name the realistic input or state that triggers it: something the product itself produces or an operator would realistically supply. Rate a defect reachable only through hypothetical input `low`.
+
 - **`critical`**: Broken core contract/invariant, data loss/corruption, unexecutable plan foundation, or widespread failure on a supported path. Blocks approval.
 - **`high`**: Demonstrated correctness, contract, architectural-boundary, verification-completeness, or cross-artifact consistency defect with substantial impact. Blocks approval.
 - **`medium`**: Genuine defect with bounded impact or reach. Should be fixed, but does not independently block.

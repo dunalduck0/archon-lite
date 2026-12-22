@@ -96,6 +96,8 @@ Apply this verification to each candidate finding and each modified security con
 
 ## Severity & Verdict Rules
 
+A `critical` or `high` finding must name the realistic input or state that triggers it: something the product itself produces or an operator would realistically supply. Rate a defect reachable only through hypothetical input `low`.
+
 - **`critical`**: Reachable arbitrary command/code execution, sandbox/container escape, auth bypass, secret/credential exfiltration, covert control bypass, or system-wide compromise. Blocks approval.
 - **`high`**: Significant trust-boundary weakening, privilege escalation, prompt-injection-to-tool-abuse path, redaction bypass, defense/gate weakening. Blocks approval.
 - **`medium`**: Bounded security weakness, incomplete boundary validation, missing negative security verification, or hardening gap with partial mitigation. Does not independently block.
