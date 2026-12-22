@@ -60,7 +60,7 @@ async function setup(t) {
     assert.equal(start.location, '/auth/github/device');
     const pending = await browser.get('/auth/github/device');
     assert.equal(pending.status, 200);
-    const userCode = pending.body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
+    const userCode = pending.body.match(/<code class="user-code"[^>]*>([A-Z0-9-]+)<\/code>/)?.[1];
     assert.ok(userCode);
     fake.approve(userCode, account);
     return browser.get('/auth/github/device');
@@ -129,7 +129,9 @@ test('an admitted account signs in, stays signed in across refresh and tabs, and
     assert.match(page.body, /<form method="post" action="\/auth\/sign-out"><input type="hidden" name="csrf" value="[A-Za-z0-9_-]{43}"><button type="submit">Sign out<\/button>/);
     assert.doesNotMatch(page.body, /Sign in with GitHub/);
     assert.match(page.headers.get('content-security-policy'), /img-src 'self' https:\/\/avatars\.githubusercontent\.com;/);
-    assert.match(page.headers.get('content-security-policy'), /script-src 'none'/);
+    assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
+    assert.match(page.body, /<div class="menu"><p>Signed in as <strong>octocat<\/strong><\/p>\s*<label class="theme">Theme/);
+    assert.match(page.body, /<form method="post" action="\/auth\/sign-out"/);
   }
   assert.deepEqual(await store.members(), [{ githubId: 583231, login: 'octocat' }]);
 
@@ -164,7 +166,7 @@ test('sign-out ends only this browser and another site cannot trigger it', async
   // Another tab of `first` started a sign-in before this browser signed in.
   await first.get('/auth/github');
   const pendingCookie = first.cookies.get(signIn);
-  const pendingCode = (await first.get('/auth/github/device')).body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
+  const pendingCode = (await first.get('/auth/github/device')).body.match(/<code class="user-code"[^>]*>([A-Z0-9-]+)<\/code>/)?.[1];
   assert.ok(pendingCookie && pendingCode);
   first.cookies.delete(signIn);
   await signInAs(first, { id: 583231, login: 'octocat' });
@@ -212,7 +214,7 @@ test('a signed-in browser starts no new sign-in, and sign-out stops one still sa
   const { config, store, fake, signInAs, browser } = await setup(t);
   await store.admit(583231, 2);
   const octocat = { id: 583231, login: 'octocat' };
-  const codeOn = page => page.body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
+  const codeOn = page => page.body.match(/<code class="user-code"[^>]*>([A-Z0-9-]+)<\/code>/)?.[1];
 
   // Signed in, "Sign in with GitHub" only returns home: nothing is started that could outlast sign-out.
   const other = browser();

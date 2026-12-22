@@ -24,7 +24,7 @@ test('serves only the signed-out page and local assets, with safe response heade
     assert.equal(page.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
     assert.match(page.headers.get('content-security-policy'), /default-src 'none'/);
-    assert.match(page.headers.get('content-security-policy'), /script-src 'none'/);
+    assert.match(page.headers.get('content-security-policy'), /script-src 'self'/);
     const html = await page.text();
     assert.match(html, /<title>Archon-Lite<\/title>/);
     assert.match(html, /<h1[^>]*>Sessions<\/h1>/);
@@ -33,7 +33,7 @@ test('serves only the signed-out page and local assets, with safe response heade
     assert.match(html, /href="\/auth\/github"/);
     assert.match(html, /type="checkbox" id="sidebar-toggle"/);
     assert.match(html, /for="sidebar-toggle"/);
-    assert.doesNotMatch(html, /(?:Google|Microsoft|password|Sign out|theme toggle)/i);
+    assert.doesNotMatch(html, /(?:Google|Microsoft|password|Sign out)/i);
     assert.doesNotMatch(html, /(?:https?:)?\/\/(?!127)/);
 
     const css = await fetch(`${base}/assets/site.css`);
