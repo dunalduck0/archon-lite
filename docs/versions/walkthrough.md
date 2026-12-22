@@ -7,6 +7,15 @@ It found S7, fixed and freshly exercised on the subsequent frozen
 `cbe8266b37ffca198169564f88a8adc30dce005d` build. Independent retesting of
 later delivery remains separate from those reports.
 
+**Latest frozen delivery:** `43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2`
+at <https://192.168.1.55:4343>. The [fresh Edge walkthrough](evidence/e2e-final-delivery/README.md)
+shows Alice's real trusted-reviewer request, same-PR repair and approved-head
+merge, the Home mark and Bob's exact pipeline. [Delivery 40](evidence/40-final-delivery.json)
+records preserved sessions/configuration and exact-source CI. Production
+`src/` is byte-identical to the S7 fix; this finishes fixture, tooling and
+documentation work. This green-CI review repair does not replace the earlier
+actual failing-CI S8 or three-repair S8B evidence.
+
 | Target scenario | Latest evidence and limits |
 |---|---|
 | S1: shared admitted workspace | [Alice/Bob pages](evidence/e2e/README.md#s1-shared-session); independent round-5 pass. A fresh third-account sign-in is a separate human step, not replaced by anonymous denial. |

@@ -1,0 +1,75 @@
+{
+  "scope": "Final machine-driven delivery; frozen for independent Edge acceptance",
+  "url": "https://192.168.1.55:4343",
+  "sourceRevision": "43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2",
+  "productionSourceUnchangedFrom": "cbe8266b37ffca198169564f88a8adc30dce005d",
+  "productionSourceComparison": "git diff --quiet cbe8266b37ffca198169564f88a8adc30dce005d HEAD -- src; exit 0",
+  "deployment": {
+    "producer": "test/e2e/deploy-pr-repair.ts",
+    "deploymentCountThisAssignment": 1,
+    "startedAt": "2026-12-22T10:42:36.868Z",
+    "deployedAt": "2026-12-22T10:42:47.472Z",
+    "nodePid": 4017873,
+    "systemdWrapperPid": 4017866,
+    "entrypoint": "/opt/node-v24.24.0-linux-x64/bin/node src/index.ts",
+    "existingBrowserSessionsRetained": 142,
+    "aliceSamePreRestartCookie": { "before": 200, "after": 200 },
+    "bobSamePreRestartCookie": { "before": 200, "after": 200 },
+    "protectedConfigurationUnchanged": true,
+    "databaseRestarted": false,
+    "newSignIn": false,
+    "authorGrantsVerifiedAgainstGitHub": true,
+    "leftRunningIntentionally": ["c3-v21-live", "c3-postgres"],
+    "leftoverCommandContainers": 0
+  },
+  "sourceCI": {
+    "url": "https://github.com/dunalduck0/archon-lite/actions/runs/51036929256",
+    "revision": "43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2",
+    "conclusion": "success",
+    "linuxCleanCheckout": "npm ci --offline --no-audit --no-fund; typecheck; all185 tests passed",
+    "offlineEdge": "12 journeys passed",
+    "localAndPostgreSQLGates": "See 39-resumed-fixture-delivery.json"
+  },
+  "freshEdge": {
+    "producer": "test/e2e/live-scenario-screenshots.ts",
+    "mode": "C3_CAPTURE_TRUSTED_REVIEWER=1",
+    "startedAt": "2026-12-22T10:43:07.677Z",
+    "finishedAt": "2026-12-22T10:50:09.380Z",
+    "browser": "Headless Microsoft Edge; fresh disposable profiles",
+    "rawObservations": "e2e-final-delivery/observations.json",
+    "walkthrough": "e2e-final-delivery/README.md",
+    "alice": {
+      "sessionId": "4a4f77f0-e803-48c4-bd5b-ade2a5e64ed5",
+      "runId": "18f622e8-1877-4048-93de-3095c2cc143c",
+      "pullRequest": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47",
+      "initialHead": "0e7a6a44644ac6c86182107c4cdeafb31427067c",
+      "requestedChangesReview": 6458139435,
+      "repairAttempts": 1,
+      "finalApprovedHead": "19d0c2155998b926a06141b02bef2590bbe6f43e",
+      "approvalReview": 6458181892,
+      "reviewer": "github-actions[bot]",
+      "mergeCommit": "744050ba2c9be35152a06c9c943980682686db49",
+      "status": "finished",
+      "bothCommitsPrimaryAuthorAndCommitter": "dunalduck0",
+      "onlyAddedFiles": ["edge/mxyks93x/sum.js", "edge/mxyks93x/sum.test.js", "reviews/47.md"],
+      "operatorReviewRepairOrMerge": false,
+      "homeMergedMarkCaptured": true,
+      "managedFilesVerifiedAfterMerge": true
+    },
+    "bob": {
+      "sessionId": "1dc6e421-8c7b-4058-a52b-b33186965459",
+      "runId": "a52f5c5c-0bf5-4ea7-b480-c268dc10fe9e",
+      "command": "printf %s s7-final-mxyks93x | sha256sum",
+      "actualAndIndependentlyExpectedDigest": "cedd71287915db497104804d02b1c2dc45b17fa0e89c7f27346fbfcd49769c92",
+      "status": "finished",
+      "replyContainsOnlyRenderedCommandOutput": true
+    }
+  },
+  "limits": [
+    "Fresh proof exercises real review repair after green CI, not a new failing-CI repair or three-repair budget execution. Those separately passed prior real proofs and independent round5.",
+    "This is not a fresh execution of all9 scenarios or independent tester acceptance.",
+    "S4 remains UNTESTED by explicit user deferral; no grant revoked.",
+    "Dedicated OAuth client migration and fresh nonmember sign-in require the final human batch.",
+    "No new empty GitHub repository was created; bootstrap is not newly live-proved."
+  ]
+}

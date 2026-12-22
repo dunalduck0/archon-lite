@@ -8,6 +8,40 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 ## Current v2.1 candidate — live acceptance still required
 
+**Final remaining-work delivery, frozen:** source
+`43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2` is running at
+<https://192.168.1.55:4343>, started `2026-12-22T10:42:36.868Z`. Exactly one
+deployment retained all 142 prior browser sessions, both pre-restart cookies,
+database, author grants and protected configuration. Production `src/` is
+unchanged from the verified S7 fix. The resumed work finishes the fixture,
+tooling, PostgreSQL verification and operator/user documentation.
+
+Fresh real Edge proof
+[dunalduck0/archon-lite-arena-c3#47](https://github.com/dunalduck0/archon-lite-arena-c3/pull/47)
+opened with sum and test, received the actual trusted reviewer's missing-note
+request, repaired that same PR once, then merged the green, newly approved
+head. Both commits have Alice as primary author and committer. The driver
+never repaired, reviewed or merged. Bob's exact shell pipeline then returned
+only the independently checked digest. Seven managed files and protection
+still verify after merge; no `c3-dev-*` container remains. App and PostgreSQL
+remain running intentionally for independent acceptance.
+
+[Exact-source CI](https://github.com/dunalduck0/archon-lite/actions/runs/51036929256)
+passed clean-checkout offline install/typecheck/all 185 Linux tests and 12
+offline Edge journeys. Tracked resumed interval: `2026-12-22T10:10:39Z` to
+fresh proof completion `2026-12-22T10:50:09.380Z`. Current design: **3,206
+words**; plan: **15,603 words**. Evidence:
+[`40-final-delivery.json`](evidence/40-final-delivery.json),
+[fresh screenshots and observations](evidence/e2e-final-delivery/README.md),
+and [current scenario index](walkthrough.md).
+
+This latest proof starts with green CI: it does not pretend to reexecute the
+separately established failing-CI S8, three-repair S8B or all nine scenarios.
+Independent full retesting is still separate. Human-only dedicated OAuth
+migration/nonmember sign-in remain for the final batch; S4 remains explicitly
+deferred and UNTESTED. No new empty GitHub repository was created and optional
+independent simplification is not claimed.
+
 **Remaining-delivery resumption (2026-12-22):** The user released the
 M-24/M-25/documentation holds; genuine S4 revocation remains explicitly
 UNTESTED. This is completion of the existing design, not another speculative

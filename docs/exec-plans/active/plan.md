@@ -125,7 +125,7 @@ local Edge: 12 passing. No new sign-in, shared-host reboot or revoke was run.
   progress on recovery, explain blocked next action/last confirmed step, and
   hold session FIFO for questions while releasing host capacity. Verify fences,
   crash/restart, repair budget and author binding.
-- [ ] DELIVERY-EVIDENCE: parent owns screenshot producer, 212-row conformance,
+- [x] DELIVERY-EVIDENCE: parent owns screenshot producer, 212-row conformance,
   README and operator/user guide, PG race, image digest and CI. Run all safe
   live scenarios using stored grants, screenshot actual page states, mark
   skipped human actions honestly, then typecheck/test and commit/push.
@@ -185,6 +185,13 @@ flowchart LR
 ### Milestones
 
 #### M-23 — Close quota evidence and delivery (parent)
+
+**Status:** Closed. Existing quota evidence 26–27 is preserved; no quota
+redeployment was repeated. Final source
+`43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2` passed
+[CI](https://github.com/dunalduck0/archon-lite/actions/runs/51036929256):
+clean-checkout offline install/typecheck/all 185 Linux tests and 12 offline
+Edge journeys. Fresh local Windows and Ubuntu gates also pass.
 
 **Depends on:** M-20.
 
@@ -861,3 +868,6 @@ Extend shared journeys with live prompts and observable outcomes, not fixture ma
 - 2026-12-22 M-24 LOCAL VERIFICATION — failing-first current-head test observed ignored instead of posted before implementation. Final node --test test/core/arena-c3.test.ts passes 6/6; npm run typecheck passes; npm test passes 184 with one existing platform skip (185 total, architecture fixtures included); scoped git diff --check and offline template --dry-run pass on Windows Node 26.13.0. Two disposable seeds match and run their own Node tests; deliberate fixture corruption fails, and differing content/junctions are refused. Injected-fetch cases cover missing/blank then corrected-head notes, exact-SHA review pins, trusted check app/suite/latest run, pagination completion/bounds, duplicate identity/marker/head, failed/stale/moved/foreign observations and transport failures. No live calls, commits or publication by worker.
 - 2026-12-22 M-24 HANDOFF — exports fixtureFiles and writeSeed(root, { dryRun }); offline entrypoints node test/e2e/arena-c3-template.ts --dry-run and --write <disposable-root>. Workflow .github/workflows/automatic-review.yml is named c3 automatic review, observes c3 CI, serializes per branch without canceling ongoing reviews and checks out github.workflow_sha. Reviewer entrypoint node .github/c3/reviewer.ts; marker <!-- c3-auto-review:v1 -->. Bounds: five pages per collection, 40 requests, 10 seconds per request, 90 seconds overall, 64 KiB note. Exactly one same-repository open nondraft PR targeting main is supported. Final PR/check refresh precedes the pinned mutation; GitHub offers no atomic conditional-review API, so a last-read/write head race cannot be eliminated. Setup, Node 24 Ubuntu/exact-SHA CI, operator proof and delivery remain parent-owned. No DONE claimed.
 - BLOCKER: simplification review blocked — M-24 material-author runtime model identity and an independently selectable different-family reviewer cannot be verified; no simplification/review agent dispatched. Source is locally verified and preserved uncommitted for parent integration; Node 24 Ubuntu CI and live M-25 proof are not worker evidence.
+- 2026-12-22 M-24 PARENT CLOSED — integrated in `43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2`. Parent verified Windows typecheck/184 passes plus one Linux-only skip, Ubuntu Node 24 typecheck/185 passes and 12 disposable Edge journeys. Optional reviewer-model identity is not a delivery gate; no independent simplification is claimed. This supersedes the worker's integration/Node 24 hold above without rewriting its historical report.
+- 2026-12-22 M-25 MACHINE CLOSED — protected fixture PR44 merged; seven-file/protection verification and zero-write repeat apply pass. Operator PR46 proved request, corrected approval, native stale dismissal and new-head approval, then closed its own scratch resources. Existing production configuration/grants remain; dedicated public OAuth client ID and any human sign-ins are reserved for the final batch. S4 remains explicitly UNTESTED.
+- 2026-12-22 DELIVERY-EVIDENCE CLOSED — one final deployment of `43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2` at 10:42:47Z retained 142 browser sessions and both pre-restart cookies. Fresh headless Edge completed at 10:50:09Z: Alice's PR47 received a real missing-note request, repaired the same PR once and merged only its newly approved head; both commits are authored/committed as Alice. Bob's exact pipeline returned the independently checked digest. Seven-file verification still passes after merge; zero `c3-dev-*` containers remain. No runtime source differs from the verified S7 fix. Freeze remains until independent retest; human-only migration/nonmember sign-in and deferred S4 are not claimed as executed.

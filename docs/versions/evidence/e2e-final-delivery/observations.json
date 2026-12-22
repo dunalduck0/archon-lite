@@ -1,0 +1,355 @@
+{
+  "capturedAt": "2026-12-22T10:43:07.677Z",
+  "baseUrl": "https://192.168.1.55:4343",
+  "revision": "43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2",
+  "storedGrantVerification": {
+    "alice": {
+      "githubId": "51274745",
+      "login": "dunalduck0",
+      "http": 200
+    },
+    "bob": {
+      "githubId": "371530974",
+      "login": "dunalduck2",
+      "http": 200
+    }
+  },
+  "trustedReviewer": {
+    "sessionId": "4a4f77f0-e803-48c4-bd5b-ade2a5e64ed5",
+    "runId": "18f622e8-1877-4048-93de-3095c2cc143c",
+    "opened": {
+      "run_id": "18f622e8-1877-4048-93de-3095c2cc143c",
+      "pr_number": 47,
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47",
+      "status": "open",
+      "repair_attempts": 0,
+      "head_sha": "0e7a6a44644ac6c86182107c4cdeafb31427067c",
+      "branch": "c3/trusted-review-mxyks93x"
+    },
+    "requested": {
+      "id": 6458139435,
+      "node_id": "PRR_kwDOWcQkas8AAAABgO9jKw",
+      "user": {
+        "login": "github-actions[bot]",
+        "id": 41898282,
+        "node_id": "MDM6Qm90NDE4OTgyODI=",
+        "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/github-actions%5Bbot%5D",
+        "html_url": "https://github.com/apps/github-actions",
+        "followers_url": "https://api.github.com/users/github-actions%5Bbot%5D/followers",
+        "following_url": "https://api.github.com/users/github-actions%5Bbot%5D/following{/other_user}",
+        "gists_url": "https://api.github.com/users/github-actions%5Bbot%5D/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/github-actions%5Bbot%5D/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/github-actions%5Bbot%5D/subscriptions",
+        "organizations_url": "https://api.github.com/users/github-actions%5Bbot%5D/orgs",
+        "repos_url": "https://api.github.com/users/github-actions%5Bbot%5D/repos",
+        "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/github-actions%5Bbot%5D/received_events",
+        "type": "Bot",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "body": "<!-- c3-auto-review:v1 -->\nAdd a nonblank reviews/47.md, then push to rerun c3 CI.",
+      "state": "CHANGES_REQUESTED",
+      "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458139435",
+      "pull_request_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47",
+      "author_association": "NONE",
+      "is_copilot_code_review": false,
+      "copilot_code_review_effort": null,
+      "_links": {
+        "html": {
+          "href": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458139435"
+        },
+        "pull_request": {
+          "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47"
+        }
+      },
+      "submitted_at": "2026-12-22T10:46:00Z",
+      "commit_id": "0e7a6a44644ac6c86182107c4cdeafb31427067c"
+    },
+    "finalStatus": "finished",
+    "result": {
+      "author": {
+        "id": "MDQ6VXNlcjUxMjc0NzQ1",
+        "is_bot": false,
+        "login": "dunalduck0",
+        "name": "Mei"
+      },
+      "files": [
+        {
+          "path": "edge/mxyks93x/sum.js",
+          "additions": 1,
+          "deletions": 0,
+          "changeType": "ADDED"
+        },
+        {
+          "path": "edge/mxyks93x/sum.test.js",
+          "additions": 4,
+          "deletions": 0,
+          "changeType": "ADDED"
+        },
+        {
+          "path": "reviews/47.md",
+          "additions": 6,
+          "deletions": 0,
+          "changeType": "ADDED"
+        }
+      ],
+      "headRefOid": "19d0c2155998b926a06141b02bef2590bbe6f43e",
+      "mergeCommit": {
+        "oid": "744050ba2c9be35152a06c9c943980682686db49"
+      },
+      "state": "MERGED"
+    },
+    "reviews": [
+      {
+        "id": 6458120704,
+        "node_id": "PRR_kwDOWcQkas8AAAABgO8aAA",
+        "user": {
+          "login": "copilot-pull-request-reviewer[bot]",
+          "id": 175728472,
+          "node_id": "BOT_kgDOCnlnWA",
+          "avatar_url": "https://avatars.githubusercontent.com/in/946600?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D",
+          "html_url": "https://github.com/apps/copilot-pull-request-reviewer",
+          "followers_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/followers",
+          "following_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/following{/other_user}",
+          "gists_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/subscriptions",
+          "organizations_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/orgs",
+          "repos_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/repos",
+          "events_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/received_events",
+          "type": "Bot",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "body": "<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\nNo active issues were identified in the small, focused utility and its accompanying test.\n\n**No open issues** 🎉\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nAdds a small CommonJS `sum` utility and a dependency-free Node.js test covering basic addition.\n\n**Changes:**\n- Added `sum(a, b)` implementation.\n- Added a `node:test` assertion for `2 + 2 = 4`.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| edge/​mxyks93x/​sum.test.js | Tests the sum utility using Node’s built-in test modules. |\r\n| edge/​mxyks93x/​sum.js | Implements the CommonJS sum utility. |\n</details>\n\n<sub>Review effort: Lite (adaptive)</sub>\n<!-- ccr-holiday-discount-note --><!-- ccr-holiday-discount-percent-off:30 --><!-- ccr-holiday-discount-terms -->",
+        "state": "COMMENTED",
+        "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458120704",
+        "pull_request_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47",
+        "author_association": "NONE",
+        "is_copilot_code_review": true,
+        "copilot_code_review_effort": "lite",
+        "_links": {
+          "html": {
+            "href": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458120704"
+          },
+          "pull_request": {
+            "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47"
+          }
+        },
+        "submitted_at": "2026-12-22T10:44:44Z",
+        "commit_id": "0e7a6a44644ac6c86182107c4cdeafb31427067c"
+      },
+      {
+        "id": 6458139435,
+        "node_id": "PRR_kwDOWcQkas8AAAABgO9jKw",
+        "user": {
+          "login": "github-actions[bot]",
+          "id": 41898282,
+          "node_id": "MDM6Qm90NDE4OTgyODI=",
+          "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/github-actions%5Bbot%5D",
+          "html_url": "https://github.com/apps/github-actions",
+          "followers_url": "https://api.github.com/users/github-actions%5Bbot%5D/followers",
+          "following_url": "https://api.github.com/users/github-actions%5Bbot%5D/following{/other_user}",
+          "gists_url": "https://api.github.com/users/github-actions%5Bbot%5D/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/github-actions%5Bbot%5D/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/github-actions%5Bbot%5D/subscriptions",
+          "organizations_url": "https://api.github.com/users/github-actions%5Bbot%5D/orgs",
+          "repos_url": "https://api.github.com/users/github-actions%5Bbot%5D/repos",
+          "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/github-actions%5Bbot%5D/received_events",
+          "type": "Bot",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "body": "<!-- c3-auto-review:v1 -->\nAdd a nonblank reviews/47.md, then push to rerun c3 CI.",
+        "state": "CHANGES_REQUESTED",
+        "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458139435",
+        "pull_request_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47",
+        "author_association": "NONE",
+        "is_copilot_code_review": false,
+        "copilot_code_review_effort": null,
+        "_links": {
+          "html": {
+            "href": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458139435"
+          },
+          "pull_request": {
+            "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47"
+          }
+        },
+        "submitted_at": "2026-12-22T10:46:00Z",
+        "commit_id": "0e7a6a44644ac6c86182107c4cdeafb31427067c"
+      },
+      {
+        "id": 6458158405,
+        "node_id": "PRR_kwDOWcQkas8AAAABgO-tRQ",
+        "user": {
+          "login": "copilot-pull-request-reviewer[bot]",
+          "id": 175728472,
+          "node_id": "BOT_kgDOCnlnWA",
+          "avatar_url": "https://avatars.githubusercontent.com/in/946600?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D",
+          "html_url": "https://github.com/apps/copilot-pull-request-reviewer",
+          "followers_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/followers",
+          "following_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/following{/other_user}",
+          "gists_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/subscriptions",
+          "organizations_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/orgs",
+          "repos_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/repos",
+          "events_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/copilot-pull-request-reviewer%5Bbot%5D/received_events",
+          "type": "Bot",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "body": "<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\nNo active issues were identified in the review, which covers the implementation, focused test, and verification notes.\n\n**No open issues** 🎉\n\n<sub>Review effort: Lite (adaptive)</sub>",
+        "state": "COMMENTED",
+        "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458158405",
+        "pull_request_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47",
+        "author_association": "NONE",
+        "is_copilot_code_review": true,
+        "copilot_code_review_effort": "lite",
+        "_links": {
+          "html": {
+            "href": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458158405"
+          },
+          "pull_request": {
+            "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47"
+          }
+        },
+        "submitted_at": "2026-12-22T10:47:20Z",
+        "commit_id": "19d0c2155998b926a06141b02bef2590bbe6f43e"
+      },
+      {
+        "id": 6458181892,
+        "node_id": "PRR_kwDOWcQkas8AAAABgPAJBA",
+        "user": {
+          "login": "github-actions[bot]",
+          "id": 41898282,
+          "node_id": "MDM6Qm90NDE4OTgyODI=",
+          "avatar_url": "https://avatars.githubusercontent.com/in/15368?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/github-actions%5Bbot%5D",
+          "html_url": "https://github.com/apps/github-actions",
+          "followers_url": "https://api.github.com/users/github-actions%5Bbot%5D/followers",
+          "following_url": "https://api.github.com/users/github-actions%5Bbot%5D/following{/other_user}",
+          "gists_url": "https://api.github.com/users/github-actions%5Bbot%5D/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/github-actions%5Bbot%5D/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/github-actions%5Bbot%5D/subscriptions",
+          "organizations_url": "https://api.github.com/users/github-actions%5Bbot%5D/orgs",
+          "repos_url": "https://api.github.com/users/github-actions%5Bbot%5D/repos",
+          "events_url": "https://api.github.com/users/github-actions%5Bbot%5D/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/github-actions%5Bbot%5D/received_events",
+          "type": "Bot",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "body": "<!-- c3-auto-review:v1 -->\nReview note present for this head.",
+        "state": "APPROVED",
+        "html_url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458181892",
+        "pull_request_url": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47",
+        "author_association": "NONE",
+        "is_copilot_code_review": false,
+        "copilot_code_review_effort": null,
+        "_links": {
+          "html": {
+            "href": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47#pullrequestreview-6458181892"
+          },
+          "pull_request": {
+            "href": "https://api.github.com/repos/dunalduck0/archon-lite-arena-c3/pulls/47"
+          }
+        },
+        "submitted_at": "2026-12-22T10:48:56Z",
+        "commit_id": "19d0c2155998b926a06141b02bef2590bbe6f43e"
+      }
+    ],
+    "final": {
+      "runs": [
+        {
+          "id": "18f622e8-1877-4048-93de-3095c2cc143c",
+          "status": "finished",
+          "author_login": "dunalduck0",
+          "attempt_id": 5,
+          "worktree_path": "/home/copilot-dev/arena/c3/live/worktrees/18f622e8-1877-4048-93de-3095c2cc143c",
+          "error_message": null
+        }
+      ],
+      "prs": [
+        {
+          "run_id": "18f622e8-1877-4048-93de-3095c2cc143c",
+          "pr_number": 47,
+          "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/47",
+          "status": "merged",
+          "repair_attempts": 1,
+          "head_sha": "19d0c2155998b926a06141b02bef2590bbe6f43e",
+          "branch": "c3/trusted-review-mxyks93x"
+        }
+      ]
+    },
+    "operatorReviewOrMerge": false,
+    "completedAt": "2026-12-22T10:49:25.733Z"
+  },
+  "bobAfterFinalDeployment": {
+    "sessionId": "1dc6e421-8c7b-4058-a52b-b33186965459",
+    "runId": "a52f5c5c-0bf5-4ea7-b480-c268dc10fe9e",
+    "output": "cedd71287915db497104804d02b1c2dc45b17fa0e89c7f27346fbfcd49769c92 -"
+  },
+  "finishedAt": "2026-12-22T10:50:09.380Z",
+  "steps": [
+    {
+      "scenario": "s1-shared-session",
+      "label": "Sign-in page",
+      "image": "s1-shared-session/01-sign-in-page.png",
+      "url": "https://192.168.1.55:4343/login"
+    },
+    {
+      "scenario": "s1-shared-session",
+      "label": "Device-flow sign-in not repeated",
+      "note": "No new sign-in is allowed. Existing stored grants are verified against GitHub and reused through product Identity.createBrowserSession, not via a new browser login."
+    },
+    {
+      "scenario": "s4-copilot-revocation",
+      "label": "Real revocation",
+      "note": "SKIPPED: the user's GitHub-side revoke is not authorized yet. Service-rejection regression coverage is not a live revoke; no stored token is deleted or overwritten."
+    },
+    {
+      "scenario": "trusted-reviewer",
+      "label": "Agent opens its own PR before the trusted reviewer decision",
+      "image": "trusted-reviewer/01-pr-opened.png",
+      "url": "https://192.168.1.55:4343/sessions/4a4f77f0-e803-48c4-bd5b-ade2a5e64ed5"
+    },
+    {
+      "scenario": "trusted-reviewer",
+      "label": "Trusted default-branch reviewer requests the missing acceptance note",
+      "image": "trusted-reviewer/02-requested-changes.png",
+      "url": "https://192.168.1.55:4343/sessions/4a4f77f0-e803-48c4-bd5b-ade2a5e64ed5"
+    },
+    {
+      "scenario": "trusted-reviewer",
+      "label": "Agent's same-PR trusted-reviewer delivery ends finished",
+      "image": "trusted-reviewer/03-final.png",
+      "url": "https://192.168.1.55:4343/sessions/4a4f77f0-e803-48c4-bd5b-ade2a5e64ed5"
+    },
+    {
+      "scenario": "trusted-reviewer",
+      "label": "Fresh merged PR mark appears on Home",
+      "image": "trusted-reviewer/04-home-mark.png",
+      "url": "https://192.168.1.55:4343/"
+    },
+    {
+      "scenario": "trusted-reviewer",
+      "label": "Bob's exact pipeline still works after final deployment",
+      "image": "trusted-reviewer/05-bob-shell.png",
+      "url": "https://192.168.1.55:4343/sessions/1dc6e421-8c7b-4058-a52b-b33186965459"
+    }
+  ]
+}
