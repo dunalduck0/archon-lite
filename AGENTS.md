@@ -36,10 +36,18 @@ The design approval revision is the SHA-256 digest of the sorted `docs/design-do
 
 <!-- Only code-feature updates this section to match the repository folders before publishing each milestone. -->
 
+- `src/server/`: Node HTTPS entry point and the operator-only PostgreSQL readiness adapter.
+- `src/web/`: signed-out browser page, local styles and generic HTTP handling.
+- `deploy/`: rootless Docker deployment, image build, backup and isolated restoration.
+- `tests/web/`: HTTP and signed-out page contract tests.
+- `tests/deployment/`: real PostgreSQL and private deployment contract tests.
+- `.github/workflows/`: Linux CI runs `npm ci` then `npm run gate` with real PostgreSQL 17; also owns the PostgreSQL mirror.
+- `docs/`: product design, plans and PR workflow; `docs/design-docs/ui-references/` holds reference images.
+
 ## Environments
 
 | Environment | What it is | What you can do with it |
 |---|---|---|
 | Windows machine | Runs the GitHub Copilot app, where the user drives agents that write Archon-Lite's code. Archon-Lite is not deployed or run here. | Edit code, run agents, commit, push and open PRs. Run one non-interactive command at a time on the Ubuntu server with `ssh homeserver-dev '<command>'`, which uses key-only sign-in and never prompts. A bare `ssh homeserver-dev` with no command is not a valid check. Open Sessions in Edge once it is deployed. Browser tests use Edge with a new disposable profile, never the everyday one. |
-| GitHub Actions | The **Linux Verification Gate (Offline + Docker/Postgres Integration)** job runs on every push and PR. It always verifies repository policy hooks and runs the optional Node test command when `package.json` exists. Plan M-01 adds the PostgreSQL 17 integration gate; scripted browser checks come later. It does not run Archon-Lite as a service. | See whether a commit passes the required gate before merge. |
+| GitHub Actions | The **Linux Verification Gate (Offline + Docker/Postgres Integration)** job runs on every push and PR. It verifies repository policy hooks, the append-only plan history and `npm run gate` against real PostgreSQL 17. The PostgreSQL mirror job owns the digest-pinned GHCR image. Scripted browser checks come later. It does not run Archon-Lite as a service. | See whether a commit passes the required gate before merge. |
 | Ubuntu server | The only Ubuntu 26 server, `homeserver-dev`, on the home network. It runs rootless Docker 29, and the agent's account has no sudo. PostgreSQL runs only as containers, never on the host. SSH has `DisableForwarding yes`, so there are no tunnels: test servers bind to `192.168.1.55:<port>` with self-signed TLS, and Edge on Windows reaches them over the LAN. Archon-Lite will be deployed here and run with PostgreSQL and rootless Docker dev containers, serving Sessions over HTTPS. | Deploy and run Archon-Lite, and check it end to end with commands over `ssh homeserver-dev` and in Edge from the Windows machine. |

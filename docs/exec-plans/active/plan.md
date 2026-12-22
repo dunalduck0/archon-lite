@@ -32,7 +32,7 @@ Before R7 enables unattended writes, verify credential isolation in automated te
 
 One deployed backend, a frontend in Windows Edge and one admitted GitHub account. No Sessions, conversations, Copilot, agent tools, repository operations or theme controls.
 
-**Baseline:** No app, tests or package manifest. GitHub Actions [Linux Verification Gate](../../../.github/workflows/ci.yml) verifies the repository policy hooks and skips Node testing without `package.json`. M-01 adds `npm run gate` and real PostgreSQL integration tests; both are **planned**.
+**Initial baseline:** No app, tests or package manifest. GitHub Actions initially skipped testing without `package.json`. M-01 supplied `npm run gate`, the PostgreSQL 17 integration checks and the deployed R1 entry point. Delivery status is in the Progress log; later policy work adds the hook and append-only history checks to the same **Linux Verification Gate (Offline + Docker/Postgres Integration)**.
 
 #### M-01 — Open the deployed application in Edge
 
@@ -224,3 +224,8 @@ The agent uses the real deployed app in **Windows Edge** with fresh disposable p
 - 2026-12-21 — PLAN UPDATED IN PLACE — User approved the plan with the revised R5 row. R5 remains blocked pending design updates to §§3 and 7 via `talk-feature`.
 - 2026-12-21 — PLAN UPDATED IN PLACE — Revised design §§3 and 7 unblock R5. Sessions search and write cover D5 and support D10 in R9. Search uses filters and BM25 only; hybrid search and embeddings were removed from the design. Memory awaits research. M-01 provisions PostgreSQL 17 and checks `pg_textsearch` compatibility for later.
 - 2026-12-22 — PLAN UPDATED IN PLACE — Reconciled the reset active roadmap with DESIGN §6 and UI §9 IDs. R1 now owns the S-11 admission subset, R4 owns the coding and structural scenarios, R5 explicitly defers Memory, R9 owns the full removal behavior and all S/U scenarios have a release owner.
+- 2026-12-21 — M-01 STARTED — dunalduck0-r1-m01
+- 2026-12-21 — M-01 DONE — CI: Linux tests https://github.com/dunalduck0/archon-lite/actions/runs/50966010896/job/157339775349 — live: disposable Windows Edge default trust without a certificate pin opened the signed-out page over TLS 1.3; private PostgreSQL 17 readiness, app/database restart, and isolated backup restore with known-record and negative checks passed — notes: reviewed implementation 6c57f3b7d38aec2cfa73466146574c0ac8ecb41c; docs head 80455fbcf7606cdb2568237c5d78932c603a2aa9; PR #79; Node terminates TLS and database readiness is operator-only
+- 2026-12-21 — M-01 BLOCKED — native high findings remain after two native fix passes: restore-check SQL must be read-only and documented PG_VOLUME persistence must select the intended database; live acceptance passed but delivery is not complete
+- 2026-12-21 — M-01 BLOCKER: native review repair limit reached — workspace owner must authorize the next action; see PR #79 native reviews 6452734922 and 6452860180
+- 2026-12-21 — M-01 UNBLOCKED — workspace owner authorized the remaining native-thread dispositions; the prior repair-limit blocker no longer applies. Live acceptance passed; see PR #79 for the native-thread decisions.

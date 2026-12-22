@@ -1,0 +1,75 @@
+name: archon-lite-r1-m01
+
+x-build: &build
+  image: archon-lite-r1-m01:local
+  build:
+    context: ..
+    dockerfile: deploy/Dockerfile
+
+services:
+  app:
+    <<: *build
+    restart: unless-stopped
+    read_only: true
+    environment:
+      TLS_CERT_FILE: /run/archon/tls/cert.pem
+      TLS_KEY_FILE: /run/archon/tls/key.pem
+    ports:
+      - "192.168.1.55:${APP_PORT:-4543}:8443"
+    volumes:
+      - ./secrets/tls-cert.pem:/run/archon/tls/cert.pem:ro
+      - ./secrets/tls-key.pem:/run/archon/tls/key.pem:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [web]
+    healthcheck:
+      # Local probe only: the browser verifies the operator's LAN certificate.
+      test: ["CMD", "node", "-e", "require('node:https').get({hostname:'127.0.0.1',port:8443,path:'/health',rejectUnauthorized:false},r=>{r.resume();process.exit(r.statusCode===200?0:1)}).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  postgres:
+    image: postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: archon
+      POSTGRES_DB: archon
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./secrets/postgres-password:/run/secrets/postgres-password:ro
+    networks: [database]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U archon -d archon"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  db-check:
+    <<: *build
+    profiles: [operator]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: archon
+      PGUSER: archon
+      PGPASSWORD_FILE: /run/secrets/postgres-password
+    volumes:
+      - ./secrets/postgres-password:/run/secrets/postgres-password:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [database]
+    command: ["node", "dist/server/database.js"]
+    restart: "no"
+
+networks:
+  web:
+  database:
+    internal: true
+
+volumes:
+  pgdata:
+    name: ${PG_VOLUME:-archon-lite-r1-m01_pgdata}
