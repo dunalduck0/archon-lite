@@ -69,7 +69,7 @@ The owning session or its authorized automation publishes on behalf of the read-
 
 ### Log every deferred item as an issue
 
-Every problem left for later gets a GitHub issue before the PR is handed off or merged: each non-blocking review finding, local or native, left unfixed, and anything the user decides to defer. Logging an issue never lifts a review or merge gate: a `critical` or `high` finding stays a blocker even when the user defers it. Findings about the same problem share one issue. Label it `deferred-by-user` when the user decided, otherwise `deferred-by-agent`, so the user's decisions stand out when prioritizing. Create a missing label. If an open deferred issue already covers the problem, add the findings to it instead of opening another.
+Every problem left for later gets a GitHub issue before the PR is handed off or merged: each non-blocking review finding, local or native, left unfixed, and anything the user decides to defer. Logging an issue never lifts a review or merge gate: a `critical` or `high` finding stays a blocker even when the user defers it. Findings about the same problem share one issue. Label it `deferred-by-user` when the user decided, otherwise `deferred-by-agent`, so the user's decisions stand out when prioritizing. Also label it `release-N` for the release that should pick it up, by default the one after the current release. Create a missing label. If an open deferred issue already covers the problem, add the findings to it instead of opening another.
 
 Make each issue complete enough to act on without reading the PR:
 
@@ -80,7 +80,7 @@ Make each issue complete enough to act on without reading the PR:
 
 Issues can be public. Never put secrets, tokens, callback URLs or codes, cookies, environment values, key material, or raw page or SSH output in them. Describe a security problem by the broken control and its impact, without a ready-to-use exploit.
 
-Link the issue in the deferral reply. A later PR that fixes it closes it with `Closes #N`. `plan-feature` goes through every open deferred issue when it plans the next release.
+Link the issue in the deferral reply. A later PR that fixes it closes it with `Closes #N`. `plan-feature` goes through the open `release-N` issues when it plans Release N.
 
 ## Native review
 
