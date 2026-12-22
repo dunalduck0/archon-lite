@@ -26,6 +26,14 @@ function assertPrivatePostgres(compose) {
   assert.doesNotMatch(service(compose, 'app'), /networks: \[[^\]]*database/);
 }
 
+function assertLockedTarball(entry) {
+  if (!entry.resolved) return;
+  assert.match(entry.integrity, /^sha512-/);
+  assert.ok(/^https:\/\/registry\.npmjs\.org\//.test(entry.resolved) ||
+    /^https:\/\/(?:github\.com\/dunalduck0\/redact\/releases\/download\/[^/]+\/[^?#]+|api\.github\.com\/repos\/dunalduck0\/redact\/releases\/assets\/[0-9]+)$/.test(entry.resolved),
+  'tarball must come from public npm or the pinned redact GitHub release');
+}
+
 test('database readiness uses real PostgreSQL 17 and returns no credentials', async () => {
   assert.ok(process.env.PGHOST, 'PGHOST must select the real PostgreSQL service');
   assert.equal(process.env.PGUSER, 'archon');
@@ -71,6 +79,8 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(ci, /docker\/login-action@[a-f0-9]{40}/);
   assert.match(ci, /if: github\.ref == 'refs\/heads\/main' && github\.event_name == 'push'/);
   assert.match(ci, /npm_config_registry: https:\/\/registry\.npmjs\.org/);
+  assert.match(ci, /npm_config_replace_registry_host: npmjs/);
+  assert.match(await read('deploy/Dockerfile'), /npm_config_replace_registry_host=npmjs/);
   const restore = await read('deploy/restore-check.sh');
   assert.match(restore, /-P null=NULL/);
   assert.match(restore, /docker stop --time 30 "\$container"/);
@@ -88,10 +98,12 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(await read('deploy/.gitignore'), /^\.env$/m);
   const lock = JSON.parse(await read('package-lock.json'));
   for (const entry of Object.values(lock.packages)) {
-    if (!entry.resolved) continue;
-    assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//);
-    assert.match(entry.integrity, /^sha512-/);
+    assertLockedTarball(entry);
   }
+  assertLockedTarball({ resolved: 'https://github.com/dunalduck0/redact/releases/download/v1/redact.tgz', integrity: 'sha512-pinned' });
+  assertLockedTarball({ resolved: 'https://api.github.com/repos/dunalduck0/redact/releases/assets/123', integrity: 'sha512-pinned' });
+  assert.throws(() => assertLockedTarball({ resolved: 'https://github.com/another/project/releases/download/v1/file.tgz', integrity: 'sha512-pinned' }), /tarball/);
+  assert.throws(() => assertLockedTarball({ resolved: 'https://github.com/dunalduck0/redact/releases/download/v1/redact.tgz', integrity: 'sha1-unpinned' }), /sha512/);
 });
 
 test('deployment separates bootstrap, migrations and runtime; local superuser login is rejected', async () => {
