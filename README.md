@@ -46,7 +46,7 @@ The host parent is `0700`: only the candidate owner can reach these files; `0644
 From Windows in the feature worktree (only the pinned commit is transferred):
 
 ```powershell
-git archive --format=tar -o "$env:TEMP\archon-lite-r1-m01.tar" HEAD
+git -c core.autocrlf=false archive --format=tar -o "$env:TEMP\archon-lite-r1-m01.tar" HEAD
 ssh homeserver-dev 'mkdir -p /home/copilot-dev/archon-lite-r1-m01 && chmod 700 /home/copilot-dev/archon-lite-r1-m01'
 scp "$env:TEMP\archon-lite-r1-m01.tar" homeserver-dev:/home/copilot-dev/archon-lite-r1-m01/source.tar
 ssh homeserver-dev 'tar -xf /home/copilot-dev/archon-lite-r1-m01/source.tar -C /home/copilot-dev/archon-lite-r1-m01'

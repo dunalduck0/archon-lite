@@ -31,6 +31,7 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(compose, /pgdata:/);
   assert.match(compose, /read_only: true/);
   assert.match(await read('deploy/Dockerfile.dockerignore'), /!src\/\*\*/);
+  assert.match(await read('deploy/.gitattributes'), /eol=lf/);
   assert.doesNotMatch(compose, /docker\.sock|privileged:|network_mode:\s*host|ports:\s*\n\s+-\s*["']?(?:0\.0\.0\.0|127\.|[0-9]+:)/);
   const postgres = compose.split('  postgres:')[1];
   assert.ok(postgres);
