@@ -5,7 +5,7 @@ import { GitHubClient } from '../../dist/identity/github.js';
 import { Identity } from '../../dist/identity/identity.js';
 import { IdentityStore } from '../../dist/identity/store.js';
 import { createWebHandler } from '../../dist/web/server.js';
-import { listen, query, startFakeGitHub, temporaryDatabase, waitFor } from '../identity/helpers.mjs';
+import { listen, query, startFakeGitHub, temporaryDatabase } from '../identity/helpers.mjs';
 
 const session = '__Host-archon_session';
 const signIn = '__Host-archon_signin';
@@ -264,54 +264,6 @@ test('a signed-in browser starts no new sign-in, and sign-out stops one still sa
   assert.ok(!finished.headers.getSetCookie().some(header => header.startsWith(`${session}=`) && !/Max-Age=0\b/.test(header)));
   assert.equal((await query(config, 'SELECT count(*)::int AS n FROM identity_sessions')).rows[0].n, 1); // only the other browser's
   assertSignedOut(await edge.get('/'));
-  assert.match((await other.get('/')).body, /Sign out/);
-});
-
-test('sign-out stops every sign-in the browser started in other tabs, even one whose cookie it no longer holds', async t => {
-  const { config, store, fake, signInAs, browser } = await setup(t);
-  await store.admit(583231, 2);
-  const octocat = { id: 583231, login: 'octocat' };
-  const codeOn = page => page.body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
-  const other = browser();
-  await signInAs(other, octocat);
-
-  // Tabs A and C started before either had the pending cookie; tab B's later sign-in then cleared it.
-  const edge = browser();
-  await edge.get('/');
-  assert.ok(edge.cookies.has('__Host-archon_browser'));
-  const tabs = [];
-  for (let tab = 0; tab < 2; tab += 1) {
-    await edge.get('/auth/github');
-    const cookie = edge.cookies.get(signIn);
-    const code = codeOn(await edge.get('/auth/github/device'));
-    assert.ok(cookie && code);
-    fake.approve(code, octocat);
-    tabs.push(`__Host-archon_browser=${edge.cookies.get('__Host-archon_browser')}; ${signIn}=${cookie}`);
-    edge.cookies.delete(signIn);
-  }
-  const [tabA, tabC] = tabs;
-  assert.equal((await signInAs(edge, octocat)).location, '/');
-  assert.ok(!edge.cookies.has(signIn));
-
-  // Tab C finished just before sign-out; its response, carrying a new session, is still on its way.
-  const inTransit = await fetch(`${edge.base}/auth/github/device`, { redirect: 'manual', headers: { cookie: tabC } });
-  const late = inTransit.headers.getSetCookie().find(header => header.startsWith(`${session}=`))?.split(';')[0].split('=')[1];
-  assert.ok(late);
-
-  // Tab A is still asking GitHub who approved it when the browser signs out.
-  const release = fake.hold('/user');
-  const lookups = fake.requestsTo('/user').length;
-  const finishing = edge.request('/auth/github/device', { headers: { cookie: tabA } });
-  await waitFor(() => fake.requestsTo('/user').length > lookups);
-  const signedOut = await edge.post('/auth/sign-out', { csrf: csrf(await edge.get('/')) });
-  assert.equal(signedOut.status, 303);
-  release();
-  const finished = await finishing;
-  assert.ok(!finished.headers.getSetCookie().some(header => header.startsWith(`${session}=`) && !/Max-Age=0\b/.test(header)));
-  assertSignedOut(await edge.get('/'));
-  edge.cookies.set(session, late);
-  assertSignedOut(await edge.get('/'));
-  assert.equal((await query(config, 'SELECT count(*)::int AS n FROM identity_sessions')).rows[0].n, 1); // only the other browser's
   assert.match((await other.get('/')).body, /Sign out/);
 });
 

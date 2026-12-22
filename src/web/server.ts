@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { identityFromEnvironment, type Identity, type Member } from '../identity/identity.js';
 
@@ -12,9 +11,6 @@ const headers = {
 
 const sessionCookie = '__Host-archon_session';
 const signInCookie = '__Host-archon_signin';
-/** Shared by all of a browser's tabs and set before any sign-in starts, so sign-out can find every one of them. */
-const browserCookie = '__Host-archon_browser';
-const browserMaxAge = 400 * 24 * 60 * 60;
 
 const githubMark = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.18-3.37-1.18-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02A9.6 9.6 0 0 1 12 6.99c.85 0 1.7.11 2.5.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.4.1 2.65.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.86v2.59c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>';
 
@@ -125,14 +121,6 @@ function readCookie(request: IncomingMessage, name: string): string | undefined 
   return undefined;
 }
 
-/** This browser's ID, minting one (with the cookie that sets it) when it has none yet. */
-function browserId(request: IncomingMessage): { id: string; cookies: string[] } {
-  const current = readCookie(request, browserCookie);
-  if (current && /^[A-Za-z0-9_-]{43}$/.test(current)) return { id: current, cookies: [] };
-  const id = randomBytes(32).toString('base64url');
-  return { id, cookies: [setCookie(browserCookie, id, browserMaxAge)] };
-}
-
 async function readForm(request: IncomingMessage, limit = 2048): Promise<URLSearchParams | null> {
   if (!/^application\/x-www-form-urlencoded\b/i.test(request.headers['content-type'] ?? '')) return null;
   let body = '';
@@ -163,10 +151,9 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
     const service = identity();
     const token = readCookie(request, sessionCookie);
     const form = await readForm(request);
-    // Sign-in this browser started, in any tab, must not sign it back in; Identity cancels it.
+    // A sign-in this browser started earlier must not sign it back in; Identity cancels it.
     const pending = readCookie(request, signInCookie);
-    const browser = readCookie(request, browserCookie);
-    if (!service || !token || !sameOrigin(request) || !form || !(await service.signOut(token, form.get('csrf') ?? '', pending, browser))) {
+    if (!service || !token || !sameOrigin(request) || !form || !(await service.signOut(token, form.get('csrf') ?? '', pending))) {
       send(response, 403, 'Forbidden');
       return;
     }
@@ -176,7 +163,7 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
     const service = token ? identity() : null;
     const member = token && service ? await service.authenticate(token) : null;
     if (member && token && service) html(response, 200, signedInPage(member, service.signOutToken(token)));
-    else html(response, 200, signedOutPage, [...browserId(request).cookies, ...(token ? [clearCookie(sessionCookie)] : [])]);
+    else html(response, 200, signedOutPage, token ? [clearCookie(sessionCookie)] : []);
   } else if (path === '/auth/github') {
     const service = identity();
     if (!service) {
@@ -184,13 +171,10 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
       return;
     }
     let started: { browserToken: string; maxAge: number } | null;
-    const browser = browserId(request);
     try {
       // A signed-in browser has nothing to start, so no sign-in can outlast its sign-out.
       const current = readCookie(request, sessionCookie);
-      started = current && (await service.authenticate(current))
-        ? null
-        : await service.beginSignIn(readCookie(request, signInCookie), browser.id);
+      started = current && (await service.authenticate(current)) ? null : await service.beginSignIn(readCookie(request, signInCookie));
     } catch {
       html(response, 503, signInFailedPage);
       return;
@@ -199,7 +183,7 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
       redirect(response, '/');
       return;
     }
-    redirect(response, '/auth/github/device', [...browser.cookies, setCookie(signInCookie, started.browserToken, started.maxAge)]);
+    redirect(response, '/auth/github/device', [setCookie(signInCookie, started.browserToken, started.maxAge)]);
   } else if (path === '/auth/github/device') {
     const token = readCookie(request, signInCookie);
     const service = identity();

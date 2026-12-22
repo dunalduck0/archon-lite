@@ -18,13 +18,6 @@ export const migrations: ReadonlyArray<{ version: number; sql: string }> = [
       );
       CREATE INDEX identity_sessions_expires_at ON identity_sessions (expires_at);
     `
-  },
-  {
-    version: 2,
-    sql: `
-      ALTER TABLE identity_sessions ADD COLUMN browser_hash bytea CHECK (octet_length(browser_hash) = 32);
-      CREATE INDEX identity_sessions_browser_hash ON identity_sessions (browser_hash);
-    `
   }
 ];
 
