@@ -73,7 +73,7 @@ The paths and line numbers below are fictional, not evidence about the repositor
 **Mismatch input:** `save.ts:12-14` computes `stale`, writes, then returns `conflict` if stale. `save.test.ts:20-26` checks fresh bytes but only the stale status. Expected report:
 
 > **Reviewed:** File edit coverage in `design.md:8` and `plan.md:14`.
-> **D1:** The plan (`plan.md:14`) says the test protects newer edits, but it does not. `save.test.ts:20-26` checks only that a stale save returns `conflict`; it never rereads the file. Meanwhile `save.ts:12-14` writes before it returns `conflict`, so a stale save still overwrites the newer content. This matters because the test passes while another user's changes are lost, which is the failure `design.md:8` forbids. Mark the plan's coverage incomplete until the test rereads the file after a conflict and confirms the newer content is intact.
+> **D1 (high):** The plan (`plan.md:14`) says the test protects newer edits, but it does not. `save.test.ts:20-26` checks only that a stale save returns `conflict`; it never rereads the file. Meanwhile `save.ts:12-14` writes before it returns `conflict`, so a stale save still overwrites the newer content. This matters because the test passes while another user's changes are lost, which is the failure `design.md:8` forbids. Mark the plan's coverage incomplete until the test rereads the file after a conflict and confirms the newer content is intact.
 
 **Matching input:** Same sources, but `save` rejects before writing and the test rereads the file. Expected report:
 
@@ -82,4 +82,4 @@ The paths and line numbers below are fictional, not evidence about the repositor
 **Prose-only input:** A release promises adaptive browser exploration; the complete plan covers only recorded playback and confirms no selector exists. Expected report:
 
 > **Reviewed:** Browser release plan.
-> **D1:** The release promises adaptive browser exploration (`design.md:32`), but the plan only plays back recorded instructions (`plan-browser.md:5`). No task chooses the next action from what the page shows. This matters because the release can pass while the browser follows a fixed script, so the user never gets the promised exploration. Assign action selection to the browser task, and verify it by showing that different page states lead to different actions.
+> **D1 (high):** The release promises adaptive browser exploration (`design.md:32`), but the plan only plays back recorded instructions (`plan-browser.md:5`). No task chooses the next action from what the page shows. This matters because the release can pass while the browser follows a fixed script, so the user never gets the promised exploration. Assign action selection to the browser task, and verify it by showing that different page states lead to different actions.
