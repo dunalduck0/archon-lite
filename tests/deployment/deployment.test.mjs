@@ -106,6 +106,27 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.throws(() => assertLockedTarball({ resolved: 'https://github.com/dunalduck0/redact/releases/download/v1/redact.tgz', integrity: 'sha1-unpinned' }), /sha512/);
 });
 
+test('Docker build context includes the SQL copied by the runtime image but not deployment secrets', async () => {
+  const dockerfile = await read('deploy/Dockerfile');
+  const copies = [...dockerfile.matchAll(/^COPY (deploy\/\S+) \.\/(deploy\/\S+)$/gm)];
+  assert.ok(copies.length, 'runtime must copy its database role SQL');
+  const rules = (await read('deploy/Dockerfile.dockerignore')).trim().split(/\r?\n/);
+  assert.equal(rules[0], '**');
+  for (const [, source, destination] of copies) {
+    assert.equal(source, destination);
+    assert.match(await read(source), /CREATE ROLE archon_migrate/);
+    const directory = source.slice(0, source.lastIndexOf('/') + 1);
+    const parent = rules.indexOf(`!${directory}`);
+    const file = rules.indexOf(`!${source}`);
+    assert.ok(parent > 0 && file > parent, `${source} and its parent must be explicitly included in order`);
+    assert.ok(!rules.slice(file + 1).some(rule => rule === directory || rule === source || rule === '**'),
+      `${source} must not be excluded again`);
+  }
+  for (const excluded of ['deploy/secrets/postgres-password', 'deploy/compose.yaml', 'docs/operations.md']) {
+    assert.ok(!rules.includes(`!${excluded}`), excluded);
+  }
+});
+
 test('deployment separates bootstrap, migrations and runtime; local superuser login is rejected', async () => {
   const compose = await read('deploy/compose.yaml');
   assert.match(service(compose, 'app'), /PGUSER: archon_app/);
