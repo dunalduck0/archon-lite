@@ -67,14 +67,44 @@ export const siteScript = String.raw`(() => {
     if (!flow || !value) return;
     const previous = copyState(flow);
     let copied = previous === 'copied';
-    const attempted = previous === 'attempted';
     let pending = null;
     let retryCopy = false;
     let openedWhilePending = false;
+    let manualCopy = false;
+    let ignoredSelection = null;
     function message(text) { status.textContent = text; }
     function record(state) { recordCopy(state, flow); }
     function gestureAvailable() {
       return document.hasFocus?.() === true && navigator.userActivation?.isActive === true;
+    }
+    function selectedCode() {
+      const selection = document.getSelection();
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
+      const range = selection.getRangeAt?.(0);
+      const intersects = range?.intersectsNode?.(code) ?? selection.containsNode?.(code, true) ??
+        (selection.anchorNode === code || selection.focusNode === code);
+      if (!intersects) return null;
+      return {
+        start: range?.startContainer ?? selection.anchorNode, startOffset: range?.startOffset ?? selection.anchorOffset,
+        end: range?.endContainer ?? selection.focusNode, endOffset: range?.endOffset ?? selection.focusOffset
+      };
+    }
+    function sameSelection(left, right) {
+      return !!left && !!right && left.start === right.start && left.startOffset === right.startOffset &&
+        left.end === right.end && left.endOffset === right.endOffset;
+    }
+    function clearManual() {
+      manualCopy = false;
+      ignoredSelection = selectedCode();
+    }
+    function selectionChanged() {
+      const selected = selectedCode();
+      if (selected) ignoredSelection = null;
+      else { manualCopy = false; ignoredSelection = null; }
+    }
+    function copying() {
+      const selected = selectedCode();
+      return manualCopy || (!!selected && !sameSelection(selected, ignoredSelection));
     }
     function select(retry = false) {
       const selection = document.getSelection();
@@ -82,9 +112,26 @@ export const siteScript = String.raw`(() => {
       range.selectNodeContents(code);
       selection.removeAllRanges();
       selection.addRange(range);
+      manualCopy = true;
+      ignoredSelection = null;
       code.focus();
       message(retry ? 'Select the code and copy it manually (Ctrl+C or the browser menu), or click Copy code again to retry.'
         : 'Select the code and copy it manually (Ctrl+C or the browser menu).');
+    }
+    document.addEventListener('selectionchange', selectionChanged);
+    document.addEventListener('copy', clearManual);
+    document.addEventListener('focusout', event => {
+      if (event.target === code || code.contains?.(event.target)) clearManual();
+    });
+    code.addEventListener('blur', clearManual);
+    window.addEventListener('blur', clearManual);
+    const refreshSeconds = Number(code.dataset.refreshSeconds);
+    if (Number.isInteger(refreshSeconds) && refreshSeconds > 0) {
+      const poll = () => {
+        if (!copying()) window.location.reload();
+        window.setTimeout(poll, refreshSeconds * 1000);
+      };
+      window.setTimeout(poll, refreshSeconds * 1000);
     }
     function write(manual = false) {
       if (copied && !manual) return Promise.resolve(true);
@@ -126,11 +173,25 @@ export const siteScript = String.raw`(() => {
       pending = attempt;
       return pending;
     }
+    function automatic() {
+      const claim = () => {
+        const latest = copyState(flow);
+        if (latest === 'copied') { copied = true; message('Code copied. Paste it on GitHub.'); return; }
+        if (latest === 'attempted') { message('Select the code and copy it manually, or use Open GitHub to retry copying.'); return; }
+        record('attempted');
+        return write();
+      };
+      let ran = false;
+      const locked = () => { ran = true; return claim(); };
+      try {
+        if (navigator.locks?.request) {
+          return Promise.resolve(navigator.locks.request(copyKey + ':' + flow, locked)).catch(() => { if (!ran) return claim(); });
+        }
+      } catch { /* Fall back when locks are unavailable. */ }
+      if (!ran) return claim();
+    }
     if (copied) message('Code copied. Paste it on GitHub.');
-    else if (!attempted) {
-      record('attempted');
-      write();
-    } else message('Select the code and copy it manually, or use Open GitHub to retry copying.');
+    else automatic();
     open.addEventListener('click', event => {
       if (event.button > 0) return;
       if (copied) return;

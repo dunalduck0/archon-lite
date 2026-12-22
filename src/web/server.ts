@@ -74,11 +74,11 @@ ${signInLink}`);
 function devicePage(userCode: string, verificationUri: string, refreshSeconds: number, flow: string): string {
   return layout(`<h1 id="title">Confirm on GitHub</h1>
 <p class="description">Open GitHub and enter this code to sign in.</p>
-<p><code class="user-code" data-device-code data-flow="${flow}" tabindex="0">${escape(userCode)}</code></p>
+<p><code class="user-code" data-device-code data-flow="${flow}" data-refresh-seconds="${refreshSeconds}" tabindex="0">${escape(userCode)}</code></p>
 <button type="button" data-copy-code>Copy code</button>
 <a class="sign-in" data-open-github href="${escape(verificationUri)}" target="_blank" rel="noopener noreferrer">${githubMark}Open GitHub</a>
 <p class="hint" data-copy-status role="status" aria-live="polite">You can also select the code and copy it manually.</p>
-<p class="hint">This page checks GitHub every few seconds and continues after you approve.</p>`, { head: `<meta http-equiv="refresh" content="${refreshSeconds}">\n` });
+<p class="hint">This page checks GitHub every few seconds and continues after you approve.</p>`, { head: `<noscript><meta http-equiv="refresh" content="${refreshSeconds}"></noscript>\n` });
 }
 
 function signedInPage(member: Member, signOutToken: string): string {

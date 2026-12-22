@@ -1,21 +1,30 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import vm from 'node:vm';
+import { GitHubClient } from '../../dist/identity/github.js';
+import { Identity } from '../../dist/identity/identity.js';
+import { IdentityStore } from '../../dist/identity/store.js';
 import { createWebHandler } from '../../dist/web/server.js';
-import { listen } from '../identity/helpers.mjs';
+import { listen, startFakeGitHub, temporaryDatabase } from '../identity/helpers.mjs';
 
 const code = 'ABCD-0001';
 const copyKey = 'archon-lite-device-copy';
 const themeKey = 'archon-lite-theme';
 
 async function pages(t) {
-  const identity = {
-    beginSignIn: async () => ({ browserToken: 'A'.repeat(43), maxAge: 900 }),
-    continueSignIn: async () => ({ status: 'pending', userCode: code, verificationUri: 'https://github.com/login/device', refreshSeconds: 5 }),
-    authenticate: async () => null
-  };
+  const config = await temporaryDatabase(t);
+  const store = IdentityStore.fromConfig(config);
+  t.after(() => store.close());
+  const fake = await startFakeGitHub(t);
+  fake.state.interval = 5;
+  const identity = new Identity({ store, github: new GitHubClient('test-client', fake.endpoints) });
   const base = await listen(t, createWebHandler(() => identity));
-  return { base, get: async path => fetch(`${base}${path}`, path === '/auth/github/device' ? { headers: { cookie: `__Host-archon_signin=${'A'.repeat(43)}` } } : {}) };
+  const start = await fetch(`${base}/auth/github`, { redirect: 'manual' });
+  assert.equal(start.status, 303);
+  assert.equal(start.headers.get('location'), '/auth/github/device');
+  const cookie = start.headers.getSetCookie()[0]?.split(';')[0];
+  assert.match(cookie, /^__Host-archon_signin=/);
+  return { base, get: async path => fetch(`${base}${path}`, path === '/auth/github/device' ? { headers: { cookie } } : {}) };
 }
 
 function browser(storage = new Map(), options = {}) {
@@ -33,6 +42,22 @@ function browser(storage = new Map(), options = {}) {
   const attemptContexts = [];
   const selections = [];
   const clipboardContents = [];
+  let selectionRange = null;
+  const selection = {
+    get rangeCount() { return selectionRange ? 1 : 0; },
+    get isCollapsed() { return !selectionRange; },
+    get anchorNode() { return selectionRange?.node ?? null; },
+    get focusNode() { return selectionRange?.node ?? null; },
+    get anchorOffset() { return 0; },
+    get focusOffset() { return selectionRange ? 1 : 0; },
+    removeAllRanges() { selectionRange = null; },
+    addRange(range) { selectionRange = range; selections.push(range); },
+    getRangeAt() { return selectionRange; }
+  };
+  const timers = new Map();
+  let nextTimer = 0;
+  let now = 0;
+  let reloads = 0;
   const document = {
     readyState: 'loading',
     documentElement: { dataset: {}, setAttribute(name, value) { this.dataset[name.slice(5)] = value; } },
@@ -40,8 +65,8 @@ function browser(storage = new Map(), options = {}) {
     querySelectorAll(selector) { return selector === '[data-theme-choice]' ? (elements.get('choices') ?? []) : []; },
     querySelector(selector) { return elements.get(selector) ?? null; },
     hasFocus() { return focused; },
-    getSelection() { return { removeAllRanges() {}, addRange(range) { selections.push(range); } }; },
-    createRange() { return { selectNodeContents(node) { this.node = node; } }; }
+    getSelection() { return selection; },
+    createRange() { return { selectNodeContents(node) { this.node = node; }, intersectsNode(node) { return this.node === node; } }; }
   };
   const matchMedia = () => ({
     get matches() { return osDark; },
@@ -57,7 +82,7 @@ function browser(storage = new Map(), options = {}) {
     setItem(key, value) { if (options.sessionBlocked) throw Error('session storage denied'); sessionData.set(key, value); }
   };
   const tabName = options.tabName ?? { value: '' };
-  const navigator = options.noClipboard ? {} : { userActivation: { get isActive() { return activation; } }, clipboard: {
+  const navigator = { ...(options.locks ? { locks: options.locks } : {}), ...(options.noClipboard ? {} : { userActivation: { get isActive() { return activation; } }, clipboard: {
     writeText(value) {
       attempts.push(value);
       attemptContexts.push({ focused, activation });
@@ -75,9 +100,12 @@ function browser(storage = new Map(), options = {}) {
       clipboardContents.push(value);
       return Promise.resolve();
     }
-  } };
+  } }) };
   const window = {
     localStorage, sessionStorage, matchMedia, navigator, document,
+    location: { reload() { reloads += 1; } },
+    setTimeout(callback, delay) { const id = ++nextTimer; timers.set(id, { callback, at: now + delay }); return id; },
+    clearTimeout(id) { timers.delete(id); },
     get name() { return tabName.value; },
     set name(value) { tabName.value = value; },
     addEventListener(name, handler) { listeners.set(name, handler); }
@@ -101,6 +129,26 @@ function browser(storage = new Map(), options = {}) {
   return {
     document, window, attempts, attemptContexts, selections, clipboardContents, elements,
     get maxActiveWrites() { return maxActiveWrites; },
+    get reloads() { return reloads; },
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...timers].sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next || next[1].at > end) break;
+        now = next[1].at;
+        timers.delete(next[0]);
+        next[1].callback();
+      }
+      now = end;
+    },
+    select(node) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      selection.addRange(range);
+      listeners.get('selectionchange')?.();
+    },
+    clearSelection() { selection.removeAllRanges(); listeners.get('selectionchange')?.(); },
+    dispatch(name, event = {}) { listeners.get(name)?.(event); },
     run(script) { vm.runInContext(script, context); },
     ready() { document.readyState = 'complete'; listeners.get('DOMContentLoaded')?.(); },
     storage(key, value, update = true) {
@@ -128,6 +176,7 @@ function deviceControls(tab, flow = 'a'.repeat(64)) {
   const codeElement = tab.element('[data-device-code]');
   codeElement.textContent = code;
   codeElement.dataset.flow = flow;
+  codeElement.dataset.refreshSeconds = '5';
   return { copy, open, status, codeElement };
 }
 
@@ -137,6 +186,22 @@ async function scriptAt(get) {
   const response = await get('/assets/site.js');
   assert.equal(response.status, 200, 'the same-origin browser script must exist');
   return response.text();
+}
+
+function sharedLocks() {
+  const queues = new Map();
+  const requests = [];
+  return {
+    requests,
+    request(name, callback) {
+      requests.push(name);
+      const prior = queues.get(name) ?? Promise.resolve();
+      let release;
+      const next = new Promise(resolve => { release = resolve; });
+      queues.set(name, next);
+      return prior.then(callback).finally(release);
+    }
+  };
 }
 
 test('Web serves a same-origin script and exposes theme and device controls without weakening page security', async t => {
@@ -163,8 +228,9 @@ test('Web serves a same-origin script and exposes theme and device controls with
   assert.match(page, /data-device-code data-flow="[a-f0-9]{64}"/);
   assert.match(page, /<button type="button" data-copy-code>Copy code<\/button>/);
   assert.match(page, /<a[^>]+data-open-github[^>]+href="https:\/\/github\.com\/login\/device"[^>]+target="_blank" rel="noopener noreferrer"/);
-  assert.match(page, /<meta http-equiv="refresh" content="5">/);
-  assert.match(page, /<code class="user-code" data-device-code data-flow="[a-f0-9]{64}" tabindex="0">ABCD-0001<\/code>/);
+  assert.match(page, /<noscript><meta http-equiv="refresh" content="5"><\/noscript>/);
+  assert.equal((page.match(/<meta http-equiv="refresh"/g) ?? []).length, 1);
+  assert.match(page, /<code class="user-code" data-device-code data-flow="[a-f0-9]{64}" data-refresh-seconds="5" tabindex="0">ABCD-0001<\/code>/);
   assert.doesNotMatch(page, /<script(?! src=)/);
   assert.match(pending.headers.get('content-security-policy'), /script-src 'self'/);
 
@@ -534,4 +600,84 @@ test('Copy code explicitly retries a pending rejection only while focused and ge
   await flush();
   assert.deepEqual(success.attempts, [code], 'multiple explicit clicks do not duplicate a successful pending write');
   assert.equal(success.maxActiveWrites, 1);
+});
+
+test('device polling uses a JS timer and defers while manual copying or selection is active', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  const tab = browser(new Map(), { clipboard: 'denied' });
+  const controls = deviceControls(tab);
+  tab.run(script); tab.ready();
+  await flush();
+  tab.advance(4999);
+  assert.equal(tab.reloads, 0);
+  tab.advance(1);
+  assert.equal(tab.reloads, 1, 'a failed automatic copy alone must not stop sign-in polling');
+
+  tab.select(controls.codeElement);
+  tab.advance(5000);
+  assert.equal(tab.reloads, 1, 'selection of the device code defers polling');
+  tab.dispatch('copy');
+  tab.advance(5000);
+  assert.equal(tab.reloads, 2, 'copy clears manual state even when selection remains');
+
+  tab.clearSelection();
+  tab.select(controls.codeElement);
+  tab.advance(5000);
+  assert.equal(tab.reloads, 2);
+  tab.clearSelection();
+  tab.advance(5000);
+  assert.equal(tab.reloads, 3, 'selection clear resumes polling');
+
+  controls.copy.event('click');
+  await flush();
+  assert.equal(tab.selections.at(-1).node, controls.codeElement);
+  tab.advance(5000);
+  assert.equal(tab.reloads, 3, 'manual Copy selection also defers polling');
+  tab.dispatch('focusout', { target: controls.codeElement });
+  tab.advance(5000);
+  assert.equal(tab.reloads, 4, 'focusout clears manual selection');
+
+  tab.select(controls.codeElement);
+  tab.advance(5000);
+  assert.equal(tab.reloads, 4);
+  tab.dispatch('blur');
+  tab.advance(5000);
+  assert.equal(tab.reloads, 5, 'window blur also resumes polling');
+});
+
+test('Web Locks serialize automatic clipboard claims across concurrent tabs for the same flow', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  const storage = new Map();
+  const locks = sharedLocks();
+  const first = browser(storage, { clipboard: 'pending', locks });
+  const second = browser(storage, { clipboard: 'pending', locks });
+  const firstControls = deviceControls(first);
+  const secondControls = deviceControls(second);
+  first.run(script); first.ready();
+  second.run(script); second.ready();
+  await flush();
+  assert.deepEqual(locks.requests, [`${copyKey}:${'a'.repeat(64)}`, `${copyKey}:${'a'.repeat(64)}`]);
+  assert.deepEqual(first.attempts, [code]);
+  assert.deepEqual(second.attempts, [], 'the second tab must wait for the first auto claim');
+  first.settle();
+  await flush();
+  assert.deepEqual(second.attempts, [], 'a queued tab sees the first successful claim');
+  assert.match(secondControls.status.textContent, /copied/i);
+  assert.match(firstControls.status.textContent, /copied/i);
+  assert.equal(storage.get(copyKey), `copied:${'a'.repeat(64)}`);
+
+  const failedStorage = new Map();
+  const failedLocks = sharedLocks();
+  const failed = browser(failedStorage, { clipboard: 'pending', locks: failedLocks });
+  const queued = browser(failedStorage, { clipboard: 'available', locks: failedLocks });
+  deviceControls(failed); deviceControls(queued);
+  failed.run(script); failed.ready();
+  queued.run(script); queued.ready();
+  await flush();
+  failed.settle(false);
+  await flush();
+  assert.deepEqual(failed.attempts, [code]);
+  assert.deepEqual(queued.attempts, [], 'a queued tab also respects an attempted claim after failure');
 });
