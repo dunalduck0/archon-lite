@@ -30,7 +30,7 @@ Before R7 enables unattended writes, verify credential isolation in automated te
 
 One deployed backend, a frontend in Windows Edge and one admitted GitHub account. No Sessions, conversations, Copilot, agent tools, repository operations or theme controls.
 
-**Baseline:** No app, tests or package manifest. GitHub Actions [Linux tests](../../../.github/workflows/ci.yml) sets up Node 24 but skips testing without `package.json`. M-01 adds `npm run gate` and real PostgreSQL integration tests; both are **planned**.
+**Initial baseline:** No app, tests or package manifest. GitHub Actions [Linux tests](../../../.github/workflows/ci.yml) initially skipped testing without `package.json`. M-01 supplies `npm run gate` and real PostgreSQL 17 integration tests; delivery status is in the Progress log.
 
 #### M-01 — Open the deployed application in Edge
 
@@ -97,3 +97,8 @@ The agent uses the real deployed app in **Windows Edge** with fresh disposable p
 - 2026-12-21 — Initial roadmap and R1 milestones recorded for approval. No implementation or live acceptance yet.
 - 2026-12-21 — PLAN UPDATED IN PLACE — User approved the plan with the revised R5 row. R5 remains blocked pending design updates to §§3 and 7 via `talk-feature`.
 - 2026-12-21 — PLAN UPDATED IN PLACE — Revised design §§3 and 7 unblock R5. Sessions search and write cover D5 and support D10 in R9. Search uses filters and BM25 only; hybrid search and embeddings were removed from the design. Memory awaits research. M-01 provisions PostgreSQL 17 and checks `pg_textsearch` compatibility for later.
+- 2026-12-21 — M-01 STARTED — dunalduck0-r1-m01
+- 2026-12-21 — M-01 DONE — CI: Linux tests https://github.com/dunalduck0/archon-lite/actions/runs/50966010896/job/157339775349 — live: disposable Windows Edge default trust without a certificate pin opened the signed-out page over TLS 1.3; private PostgreSQL 17 readiness, app/database restart, and isolated backup restore with known-record and negative checks passed — notes: reviewed implementation 6c57f3b7d38aec2cfa73466146574c0ac8ecb41c; docs head 80455fbcf7606cdb2568237c5d78932c603a2aa9; PR #79; Node terminates TLS and database readiness is operator-only
+- 2026-12-21 — M-01 BLOCKED — native high findings remain after two native fix passes: restore-check SQL must be read-only and documented PG_VOLUME persistence must select the intended database; live acceptance passed but delivery is not complete
+- 2026-12-21 — M-01 BLOCKER: native review repair limit reached — workspace owner must authorize the next action; see PR #79 native reviews 6452734922 and 6452860180
+- 2026-12-21 — M-01 UNBLOCKED — workspace owner authorized the remaining native-thread dispositions; the prior repair-limit blocker no longer applies. Live acceptance passed; see PR #79 for the native-thread decisions.

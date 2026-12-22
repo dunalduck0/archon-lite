@@ -1,22 +1,104 @@
-# archon-lite
-Compact, local-first, Linux-first coding-agent harness running 24/7 on Ubuntu 26 Server (sessions-only), accessed via browser over LAN / Tailscale HTTPS.
+# Archon-Lite
 
-## CI Prerequisite: GHCR pgvector Mirror
+Self-hosted coding agent for a small team. Release 1 starts with a signed-out page and private PostgreSQL; GitHub sign-in and Sessions arrive in M-02. The only browser interface is Sessions; the application is deployed on Ubuntu, not Windows.
 
-GitHub Actions runners share outbound IP addresses and frequently hit Docker Hub anonymous pull rate limits when pulling `pgvector/pgvector:pg16`. To keep `npm run gate:integration` reliable in CI, `docker-compose.test.yml` pins the multi-arch image from GHCR (`ghcr.io/dunalduck0/archon-lite/pgvector:pg16@sha256:...`).
+## Development and gate
 
-Whenever setting up the repository for the first time or bumping the pinned `pgvector:pg16` digest, mirror the image to GHCR from an operator machine:
+Use Node.js 24 and npm. From the repository root:
 
-1. **Install prerequisites** (`skopeo` and authenticated GitHub CLI `gh` with `write:packages` scope):
-   ```bash
-   sudo apt-get update && sudo apt-get install -y skopeo
-   gh auth refresh -h github.com -s write:packages
-   ```
-2. **Run the mirror script** (reads the pinned digest from `docker-compose.test.yml`, copies all architectures with preserved digests, verifies the pushed manifest digest, and logs out of `ghcr.io`):
-   ```bash
-   npm run ops:mirror-pgvector
-   ```
-   Optional overrides: `npm run ops:mirror-pgvector -- --digest sha256:<64-hex> --owner <owner>`.
-3. **Grant CI read access to the GHCR package**:
-   In GitHub Packages for `archon-lite/pgvector`, either link the package to `dunalduck0/archon-lite` with **Read** access (Package settings -> Manage Actions access) or set the package visibility to **Public** so `GITHUB_TOKEN` in `.github/workflows/ci.yml` can pull it.
+```sh
+npm ci
+npm run gate
+```
 
+The gate typechecks, builds and tests. Integration tests require real PostgreSQL 17; they never fake it. For a standalone local PostgreSQL 17 (no host port needed when using a container network), set `PGHOST`, `PGPORT` (default `5432`), `PGUSER=archon`, `PGDATABASE=archon` and `PGPASSWORD` or `PGPASSWORD_FILE`. The CI service uses a disposable test-only database credential. Web-only tests can run with `npm run build && node --test tests/web/*.test.mjs`. To force the public registry if a developer npmrc points elsewhere, set `npm_config_registry=https://registry.npmjs.org` and `npm_config_replace_registry_host=always`; CI and Docker set both explicitly. The gate rejects non-public tarballs and non-SHA-512 integrity values.
+
+## PostgreSQL 17 and CI mirror
+
+Both deployment and CI use the official `postgres:17-bookworm` multi-platform image, pinned to `sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8`. The application image is `node:24-bookworm-slim`, pinned in `deploy/Dockerfile`. No PostgreSQL 16 or pgvector image is required. The CI **PostgreSQL mirror** job uses `skopeo copy --all` to preserve that digest and all architectures in `ghcr.io/dunalduck0/archon-lite/postgres:17-bookworm`; **Linux tests** consumes that mirror and runs `npm ci` then `npm run gate`. Publication is restricted to a push of `main`, with its login action pinned by commit SHA; feature branches and PRs only read the mirror. The mirror is linked to this repository through GitHub Actions on first publication; if GitHub does not automatically link it, the package owner must grant this repository Actions **Read** access in Package settings → Manage Actions access. Set the package public if fork PRs must pull it; fork tokens cannot publish to this package. The mirror job is idempotent and verifies the index digest after copying. For a new digest, update both `deploy/compose.yaml` and `.github/workflows/ci.yml` together.
+
+`pg_textsearch` compatibility checked against its [upstream README](https://github.com/timescale/pg_textsearch#postgresql-version-compatibility): it supports PostgreSQL 17, 18 and 19; Linux prebuilt binaries exist for amd64 and arm64. The host is x86_64 (amd64); the chosen official PostgreSQL 17 image is multi-platform, including amd64 and arm64. Source builds use `pg_config`/PGXS and matching PostgreSQL 17 development headers (`postgresql-server-dev-17`), `make` and a compiler; the official runtime image alone is not a build environment. The extension must be in `shared_preload_libraries` and the server restarted, then `CREATE EXTENSION pg_textsearch` in the target database. R1 does not install or enable it; R5 should build it into a dedicated PostgreSQL 17 image with matching headers or use a compatible prebuilt binary, verify it on amd64 and preserve the digest. The version and ABI must match PostgreSQL 17.
+
+## Deploy on `homeserver-dev`
+
+The only host is Ubuntu 26, with rootless Docker 29 and key-only, non-interactive SSH. The candidate owns `/home/copilot-dev/archon-lite-r1-m01` (source and operator files), Docker Compose project `archon-lite-r1-m01`, its `pgdata` volume (default `archon-lite-r1-m01_pgdata`), LAN port `192.168.1.55:4543` (override `APP_PORT`), temporary restore containers/volumes prefixed `archon-lite-r1-m01-restore-`, and retained recovery volumes prefixed `archon-lite-r1-m01-recovery-`. The application publishes **only HTTPS**. PostgreSQL is on an internal network, has no published port and is not on the Web network. The operator readiness service is separate, profile `operator`, and only it receives the database secret. No Docker socket or host networking is mounted.
+
+### Operator prerequisites
+
+The workspace owner must provide or authorize setup of a self-signed certificate for `192.168.1.55` (SAN `IP:192.168.1.55`), the matching private key and Windows trust for that certificate. The owner also manages database secrets; no secret belongs in Git, logs or this document. Under the candidate directory, create the protected files:
+
+```sh
+mkdir -p /home/copilot-dev/archon-lite-r1-m01/deploy/secrets
+chmod 700 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets
+# Operator places the supplied certificate/key and a random database password here:
+# deploy/secrets/tls-cert.pem
+# deploy/secrets/tls-key.pem
+# deploy/secrets/postgres-password
+chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-cert.pem
+chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-key.pem
+chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/postgres-password
+```
+
+The host parent is `0700`: only the candidate owner can reach these files; `0644` lets the non-root container users read the individual mounted files. Docker rootless maps the host owner to container root, not the non-root service users. Do not make the parent publicly traversable or put keys in the Compose project checkout. Back up the protected deployment key and certificate separately in the workspace owner's protected store; never include them in database backups or Git. Retain their restricted access and test restoration separately. The candidate TLS key is not a GitHub credential; M-01 does not use GitHub sign-in.
+
+### Transfer, start and verify
+
+From Windows in the feature worktree (only the pinned commit is transferred):
+
+```powershell
+git -c core.autocrlf=false archive --format=tar -o "$env:TEMP\archon-lite-r1-m01.tar" HEAD
+ssh homeserver-dev 'mkdir -p /home/copilot-dev/archon-lite-r1-m01 && chmod 700 /home/copilot-dev/archon-lite-r1-m01'
+scp "$env:TEMP\archon-lite-r1-m01.tar" homeserver-dev:/home/copilot-dev/archon-lite-r1-m01/source.tar
+ssh homeserver-dev 'tar -xf /home/copilot-dev/archon-lite-r1-m01/source.tar -C /home/copilot-dev/archon-lite-r1-m01'
+```
+
+After the owner supplies the protected files, from Windows:
+
+```powershell
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml up -d --build'
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml --profile operator run --rm db-check'
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml ps'
+ssh homeserver-dev 'curl -fsS --cacert /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-cert.pem https://192.168.1.55:4543/health'
+```
+
+`db-check` must print `PostgreSQL 17 ready`; the HTTPS health response is `{"status":"ok"}` and intentionally exposes no database or container state. To open the real application on Windows, launch a **new disposable Edge profile**, never the everyday one:
+
+```powershell
+$profile = Join-Path $env:TEMP ("archon-edge-" + [guid]::NewGuid())
+New-Item -ItemType Directory $profile | Out-Null
+Start-Process 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' -ArgumentList @("--user-data-dir=$profile", '--no-first-run', '--no-default-browser-check', 'https://192.168.1.55:4543/')
+```
+
+Verify the padlock/trusted certificate and `Sign in with GitHub` as the only provider. The link is a placeholder until M-02; do not click it for M-01. Check the collapsible sidebar and that `/health` is generic. Close the disposable Edge process and remove its profile when finished, unless a user-sign-in pause is active (not applicable to M-01).
+
+### Restart and restore
+
+Restart both services in the documented candidate without changing the host:
+
+```powershell
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml restart app postgres'
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml --profile operator run --rm db-check'
+ssh homeserver-dev 'curl -fsS --cacert /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-cert.pem https://192.168.1.55:4543/health'
+```
+
+Back up PostgreSQL (custom format; file mode `0600`):
+
+```powershell
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && bash deploy/backup.sh'
+```
+
+Verify an isolated restore. The script starts PostgreSQL 17 on `--network none`, with a new temporary volume, restores the backup and queries its version/database. It waits for TCP loopback, not PostgreSQL's temporary socket-only initialization server. It deletes only its own temporary container and volume on exit. To verify a known data row too, set `RESTORE_CHECK_SQL` to a read-only Boolean query that must return exactly one `t` (true); empty, false or multiple results fail. The query is not logged by the script.
+
+```powershell
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && bash deploy/restore-check.sh deploy/backups/<backup-file>.dump'
+```
+
+For full recovery, use the separate executable `deploy/recover.sh`. It restores to a new, retained candidate-prefixed volume and verifies PostgreSQL 17 plus optional data. The previous volume is never deleted. With `ACTIVATE=1`, it stops only the candidate app/PostgreSQL, recreates both against the retained volume and runs the private database readiness check:
+
+```powershell
+ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && ACTIVATE=1 RESTORE_CHECK_SQL="SELECT true" bash deploy/recover.sh deploy/backups/<backup-file>.dump'
+```
+
+For a known record use a Boolean SQL check instead of `SELECT true`. The script prints the retained volume name, e.g. `archon-lite-r1-m01-recovery-<id>`, and, when activating, the exact previous mounted volume as `Rollback volume: <name>`. It stops the isolated PostgreSQL instance before activating the retained volume. After the private database readiness check passes, the script owns candidate-only, Git-ignored `deploy/.env`: it rewrites that file with only `PG_VOLUME=<retained-volume>`. Do not put other settings there. Compose reads the file automatically for later commands from the candidate root; no manual update is needed. To roll back, run `PG_VOLUME=<printed-rollback-volume> docker compose -f deploy/compose.yaml up -d --force-recreate postgres app`, then run `bash deploy/persist-volume.sh <printed-rollback-volume>` from the candidate root to persist that selection for later commands. This works after successive recoveries, not just the initial `archon-lite-r1-m01_pgdata` volume. The candidate's keys/certificate must be restored separately from the protected operator store. PostgreSQL password changes after initialization require coordinated database/secret rotation by the owner; editing only the mounted file is not sufficient. Do not delete any volume without a verified backup.
+
+**DECISION:** Node terminates TLS directly; no proxy is needed for one application. `GET /health` is deliberately independent of PostgreSQL, and `db-check` is a private operator command so Web cannot access the database. The R1 signed-out page follows system light/dark preference without introducing a theme control; M-02 owns authentication.
