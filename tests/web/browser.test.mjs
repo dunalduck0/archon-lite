@@ -45,6 +45,12 @@ function browser(storage = new Map(), options = {}) {
     getItem(key) { if (options.storageBlocked) throw Error('storage denied'); return storage.get(key) ?? null; },
     setItem(key, value) { if (options.storageBlocked) throw Error('storage denied'); storage.set(key, value); }
   };
+  const sessionData = options.sessionStorage ?? new Map();
+  const sessionStorage = {
+    getItem(key) { if (options.sessionBlocked) throw Error('session storage denied'); return sessionData.get(key) ?? null; },
+    setItem(key, value) { if (options.sessionBlocked) throw Error('session storage denied'); sessionData.set(key, value); }
+  };
+  const tabName = options.tabName ?? { value: '' };
   const navigator = options.noClipboard ? {} : { clipboard: {
     writeText(value) {
       attempts.push(value);
@@ -55,7 +61,9 @@ function browser(storage = new Map(), options = {}) {
     }
   } };
   const window = {
-    localStorage, matchMedia, navigator, document,
+    localStorage, sessionStorage, matchMedia, navigator, document,
+    get name() { return tabName.value; },
+    set name(value) { tabName.value = value; },
     addEventListener(name, handler) { listeners.set(name, handler); }
   };
   const context = vm.createContext({ window, document, navigator, Promise });
@@ -275,4 +283,97 @@ test('copy cannot race with Open GitHub, and blocked storage never prevents copy
   explicit.value = 'dark';
   assert.doesNotThrow(() => explicit.event('change'));
   assert.equal(tab.document.documentElement.dataset.theme, 'dark');
+});
+
+test('copy markers survive polling reloads when localStorage throws but sessionStorage works', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  const sessionStorage = new Map();
+  const tabName = { value: 'existing tab name' };
+  const options = { storageBlocked: true, sessionStorage, tabName };
+  const load = (flow, overrides = {}) => {
+    const tab = browser(new Map(), { ...options, ...overrides });
+    const controls = deviceControls(tab, flow);
+    tab.run(script); tab.ready();
+    return { tab, controls };
+  };
+  const flow = 'a'.repeat(64);
+  const first = load(flow);
+  await flush();
+  assert.deepEqual(first.tab.attempts, [code]);
+  const choice = first.tab.choice();
+  first.tab.elements.set('choices', [choice]);
+  first.tab.ready();
+  choice.value = 'dark';
+  choice.event('change');
+  assert.equal(sessionStorage.has(themeKey), false, 'theme must not use the copy fallback');
+  for (let poll = 0; poll < 3; poll++) {
+    const reloaded = load(flow);
+    await flush();
+    assert.deepEqual(reloaded.tab.attempts, [], 'polling must not overwrite an earlier copy');
+    reloaded.controls.open.event('click');
+    assert.deepEqual(reloaded.tab.attempts, []);
+    assert.match(reloaded.controls.status.textContent, /copied/i);
+    assert.equal(reloaded.tab.document.documentElement.dataset.theme, 'system');
+  }
+  assert.equal(sessionStorage.get(copyKey), `copied:${flow}`);
+  assert.equal(sessionStorage.has(themeKey), false);
+  const manual = load(flow);
+  manual.controls.copy.event('click');
+  await flush();
+  assert.deepEqual(manual.tab.attempts, [code], 'explicit manual copying remains available');
+  assert.ok(tabName.value.startsWith('existing tab name'));
+  assert.ok(!tabName.value.includes(code), 'window.name never stores the device code');
+  const next = load('b'.repeat(64));
+  await flush();
+  assert.deepEqual(next.tab.attempts, [code], 'a new flow still copies automatically');
+});
+
+test('copy markers use a dedicated window.name suffix when both storages throw, preserving existing names and explicit retry', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  const sessionStorage = new Map();
+  const tabName = { value: 'owner-name|other=value' };
+  const options = { storageBlocked: true, sessionBlocked: true, sessionStorage, tabName };
+  const load = (flow, overrides = {}) => {
+    const tab = browser(new Map(), { ...options, ...overrides });
+    const controls = deviceControls(tab, flow);
+    tab.run(script); tab.ready();
+    return { tab, controls };
+  };
+  const flow = 'a'.repeat(64);
+  const first = load(flow, { clipboard: 'denied' });
+  await flush();
+  assert.deepEqual(first.tab.attempts, [code]);
+  for (let poll = 0; poll < 2; poll++) {
+    const reloaded = load(flow);
+    await flush();
+    assert.deepEqual(reloaded.tab.attempts, [], 'a failed automatic attempt is not repeated by polling');
+    assert.match(reloaded.controls.status.textContent, /manually|select/i);
+  }
+  assert.equal(tabName.value, `owner-name|other=value|archon-lite-device-copy:attempted:${flow}`);
+  assert.ok(!tabName.value.includes(code));
+  const retry = load(flow);
+  retry.controls.open.event('click');
+  await flush();
+  assert.deepEqual(retry.tab.attempts, [code]);
+  assert.equal(tabName.value, `owner-name|other=value|archon-lite-device-copy:copied:${flow}`);
+  for (let poll = 0; poll < 2; poll++) {
+    const reloaded = load(flow);
+    await flush();
+    assert.deepEqual(reloaded.tab.attempts, []);
+    reloaded.controls.open.event('click');
+    assert.deepEqual(reloaded.tab.attempts, []);
+    assert.match(reloaded.controls.status.textContent, /copied/i);
+  }
+  const next = 'b'.repeat(64);
+  const manual = load(next, { clipboard: 'denied' });
+  await flush();
+  manual.controls.copy.event('click');
+  await flush();
+  assert.deepEqual(manual.tab.attempts, [code, code]);
+  assert.equal(manual.tab.selections.length, 1);
+  assert.equal(manual.tab.selections[0].node, manual.controls.codeElement);
+  assert.equal(tabName.value, `owner-name|other=value|archon-lite-device-copy:attempted:${next}`);
+  assert.equal(sessionStorage.size, 0);
 });

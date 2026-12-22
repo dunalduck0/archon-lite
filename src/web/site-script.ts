@@ -10,6 +10,25 @@ export const siteScript = String.raw`(() => {
   function save(key, value) {
     try { window.localStorage.setItem(key, value); } catch { /* The current page still works. */ }
   }
+  const nameMarker = /\|archon-lite-device-copy:(attempted|copied):([a-f0-9]{64})$/;
+  function copyState(flow) {
+    const markers = [];
+    try { markers.push(window.localStorage.getItem(copyKey)); } catch {}
+    try { markers.push(window.sessionStorage.getItem(copyKey)); } catch {}
+    try { const match = nameMarker.exec(window.name); if (match?.[2] === flow) markers.push(match[1] + ':' + flow); } catch {}
+    if (markers.includes('copied:' + flow)) return 'copied';
+    if (markers.includes('attempted:' + flow)) return 'attempted';
+    return null;
+  }
+  function recordCopy(state, flow) {
+    const marker = state + ':' + flow;
+    let stored = false;
+    try { window.localStorage.setItem(copyKey, marker); stored = true; } catch {}
+    try { window.sessionStorage.setItem(copyKey, marker); stored = true; } catch {}
+    if (!stored) {
+      try { window.name = window.name.replace(nameMarker, '') + '|archon-lite-device-copy:' + marker; } catch {}
+    }
+  }
   function mode(value) { return value === 'light' || value === 'dark' ? value : 'system'; }
   let currentTheme = mode(read(themeKey));
   function applyTheme(value) {
@@ -43,11 +62,12 @@ export const siteScript = String.raw`(() => {
     const flow = code.dataset.flow;
     const value = code.textContent.trim();
     if (!flow || !value) return;
-    let copied = read(copyKey) === 'copied:' + flow;
-    let attempted = read(copyKey) === 'attempted:' + flow;
+    const previous = copyState(flow);
+    let copied = previous === 'copied';
+    const attempted = previous === 'attempted';
     let pending = null;
     function message(text) { status.textContent = text; }
-    function record(state) { save(copyKey, state + ':' + flow); }
+    function record(state) { recordCopy(state, flow); }
     function select() {
       const selection = document.getSelection();
       const range = document.createRange();
@@ -59,7 +79,7 @@ export const siteScript = String.raw`(() => {
     }
     function write(manual = false) {
       if (copied && !manual) return Promise.resolve(true);
-      if (!manual && read(copyKey) === 'copied:' + flow) {
+      if (!manual && copyState(flow) === 'copied') {
         copied = true;
         message('Code copied. Paste it on GitHub.');
         return Promise.resolve(true);
