@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { createWebServer } from '../../dist/web/server.js';
+import { handleWebRequest } from '../../dist/web/server.js';
 
 async function withServer(check) {
-  const server = createWebServer();
+  const server = createServer(handleWebRequest);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
@@ -58,5 +59,9 @@ test('health is generic and does not expose PostgreSQL or operational state', as
     const head = await fetch(base, { method: 'HEAD' });
     assert.equal(head.status, 200);
     assert.equal(await head.text(), '');
+    const assetHead = await fetch(`${base}/assets/site.css`, { method: 'HEAD' });
+    assert.equal(assetHead.status, 200);
+    assert.match(assetHead.headers.get('content-type'), /text\/css/);
+    assert.equal(await assetHead.text(), '');
   });
 });
