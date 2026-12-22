@@ -64,6 +64,30 @@ test('shared limits count UTF-16 text and JSON strings/keys, and reject invalid 
   }
 });
 
+test('shared decoded JSON rejects custom array iterators and bounds traversal before the library', () => {
+  const array = [];
+  Object.setPrototypeOf(array, { [Symbol.iterator]: function* () { yield undefined; } });
+  assert.throws(() => redactJSON(array), TypeError);
+  const deep = {};
+  let node = deep;
+  for (let index = 0; index < 200; index++) node = node.next = {};
+  assert.throws(() => redactJSON(deep, { maxDepth: 1 }), RedactionLimitError);
+  const shared = {};
+  let graph = shared;
+  for (let index = 0; index < 30; index++) graph = { a: graph, b: graph };
+  assert.throws(() => redactJSON(graph), RedactionLimitError);
+  assert.throws(() => redactJSON(Array(16_384).fill(1)), RedactionLimitError);
+  assert.throws(() => redactJSON({ a: 'x'.repeat(16_384), b: 'x' }), RedactionLimitError);
+  assert.throws(() => redactJSON({ [Symbol('hidden')]: 'secret' }), TypeError);
+  const hidden = {};
+  Object.defineProperty(hidden, 'hidden', { value: 'secret' });
+  assert.throws(() => redactJSON(hidden), TypeError);
+  const sparse = [1];
+  delete sparse[0];
+  sparse.extra = 1;
+  assert.throws(() => redactJSON(sparse), TypeError);
+});
+
 test('shared log withholds failed content and never echoes a secret from errors', () => {
   const lines = [];
   const log = redactedLogger(line => lines.push(line));
