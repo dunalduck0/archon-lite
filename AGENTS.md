@@ -9,6 +9,7 @@ Archon-Lite is a self-hosted coding agent that a small team shares through one b
 - [Design](docs/design-docs/design.md): what the product must do and why, its components, contracts and flows. Written by `talk-feature`.
 - [UI design](docs/design-docs/ui.md): the Sessions pages, theme, artifact browsing and rendering safety, with reference screenshots. Part of the design.
 - [Edge and SSH probe](docs/design-docs/edge-ssh-probe.md): how to run release tests against the live system, with a disposable Edge profile on Windows and SSH to Ubuntu. SSH forwarding is now disabled, so reach test servers over the LAN as Environments describes, not through an SSH tunnel.
+- [Hybrid search (future)](docs/design-docs/hybrid-search.md): deferred design and recommendation for BM25 plus vector search. Not part of the current design.
 - [Plan](docs/exec-plans/active/plan.md): the order of work and its progress. Written by `plan-feature`.
 - [PR workflow](docs/pr-workflow.md): how reviews and PRs work.
 - [README](README.md): repository overview and the PostgreSQL image mirror used by CI.
