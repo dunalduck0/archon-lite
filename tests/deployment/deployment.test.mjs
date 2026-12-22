@@ -103,3 +103,24 @@ test('recovery persists the selected volume and preserves other environment sett
   assert.match(invalid.stderr, /outside this project/);
   assert.equal(await readFile(env, 'utf8'), '# candidate\nAPP_PORT=4543\nPG_VOLUME=archon-lite-r1-m01_pgdata\nOTHER=value\n');
 });
+
+test('recovery preserves multiline quoted settings and replaces only top-level volume entries', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'archon-volume-env-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const env = join(dir, '.env');
+  const script = join(dir, 'persist-volume.sh');
+  await copyFile(persistVolume, script);
+  const run = volume => spawnSync('bash', [script, volume], { cwd: dir, encoding: 'utf8' });
+  const notes = "NOTES='rollback example\nPG_VOLUME=archon-lite-r1-m01_pgdata\nend'\n";
+  const quoted = 'DETAILS="first\nPG_VOLUME=not-an-assignment\nlast"\n';
+  const original = `${notes}APP_PORT=4543\n${quoted}export PG_VOLUME=archon-lite-r1-m01-recovery-first\nPG_VOLUME=archon-lite-r1-m01-recovery-duplicate\n`;
+  await writeFile(env, original);
+  assert.equal(run('archon-lite-r1-m01-recovery-second').status, 0);
+  assert.equal(await readFile(env, 'utf8'), `${notes}APP_PORT=4543\n${quoted}PG_VOLUME=archon-lite-r1-m01-recovery-second\n`);
+  const invalid = "NOTES='unterminated\n";
+  await writeFile(env, invalid);
+  const failed = run('archon-lite-r1-m01-recovery-third');
+  assert.notEqual(failed.status, 0);
+  assert.match(failed.stderr, /Unterminated quoted value/);
+  assert.equal(await readFile(env, 'utf8'), invalid);
+});
