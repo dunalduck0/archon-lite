@@ -65,11 +65,18 @@
       "replyContainsOnlyRenderedCommandOutput": true
     }
   },
+  "humanBatchOutcome": {
+    "oauth": "Keep current working app; defer migration",
+    "publicClientId": "Not supplied",
+    "nonmember": "Defer third-account sign-in",
+    "configurationGrantsAndFrozenBuildChanged": false,
+    "S4": "Excluded; remains explicitly deferred and UNTESTED"
+  },
   "limits": [
     "Fresh proof exercises real review repair after green CI, not a new failing-CI repair or three-repair budget execution. Those separately passed prior real proofs and independent round5.",
     "This is not a fresh execution of all9 scenarios or independent tester acceptance.",
     "S4 remains UNTESTED by explicit user deferral; no grant revoked.",
-    "Dedicated OAuth client migration and fresh nonmember sign-in require the final human batch.",
+    "Dedicated OAuth client migration and fresh nonmember sign-in were explicitly deferred in the completed final user batch.",
     "No new empty GitHub repository was created; bootstrap is not newly live-proved."
   ]
 }

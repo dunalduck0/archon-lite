@@ -178,3 +178,14 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
 - **Delivery clarification:** Optional independent local simplification and
   reviewer-model identity checks do not block this commit-only arena delivery.
   Preserve historical worker notes, but claim only reviews actually performed.
+
+### Final human-only batch — 2026-12-22
+
+- **Question:** Keep the working OAuth app or prepare a dedicated C3 app and
+  joint Alice/Bob sign-ins after the frozen retest?
+- **User answer:** "Keep current working app; defer migration." No public
+  client ID was supplied. Leave configuration, grants and frozen build unchanged.
+- **Question:** Is a third account available for signed-in nonmember proof?
+- **User answer:** "Defer third-account sign-in."
+- **Scope:** S4 was excluded from this batch and remains explicitly deferred
+  and UNTESTED. No new consent, sign-in or revocation occurred.

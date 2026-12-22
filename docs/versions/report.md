@@ -30,7 +30,7 @@ remain running intentionally for independent acceptance.
 passed clean-checkout offline install/typecheck/all 185 Linux tests and 12
 offline Edge journeys. Tracked resumed interval: `2026-12-22T10:10:39Z` to
 fresh proof completion `2026-12-22T10:50:09.380Z`. Current design: **3,206
-words**; plan: **15,603 words**. Evidence:
+words**; plan: **15,609 words**. Evidence:
 [`40-final-delivery.json`](evidence/40-final-delivery.json),
 [fresh screenshots and observations](evidence/e2e-final-delivery/README.md),
 and [current scenario index](walkthrough.md).
@@ -38,7 +38,8 @@ and [current scenario index](walkthrough.md).
 This latest proof starts with green CI: it does not pretend to reexecute the
 separately established failing-CI S8, three-repair S8B or all nine scenarios.
 Independent full retesting is still separate. Human-only dedicated OAuth
-migration/nonmember sign-in remain for the final batch; S4 remains explicitly
+migration/nonmember sign-in were explicitly deferred in the completed final
+user batch; the current working app/grants are retained. S4 remains explicitly
 deferred and UNTESTED. No new empty GitHub repository was created and optional
 independent simplification is not claimed.
 

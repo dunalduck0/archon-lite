@@ -257,8 +257,9 @@ binding and Bob access verified; repeat apply performs no writes. Operator
 PR46 proved missing-note request, corrected-head approval, native stale
 dismissal and a new exact-head approval, then closed only its own PR/branch.
 Future capture defaults and overrides are consistently isolated.
-Dedicated OAuth migration awaits the public client ID and a single end-of-work
-human sign-in batch; existing verified grants remain usable meanwhile.
+The final human batch explicitly deferred dedicated OAuth migration and
+third-account sign-in. Keep the current working app and verified grants;
+neither deferred item is claimed as executed.
 
 **Depends on:** M-24.
 
