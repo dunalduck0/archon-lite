@@ -45,6 +45,12 @@ test('redaction removes credentials and fails closed when content cannot be chec
   assert.ok(!lines[1].includes('yyyy'));
 });
 
+test('redaction masks compound credentials and preserves tokenCount', () => {
+  const text = 'PGPASSWORD=postgres-secret; session_token=session-secret; tokenCount=2';
+  const result = redact(text);
+  assert.equal(result, 'PGPASSWORD=[REDACTED]; session_token=[REDACTED]; tokenCount=2');
+});
+
 test('roster limit starts at two and can never exceed ten accounts', () => {
   assert.equal(rosterLimit(undefined), 2);
   assert.equal(rosterLimit('10'), 10);

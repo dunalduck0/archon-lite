@@ -74,9 +74,14 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(restore, /docker compose --profile operator run --rm db-check\r?\n\s+bash \.\/persist-volume\.sh "\$volume"/);
   assert.match(await read('deploy/.gitignore'), /^\.env$/m);
   const lock = JSON.parse(await read('package-lock.json'));
+  const redact = lock.packages['node_modules/redact'];
+  assert.equal(redact.version, '0.2.0');
+  assert.equal(redact.resolved, 'https://github.com/dunalduck0/redact/releases/download/v0.2.0/redact-0.2.0.tgz');
+  assert.equal(redact.integrity, 'sha512-W4299Dfdxl04tYLBa8qtXreVngMZBQa/da04MBqj5MnxKm9X7optPKTqW74izLPzplWOgKczQkQYG7+kbQlTIg==');
+  assert.equal(redact.license, 'MIT');
   for (const entry of Object.values(lock.packages)) {
     if (!entry.resolved) continue;
-    assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//);
+    if (entry !== redact) assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//);
     assert.match(entry.integrity, /^sha512-/);
   }
 });
