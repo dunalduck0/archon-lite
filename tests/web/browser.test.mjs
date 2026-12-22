@@ -24,8 +24,13 @@ function browser(storage = new Map(), options = {}) {
   const elements = new Map();
   let osDark = options.dark ?? false;
   let clipboard = options.clipboard ?? 'available';
-  let inFlight = 0;
+  let inFlight;
+  let focused = options.focused ?? true;
+  let activation = options.activation ?? true;
+  let activeWrites = 0;
+  let maxActiveWrites = 0;
   const attempts = [];
+  const attemptContexts = [];
   const selections = [];
   const clipboardContents = [];
   const document = {
@@ -34,6 +39,7 @@ function browser(storage = new Map(), options = {}) {
     addEventListener(name, handler) { listeners.set(name, handler); },
     querySelectorAll(selector) { return selector === '[data-theme-choice]' ? (elements.get('choices') ?? []) : []; },
     querySelector(selector) { return elements.get(selector) ?? null; },
+    hasFocus() { return focused; },
     getSelection() { return { removeAllRanges() {}, addRange(range) { selections.push(range); } }; },
     createRange() { return { selectNodeContents(node) { this.node = node; } }; }
   };
@@ -51,11 +57,21 @@ function browser(storage = new Map(), options = {}) {
     setItem(key, value) { if (options.sessionBlocked) throw Error('session storage denied'); sessionData.set(key, value); }
   };
   const tabName = options.tabName ?? { value: '' };
-  const navigator = options.noClipboard ? {} : { clipboard: {
+  const navigator = options.noClipboard ? {} : { userActivation: { get isActive() { return activation; } }, clipboard: {
     writeText(value) {
       attempts.push(value);
-      if (clipboard === 'pending') return new Promise(resolve => { inFlight = () => { clipboardContents.push(value); resolve(); }; });
-      if (clipboard === 'denied') return Promise.reject(Error('denied'));
+      attemptContexts.push({ focused, activation });
+      activeWrites += 1;
+      maxActiveWrites = Math.max(maxActiveWrites, activeWrites);
+      const finish = () => { activeWrites -= 1; };
+      if (clipboard === 'pending') return new Promise((resolve, reject) => {
+        inFlight = (success = true) => {
+          finish();
+          if (success) { clipboardContents.push(value); resolve(); } else reject(Error('denied'));
+        };
+      });
+      if (clipboard === 'denied') { finish(); return Promise.reject(Error('denied')); }
+      finish();
       clipboardContents.push(value);
       return Promise.resolve();
     }
@@ -74,18 +90,32 @@ function browser(storage = new Map(), options = {}) {
   }
   function element(selector) {
     const handlers = new Map();
-    const item = { textContent: '', dataset: {}, focus() {}, addEventListener(name, handler) { handlers.set(name, handler); }, event(name) { return handlers.get(name)?.({}); } };
+    const item = { textContent: '', dataset: {}, focus() {}, addEventListener(name, handler) { handlers.set(name, handler); }, event(name) {
+      const event = { defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+      handlers.get(name)?.(event);
+      return event;
+    } };
     elements.set(selector, item);
     return item;
   }
   return {
-    document, window, attempts, selections, clipboardContents, elements,
+    document, window, attempts, attemptContexts, selections, clipboardContents, elements,
+    get maxActiveWrites() { return maxActiveWrites; },
     run(script) { vm.runInContext(script, context); },
     ready() { document.readyState = 'complete'; listeners.get('DOMContentLoaded')?.(); },
-    storage(key, value) { listeners.get('storage')?.({ key, newValue: value }); },
+    storage(key, value, update = true) {
+      if (update) {
+        if (key === null) storage.clear();
+        else if (value === null) storage.delete(key);
+        else storage.set(key, value);
+      }
+      listeners.get('storage')?.({ key, newValue: value });
+    },
     setDark(value) { osDark = value; for (const handler of mediaListeners) handler(); },
     setClipboard(value) { clipboard = value; },
-    settle() { inFlight(); },
+    setFocused(value) { focused = value; },
+    setActivation(value) { activation = value; },
+    settle(success = true) { inFlight(success); },
     choice: control,
     element
   };
@@ -376,4 +406,103 @@ test('copy markers use a dedicated window.name suffix when both storages throw, 
   assert.equal(manual.tab.selections[0].node, manual.controls.codeElement);
   assert.equal(tabName.value, `owner-name|other=value|archon-lite-device-copy:attempted:${next}`);
   assert.equal(sessionStorage.size, 0);
+});
+
+test('stale theme storage events read the latest shared value and clear events use actual storage', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  const storage = new Map([[themeKey, 'dark']]);
+  const tab = browser(storage);
+  const choice = tab.choice();
+  tab.elements.set('choices', [choice]);
+  tab.run(script); tab.ready();
+  assert.equal(choice.value, 'dark');
+  tab.storage(themeKey, 'light', false);
+  assert.equal(choice.value, 'dark');
+  assert.equal(tab.document.documentElement.dataset.theme, 'dark');
+  tab.storage(null, null, false);
+  assert.equal(choice.value, 'dark');
+  tab.storage('unrelated', 'light', false);
+  assert.equal(choice.value, 'dark');
+  tab.storage(null, null);
+  assert.equal(choice.value, 'system');
+  assert.equal(tab.document.documentElement.dataset.theme, 'system');
+  tab.storage(themeKey, 'dark', false);
+  assert.equal(choice.value, 'system', 'an absent current value wins over a stale event');
+  const blocked = browser(new Map(), { storageBlocked: true });
+  blocked.run(script); blocked.ready();
+  blocked.storage(themeKey, 'dark');
+  assert.equal(blocked.document.documentElement.dataset.theme, 'dark', 'event fallback when storage is inaccessible');
+  blocked.storage(null, null);
+  assert.equal(blocked.document.documentElement.dataset.theme, 'system');
+});
+
+test('Open GitHub preserves navigation and does not retry a pending rejection in the background', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  const tab = browser(new Map(), { clipboard: 'pending' });
+  const controls = deviceControls(tab);
+  tab.run(script); tab.ready();
+  assert.deepEqual(tab.attempts, [code]);
+  assert.equal(controls.open.event('click').defaultPrevented, false, 'the real link must open synchronously');
+  tab.setFocused(false);
+  tab.setActivation(false);
+  tab.setClipboard('available');
+  tab.settle(false);
+  await flush();
+  assert.deepEqual(tab.attempts, [code], 'do not retry after navigation takes focus');
+  assert.match(controls.status.textContent, /return|again|retry/i);
+  tab.setFocused(true);
+  tab.setActivation(true);
+  assert.equal(controls.open.event('click').defaultPrevented, false);
+  assert.deepEqual(tab.attempts, [code, code], 'the next explicit click retries from a gesture');
+  assert.deepEqual(tab.attemptContexts[1], { focused: true, activation: true });
+  await flush();
+  assert.equal(tab.maxActiveWrites, 1);
+  assert.match(controls.status.textContent, /copied/i);
+});
+
+test('Copy code explicitly retries a pending rejection only while focused and gesture-active, without overlap', async t => {
+  const { get } = await pages(t);
+  const script = await scriptAt(get);
+  const tab = browser(new Map(), { clipboard: 'pending' });
+  const controls = deviceControls(tab);
+  tab.run(script); tab.ready();
+  controls.copy.event('click');
+  assert.deepEqual(tab.attempts, [code], 'no overlapping clipboard call');
+  tab.setClipboard('available');
+  tab.settle(false);
+  await flush();
+  assert.deepEqual(tab.attempts, [code, code], 'explicit Copy code retries after the prior write settles');
+  assert.deepEqual(tab.attemptContexts[1], { focused: true, activation: true });
+  assert.equal(tab.maxActiveWrites, 1);
+  assert.equal(tab.selections.length, 0);
+  assert.match(controls.status.textContent, /copied/i);
+
+  const expired = browser(new Map(), { clipboard: 'pending' });
+  const expiredControls = deviceControls(expired);
+  expired.run(script); expired.ready();
+  expiredControls.copy.event('click');
+  expired.setClipboard('available');
+  expired.setActivation(false);
+  expired.settle(false);
+  await flush();
+  assert.deepEqual(expired.attempts, [code], 'do not rely on an expired gesture');
+  assert.match(expiredControls.status.textContent, /again|retry/i);
+  assert.equal(expired.selections.length, 1);
+  expired.setActivation(true);
+  expiredControls.copy.event('click');
+  assert.deepEqual(expired.attempts, [code, code]);
+  await flush();
+  assert.match(expiredControls.status.textContent, /copied/i);
+
+  const success = browser(new Map(), { clipboard: 'pending' });
+  const successControls = deviceControls(success);
+  success.run(script); success.ready();
+  successControls.copy.event('click');
+  successControls.copy.event('click');
+  success.settle();
+  await flush();
+  assert.deepEqual(success.attempts, [code], 'multiple explicit clicks do not duplicate a successful pending write');
+  assert.equal(success.maxActiveWrites, 1);
 });
