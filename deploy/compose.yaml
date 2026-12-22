@@ -87,9 +87,11 @@ services:
       PGUSER: archon
       PGPASSWORD_FILE: /run/secrets/postgres-password
       PGMIGRATE_PASSWORD_FILE: /run/secrets/postgres-migration-password
+      PGOPERATOR_PASSWORD_FILE: /run/secrets/postgres-operator-password
     volumes:
       - ./secrets/postgres-password:/run/secrets/postgres-password:ro
       - ./secrets/postgres-migration-password:/run/secrets/postgres-migration-password:ro
+      - ./secrets/postgres-operator-password:/run/secrets/postgres-operator-password:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -117,18 +119,19 @@ services:
     <<: *build
     profiles: [operator]
     environment:
-      PGHOST: /run/postgresql
+      PGHOST: postgres
       PGDATABASE: archon
-      PGUSER: archon_app
+      PGUSER: archon_operator
+      PGPASSWORD_FILE: /run/secrets/postgres-operator-password
       ROSTER_LIMIT: ${ROSTER_LIMIT:-2}
     volumes:
-      - pgsocket:/run/postgresql:ro
+      - ./secrets/postgres-operator-password:/run/secrets/postgres-operator-password:ro
     depends_on:
       postgres:
         condition: service_healthy
       db-migrate:
         condition: service_completed_successfully
-    networks: [web]
+    networks: [database]
     entrypoint: ["node", "dist/identity/admin.js"]
     restart: "no"
 

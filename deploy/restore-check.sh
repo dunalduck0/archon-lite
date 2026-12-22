@@ -6,6 +6,9 @@ if [[ ${1:-} == --retain ]]; then retain=true; shift; fi
 backup=$(realpath -e "${1:?Usage: restore-check.sh backup-file}") || { echo 'Backup not found' >&2; exit 1; }
 [[ -f $backup ]] || { echo 'Backup not found' >&2; exit 1; }
 cd "$(dirname "$0")"
+[[ -f "$PWD/pg_hba.conf" && -f "$PWD/pg_ident.conf" ]] || { echo 'PostgreSQL authentication configuration is unavailable' >&2; exit 1; }
+password_file=${POSTGRES_PASSWORD_FILE:-$PWD/secrets/postgres-password}
+[[ -f $password_file ]] || { echo 'PostgreSQL password file is unavailable' >&2; exit 1; }
 suffix=$(openssl rand -hex 6)
 container="archon-lite-r1-m01-restore-$suffix"
 volume="archon-lite-r1-m01-restore-$suffix"
@@ -14,7 +17,7 @@ if $retain; then
   [[ $volume =~ ^archon-lite-r1-m01-recovery-[a-zA-Z0-9_-]+$ ]] || { echo 'Recovery volume must use the candidate prefix' >&2; exit 1; }
   if docker volume inspect "$volume" >/dev/null 2>&1; then echo 'Recovery volume already exists' >&2; exit 1; fi
 fi
-image='postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8'
+image=${POSTGRES_IMAGE:-'postgres:17-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8'}
 docker volume create "$volume" >/dev/null
 keep=false
 cleanup() {
@@ -26,7 +29,7 @@ docker run -d --name "$container" --network none \
   -e POSTGRES_USER=archon -e POSTGRES_DB=archon -e POSTGRES_PASSWORD_FILE=/run/secrets/postgres-password \
   -e PGDATA=/var/lib/postgresql/data/pgdata \
   -v "$volume:/var/lib/postgresql/data" \
-  -v "$PWD/secrets/postgres-password:/run/secrets/postgres-password:ro" \
+  -v "$password_file:/run/secrets/postgres-password:ro" \
   -v "$PWD/pg_hba.conf:/etc/postgresql/archon_hba.conf:ro" \
   -v "$PWD/pg_ident.conf:/etc/postgresql/archon_ident.conf:ro" "$image" postgres -c hba_file=/etc/postgresql/archon_hba.conf -c ident_file=/etc/postgresql/archon_ident.conf >/dev/null
 for ((i=0; i<60; i++)); do

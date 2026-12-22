@@ -92,10 +92,11 @@ export async function temporaryDatabase(t, { legacy = false } = {}) {
   }
   const migrationPassword = process.env.PGMIGRATE_PASSWORD ?? 'ci-migrate-only';
   const runtimePassword = process.env.PGAPP_PASSWORD ?? 'ci-runtime-only';
-  await setupDatabase(admin, migrationPassword, runtimePassword);
+  const operatorPassword = process.env.PGOPERATOR_PASSWORD ?? 'ci-operator-only';
+  await setupDatabase(admin, migrationPassword, runtimePassword, operatorPassword);
   const migration = new pg.Pool({ ...admin, user: 'archon_migrate', password: migrationPassword });
   try { await migrate(migration); } finally { await migration.end(); }
-  return { ...admin, user: 'archon_app', password: runtimePassword, admin };
+  return { ...admin, user: 'archon_app', password: runtimePassword, admin, operator: { ...admin, user: 'archon_operator', password: operatorPassword } };
 }
 
 /** Waits until `check()` holds, for at most five seconds. */

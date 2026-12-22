@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { databaseConfig } from '../server/database.js';
-import { runtimeRole, verifyMigrations } from './migrations.js';
+import { operatorRole, runtimeRole, verifyMigrations } from './migrations.js';
 
 export type Member = { githubId: number; login: string | null };
 
@@ -33,6 +33,11 @@ export function identityDatabaseConfig(env: NodeJS.ProcessEnv): pg.ClientConfig 
   return databaseConfig({ ...env, PGUSER: runtimeRole });
 }
 
+export function operatorDatabaseConfig(env: NodeJS.ProcessEnv): pg.ClientConfig {
+  if (env.PGUSER && env.PGUSER !== operatorRole) throw new Error('Roster commands require the operator database role');
+  return databaseConfig({ ...env, PGUSER: operatorRole });
+}
+
 export function readConfigFile(path: string | undefined, name: string): string {
   if (!path) throw new Error(`${name} is required`);
   try {
@@ -52,13 +57,18 @@ function hash(token: string): Buffer {
 export class IdentityStore {
   private migrated: Promise<void> | undefined;
 
-  constructor(private readonly pool: pg.Pool) {}
+  constructor(private readonly pool: pg.Pool, private readonly role: string, private readonly operatorPool?: pg.Pool) {}
 
-  static fromConfig(config: pg.ClientConfig): IdentityStore {
-    if (config.user !== runtimeRole) throw new Error('Identity requires the runtime database role');
-    const pool = new pg.Pool({ ...config, max: 5, connectionTimeoutMillis: 5000, query_timeout: 5000 });
-    pool.on('error', () => undefined);
-    return new IdentityStore(pool);
+  static fromConfig(config: pg.ClientConfig & { operator?: pg.ClientConfig }): IdentityStore {
+    if (config.user !== runtimeRole && config.user !== operatorRole) throw new Error('Identity requires the runtime database role or operator database role');
+    const { operator, ...database } = config;
+    if (operator && operator.user !== operatorRole) throw new Error('Roster commands require the operator database role');
+    const pool = (settings: pg.ClientConfig) => {
+      const result = new pg.Pool({ ...settings, max: 5, connectionTimeoutMillis: 5000, query_timeout: 5000 });
+      result.on('error', () => undefined);
+      return result;
+    };
+    return new IdentityStore(pool(database), config.user, operator ? pool(operator) : undefined);
   }
 
   ready(): Promise<void> {
@@ -73,11 +83,12 @@ export class IdentityStore {
     const id = githubAccountId(githubId);
     const max = rosterLimit(String(limit));
     await this.ready();
-    const client = await this.pool.connect();
+    if (this.role !== operatorRole && !this.operatorPool) throw new Error('Roster admission requires the operator database role');
+    const client = await (this.operatorPool ?? this.pool).connect();
     try {
       await client.query('BEGIN');
       // Serializes admissions so two requests cannot both take the last place.
-      await client.query('LOCK TABLE identity_members IN SHARE ROW EXCLUSIVE MODE');
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('archon-lite roster admissions'))");
       const existing = await client.query('SELECT 1 FROM identity_members WHERE github_id = $1', [id]);
       if (existing.rowCount) {
         await client.query('COMMIT');
@@ -135,7 +146,7 @@ export class IdentityStore {
     await this.pool.query('DELETE FROM identity_sessions WHERE token_hash = $1', [hash(token)]);
   }
 
-  close(): Promise<void> {
-    return this.pool.end();
+  async close(): Promise<void> {
+    await Promise.all([this.pool.end(), this.operatorPool?.end()]);
   }
 }

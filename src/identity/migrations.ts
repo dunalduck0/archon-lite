@@ -2,6 +2,7 @@ import type pg from 'pg';
 
 export const runtimeRole = 'archon_app';
 export const migrationRole = 'archon_migrate';
+export const operatorRole = 'archon_operator';
 
 /** Identity's own tables. Applied in order; each version runs once. */
 export const migrations: ReadonlyArray<{ version: number; sql: string }> = [
@@ -22,8 +23,19 @@ export const migrations: ReadonlyArray<{ version: number; sql: string }> = [
       CREATE INDEX identity_sessions_expires_at ON identity_sessions (expires_at);
       REVOKE ALL ON identity_members, identity_sessions, identity_migrations FROM PUBLIC;
       GRANT SELECT ON identity_migrations TO archon_app;
-      GRANT SELECT, INSERT, UPDATE ON identity_members TO archon_app;
+      GRANT SELECT, UPDATE (login) ON identity_members TO archon_app;
+      GRANT SELECT, INSERT (github_id) ON identity_members TO archon_operator;
       GRANT SELECT, INSERT, DELETE ON identity_sessions TO archon_app;
+    `
+  },
+  {
+    version: 2,
+    sql: `
+      REVOKE ALL ON identity_members FROM archon_app, archon_operator;
+      REVOKE UPDATE (github_id, login, admitted_at), INSERT (github_id, login, admitted_at) ON identity_members FROM archon_app;
+      GRANT SELECT, UPDATE (login) ON identity_members TO archon_app;
+      GRANT SELECT, INSERT (github_id) ON identity_members TO archon_operator;
+      GRANT SELECT ON identity_migrations TO archon_operator;
     `
   }
 ];

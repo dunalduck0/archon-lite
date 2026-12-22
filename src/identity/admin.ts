@@ -1,4 +1,4 @@
-import { identityDatabaseConfig, IdentityStore, RosterFullError, githubAccountId, rosterLimit } from './store.js';
+import { operatorDatabaseConfig, IdentityStore, RosterFullError, githubAccountId, rosterLimit } from './store.js';
 
 /** Operator-only roster command: `admit <github-account-id>` or `list`. Never run by Web. */
 async function main(args: string[]): Promise<number> {
@@ -9,7 +9,7 @@ async function main(args: string[]): Promise<number> {
   }
   let store: IdentityStore | undefined;
   try {
-    store = IdentityStore.fromConfig(identityDatabaseConfig(process.env));
+    store = IdentityStore.fromConfig(operatorDatabaseConfig(process.env));
     if (command === 'list') {
       for (const member of await store.members()) console.log(`${member.githubId}\t${member.login ?? '(not signed in yet)'}`);
       return 0;

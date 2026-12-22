@@ -87,7 +87,7 @@ export async function runtimeDatabaseReady(config: Config): Promise<boolean> {
     await assertDenied(client, 'CREATE ROLE runtime_privilege_probe');
     await assertDenied(client, 'ALTER TABLE identity_members ADD COLUMN runtime_privilege_probe int');
     if (config.host.startsWith('/')) {
-      for (const user of ['archon', 'archon_migrate']) {
+      for (const user of ['archon', 'archon_migrate', 'archon_operator']) {
         const privileged = new pg.Client({ ...config, user, password: undefined, connectionTimeoutMillis: 5000 });
         try {
           await privileged.connect();

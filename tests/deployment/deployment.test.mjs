@@ -112,6 +112,8 @@ test('Docker build context includes the SQL copied by the runtime image but not 
   assert.ok(copies.length, 'runtime must copy its database role SQL');
   const rules = (await read('deploy/Dockerfile.dockerignore')).trim().split(/\r?\n/);
   assert.equal(rules[0], '**');
+  assert.ok(rules.indexOf('deploy/**') > rules.indexOf('!deploy/'));
+  assert.ok(rules.indexOf('!deploy/database-roles.sql') > rules.indexOf('deploy/**'));
   for (const [, source, destination] of copies) {
     assert.equal(source, destination);
     assert.match(await read(source), /CREATE ROLE archon_migrate/);
@@ -122,9 +124,10 @@ test('Docker build context includes the SQL copied by the runtime image but not 
     assert.ok(!rules.slice(file + 1).some(rule => rule === directory || rule === source || rule === '**'),
       `${source} must not be excluded again`);
   }
-  for (const excluded of ['deploy/secrets/postgres-password', 'deploy/compose.yaml', 'docs/operations.md']) {
+  for (const excluded of ['deploy/secrets/postgres-password', 'deploy/backups/example.dump', 'deploy/compose.yaml', 'docs/operations.md']) {
     assert.ok(!rules.includes(`!${excluded}`), excluded);
   }
+  assert.match(await read('.github/workflows/ci.yml'), /bash tests\/deployment\/docker-context\.sh/);
 });
 
 test('deployment separates bootstrap, migrations and runtime; local superuser login is rejected', async () => {
@@ -135,6 +138,9 @@ test('deployment separates bootstrap, migrations and runtime; local superuser lo
   assert.match(service(compose, 'db-setup'), /PGMIGRATE_PASSWORD_FILE/);
   assert.match(service(compose, 'db-migrate'), /PGUSER: archon_migrate/);
   assert.match(service(compose, 'db-migrate'), /condition: service_completed_successfully/);
+  assert.match(service(compose, 'identity-admin'), /PGUSER: archon_operator/);
+  assert.match(service(compose, 'identity-admin'), /PGPASSWORD_FILE: \/run\/secrets\/postgres-operator-password/);
+  assert.match(service(compose, 'identity-admin'), /networks: \[database\]/);
   assert.match(service(compose, 'db-check'), /PGUSER: archon_app/);
   assert.doesNotMatch(service(compose, 'db-check'), /PGPASSWORD|networks: \[[^\]]*database/);
   const hba = await read('deploy/pg_hba.conf');
@@ -146,6 +152,7 @@ test('deployment separates bootstrap, migrations and runtime; local superuser lo
   assert.match(ci, /docker\.io\/library\/postgres@/);
   assert.match(ci, /PGMIGRATE_PASSWORD: ci-migrate-only/);
   assert.match(ci, /PGAPP_PASSWORD: ci-runtime-only/);
+  assert.match(ci, /PGOPERATOR_PASSWORD: ci-operator-only/);
   assert.match(ci, /bash tests\/deployment\/postgres-hba\.sh/);
   assert.match(await read('README.md'), /docs\/operations\.md/);
   assert.match(await read('AGENTS.md'), /docs\/operations\.md/);
@@ -166,6 +173,10 @@ test('fresh and existing PostgreSQL volumes allow only the init OS user to reach
   const restore = await read('deploy/restore-check.sh');
   assert.match(restore, /pg_ident\.conf:\/etc\/postgresql\/archon_ident\.conf:ro/);
   assert.match(restore, /ident_file=\/etc\/postgresql\/archon_ident\.conf/);
+  assert.match(restore, /\[\[ -f "\$PWD\/pg_hba\.conf" && -f "\$PWD\/pg_ident\.conf" \]\]/);
+  assert.match(await read('deploy/recover.sh'), /restore-check\.sh/);
+  assert.match(await read('tests/deployment/postgres-hba.sh'), /deploy\/restore-check\.sh/);
+  assert.match(await read('tests/deployment/postgres-hba.sh'), /deploy\/recover\.sh/);
 });
 
 test('recovery writes only the selected volume to its environment file', async t => {

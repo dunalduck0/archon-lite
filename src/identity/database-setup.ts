@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash, createHmac, pbkdf2Sync, randomBytes } from 'node:crypto';
 import pg from 'pg';
 import { configPassword, databaseConfig, normalizeDatabasePassword } from '../server/database.js';
-import { migrationRole, runtimeRole } from './migrations.js';
+import { migrationRole, operatorRole, runtimeRole } from './migrations.js';
 
 /** PostgreSQL's SCRAM-SHA-256 verifier; no plaintext is sent to the database. */
 export function scramVerifier(password: string, salt = randomBytes(16)): string {
@@ -16,7 +16,7 @@ export function scramVerifier(password: string, salt = randomBytes(16)): string 
 }
 
 export function rolePasswordSql(role: string, verifier: string): string {
-  if (role !== migrationRole && role !== runtimeRole) throw new Error('database role is invalid');
+  if (role !== migrationRole && role !== runtimeRole && role !== operatorRole) throw new Error('database role is invalid');
   if (!/^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]+={0,2}\$[A-Za-z0-9+/]+={0,2}:[A-Za-z0-9+/]+={0,2}$/.test(verifier)) {
     throw new Error('database password verifier is invalid');
   }
@@ -24,11 +24,11 @@ export function rolePasswordSql(role: string, verifier: string): string {
 }
 
 /** Operator-only setup; it transfers legacy ownership but never changes existing admission data. */
-export async function setupDatabase(config: pg.ClientConfig, migrationPassword?: string, runtimePassword?: string): Promise<void> {
+export async function setupDatabase(config: pg.ClientConfig, migrationPassword?: string, runtimePassword?: string, operatorPassword?: string): Promise<void> {
   if (!migrationPassword) throw new Error('migration password is required');
   for (let attempt = 0; ; attempt += 1) {
     try {
-      await setup(config, migrationPassword, runtimePassword);
+      await setup(config, migrationPassword, runtimePassword, operatorPassword);
       return;
     } catch (error) {
       // Separate test databases can initialize these cluster-global roles concurrently.
@@ -40,7 +40,7 @@ export async function setupDatabase(config: pg.ClientConfig, migrationPassword?:
   }
 }
 
-async function setup(config: pg.ClientConfig, migrationPassword: string, runtimePassword: string | undefined): Promise<void> {
+async function setup(config: pg.ClientConfig, migrationPassword: string, runtimePassword: string | undefined, operatorPassword: string | undefined): Promise<void> {
   const client = new pg.Client(config);
   await client.connect();
   try {
@@ -50,7 +50,7 @@ async function setup(config: pg.ClientConfig, migrationPassword: string, runtime
     if (!superuser.rows[0]?.superuser) throw new Error('database setup requires a superuser');
     const sql = readFileSync(new URL('../../deploy/database-roles.sql', import.meta.url), 'utf8');
     await client.query(sql);
-    for (const [role, password] of [[migrationRole, migrationPassword], [runtimeRole, runtimePassword]] as const) {
+    for (const [role, password] of [[migrationRole, migrationPassword], [runtimeRole, runtimePassword], [operatorRole, operatorPassword]] as const) {
       if (password !== undefined) await client.query(rolePasswordSql(role, scramVerifier(password)));
       else await client.query(`ALTER ROLE ${role} PASSWORD NULL`);
     }
@@ -67,7 +67,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   try {
     const migrationPassword = configPassword(process.env.PGMIGRATE_PASSWORD_FILE, process.env.PGMIGRATE_PASSWORD, 'PGMIGRATE_PASSWORD_FILE');
     const runtimePassword = configPassword(process.env.PGAPP_PASSWORD_FILE, process.env.PGAPP_PASSWORD, 'PGAPP_PASSWORD_FILE');
-    await setupDatabase(databaseConfig(process.env), migrationPassword, runtimePassword);
+    const operatorPassword = configPassword(process.env.PGOPERATOR_PASSWORD_FILE, process.env.PGOPERATOR_PASSWORD, 'PGOPERATOR_PASSWORD_FILE');
+    if (!operatorPassword) throw new Error('operator password is required');
+    await setupDatabase(databaseConfig(process.env), migrationPassword, runtimePassword, operatorPassword);
     console.log('PostgreSQL roles ready');
   } catch {
     console.error('PostgreSQL setup failed');

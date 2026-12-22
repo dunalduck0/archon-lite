@@ -4,7 +4,7 @@ This is the operator guide for setup, secrets, sign-in, deployment, live checks,
 
 ## Deploy on `homeserver-dev`
 
-The only host is Ubuntu 26, with rootless Docker 29 and key-only, non-interactive SSH. The candidate owns `/home/copilot-dev/archon-lite-r1-m01` (source and operator files), Docker Compose project `archon-lite-r1-m01`, its `pgdata` volume (default `archon-lite-r1-m01_pgdata`), LAN port `192.168.1.55:4543` (override `APP_PORT`), temporary restore containers/volumes prefixed `archon-lite-r1-m01-restore-`, and retained recovery volumes prefixed `archon-lite-r1-m01-recovery-`. The application publishes **only HTTPS**. PostgreSQL is on an internal network, has no published port and is not on the Web network. The app and operator readiness/roster commands use the shared private socket and restricted role only; privileged setup and migrations use separate credentials and the private database network. No Docker socket or host networking is mounted.
+The only host is Ubuntu 26, with rootless Docker 29 and key-only, non-interactive SSH. The candidate owns `/home/copilot-dev/archon-lite-r1-m01` (source and operator files), Docker Compose project `archon-lite-r1-m01`, its `pgdata` volume (default `archon-lite-r1-m01_pgdata`), LAN port `192.168.1.55:4543` (override `APP_PORT`), temporary restore containers/volumes prefixed `archon-lite-r1-m01-restore-`, and retained recovery volumes prefixed `archon-lite-r1-m01-recovery-`. The application publishes **only HTTPS**. PostgreSQL is on an internal network, has no published port and is not on the Web network. The app and readiness command use the shared private socket and restricted runtime role; roster admission uses a separate operator role and password on the private database network. Privileged setup and migrations use separate credentials and that network. No Docker socket or host networking is mounted.
 
 ### Operator prerequisites
 
@@ -18,11 +18,13 @@ chmod 700 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets
 # deploy/secrets/tls-key.pem
 # deploy/secrets/postgres-password
 # deploy/secrets/postgres-migration-password
+# deploy/secrets/postgres-operator-password
 # deploy/secrets/github-client-id   (public OAuth client ID; see GitHub sign-in)
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-cert.pem
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-key.pem
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/postgres-password
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/postgres-migration-password
+chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/postgres-operator-password
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/github-client-id
 ```
 
@@ -36,8 +38,9 @@ Secret recipients:
 | `deploy/secrets/github-client-id` | `app` only; public OAuth client ID, no client secret |
 | `deploy/secrets/postgres-password` | PostgreSQL and `db-setup` only; existing superuser password, never the app |
 | `deploy/secrets/postgres-migration-password` | `db-setup` (sets it) and `db-migrate` (uses it) only; must differ from the superuser password |
+| `deploy/secrets/postgres-operator-password` | `db-setup` (sets it) and `identity-admin` (uses it) only; must differ from the other passwords |
 
-The app, `db-check` and `identity-admin` use `archon_app` through the private Unix socket without passwords. The socket accepts only `archon_app` for database `archon`; it rejects `archon` and `archon_migrate` there, even with a valid password. The private database network accepts only password authentication. `archon_migrate` owns Identity tables and can migrate; `archon_app` can use only the data operations Identity needs and cannot create tables, manage roles or truncate data. The superuser is reserved for setup and backup/restore. Do not give it to Web or Identity.
+The app and `db-check` use `archon_app` through the private Unix socket without passwords. The socket accepts only `archon_app` for database `archon`; it rejects `archon`, `archon_migrate` and `archon_operator` there, even with a valid password. `identity-admin` uses `archon_operator` and its separate password on the private database network. `archon_migrate` owns Identity tables and can migrate; `archon_app` can update member logins and use session data but cannot admit members or change account IDs. The superuser is reserved for setup and backup/restore. Do not give it to Web or Identity.
 
 ### Transfer, start and verify
 

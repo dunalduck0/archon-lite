@@ -5,4 +5,5 @@
 !src/
 !src/**
 !deploy/
+deploy/**
 !deploy/database-roles.sql
