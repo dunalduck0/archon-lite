@@ -31,14 +31,20 @@ test('serves only the signed-out page and local assets, with safe response heade
     assert.match(html, /Sign in with GitHub/);
     assert.equal((html.match(/Sign in with GitHub/g) ?? []).length, 1);
     assert.match(html, /href="\/auth\/github"/);
-    assert.match(html, /<details[^>]*open/);
+    assert.match(html, /type="checkbox" id="sidebar-toggle"/);
+    assert.match(html, /for="sidebar-toggle"/);
     assert.doesNotMatch(html, /(?:Google|Microsoft|password|Sign out|theme toggle)/i);
     assert.doesNotMatch(html, /(?:https?:)?\/\/(?!127)/);
 
     const css = await fetch(`${base}/assets/site.css`);
     assert.equal(css.status, 200);
     assert.match(css.headers.get('content-type'), /text\/css/);
-    assert.match(await css.text(), /prefers-color-scheme:\s*dark/);
+    const styles = await css.text();
+    assert.match(styles, /prefers-color-scheme:\s*dark/);
+    const mobile = styles.split('@media (max-width:650px)')[1].split('@media')[0];
+    assert.match(mobile, /\.rail\{display:none(?:;[^}]*)?\}/);
+    assert.match(mobile, /\.shell\{flex-direction:column\}/);
+    assert.match(mobile, /\.sidebar-toggle:checked~\.rail\{display:flex;position:static/);
     for (const path of ['/sessions', '/healthz', '/assets/../package.json', '/assets/missing.css']) {
       const response = await fetch(`${base}${path}`);
       assert.equal(response.status, 404, path);

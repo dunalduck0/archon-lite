@@ -43,7 +43,7 @@ services:
       - ./secrets/postgres-password:/run/secrets/postgres-password:ro
     networks: [database]
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U archon -d archon"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U archon -d archon"]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -72,3 +72,4 @@ networks:
 
 volumes:
   pgdata:
+    name: ${PG_VOLUME:-archon-lite-r1-m01_pgdata}
