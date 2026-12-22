@@ -56,11 +56,40 @@ export function readPlanHistory(base: string, cwd = process.cwd()): string | nul
   return null;
 }
 
+function isHistoryPrefix(older: string, newer: string): boolean {
+  const history = progressLog(older, 'candidate base');
+  const later = progressLog(newer, 'feature parent');
+  return history.every((line, index) => line === later[index]);
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
     const base = process.argv[2];
     if (!base) throw new Error('Usage: npm run check:plan-log -- <base-commit>');
-    const original = readPlanHistory(base);
+    const head = process.argv[3] ?? 'HEAD';
+    const baseEntry = execFileSync('git', ['ls-tree', base, '--', plan], {
+      encoding: 'utf8',
+    }).trim();
+    let original = baseEntry ? readPlanHistory(base) : null;
+    if (!baseEntry || original) {
+      let parent: string | null = null;
+      try {
+        parent = execFileSync('git', ['rev-parse', '--verify', `${head}^`], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        }).trim();
+      } catch {
+        // A first commit with no plan in its base has no prior history to compare.
+      }
+      const featureParent = parent ? readPlanHistory(parent) : null;
+      if (
+        featureParent !== null
+        && (original === null || !isHistoryPrefix(original, featureParent))
+      ) {
+        original = featureParent;
+      }
+      if (original === null) original = readPlanHistory(base);
+    }
     checkPlanLog(original, readFileSync(plan, 'utf8'));
   } catch (err: unknown) {
     console.error(err instanceof Error ? err.message : String(err));

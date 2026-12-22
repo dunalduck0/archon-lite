@@ -22,6 +22,11 @@ class PostedReviewTest(unittest.TestCase):
             "_local_head",
             return_value=self.local_head,
         ).start()
+        mock.patch.object(
+            hook,
+            "_authenticated_login",
+            return_value="author",
+        ).start()
         self.addCleanup(mock.patch.stopall)
 
     def respond(self, pr):
@@ -147,6 +152,36 @@ class PostedReviewTest(unittest.TestCase):
         })
         self.assertEqual(self.check()["decision"], "block")
 
+    def test_authorized_publisher_can_differ_from_pr_author(self):
+        head = self.local_head
+        self.respond({
+            "number": 7,
+            "state": "OPEN",
+            "headRefOid": head,
+            "author": {"login": "author"},
+            "reviews": [self.review(head, author="automation")],
+        })
+        with mock.patch.object(
+            hook,
+            "_authenticated_login",
+            return_value="automation",
+        ):
+            self.assertEqual(self.check(), {})
+
+    def test_formal_heading_must_start_the_review_body(self):
+        head = self.local_head
+        self.respond({
+            "number": 7,
+            "state": "OPEN",
+            "headRefOid": head,
+            "author": {"login": "author"},
+            "reviews": [self.review(
+                head,
+                body=f"Advisory note.\n# Local review — Round 1\nHead: {head}",
+            )],
+        })
+        self.assertEqual(self.check()["decision"], "block")
+
     def test_transcript_content_is_scoped_to_the_author(self):
         log = self.root / "events.jsonl"
         events = [
@@ -183,6 +218,39 @@ class PostedReviewTest(unittest.TestCase):
                 agent="code-feature",
             ),
             {},
+        )
+
+    def test_transcript_tool_activity_invalidates_an_earlier_handoff(self):
+        log = self.root / "events.jsonl"
+        events = [
+            {"type": "user.message", "data": {"agentId": "code-1"}},
+            {
+                "type": "assistant.message",
+                "data": {
+                    "agentId": "code-1",
+                    "content": (
+                        "```implementation-handoff-json\n"
+                        '{"status": "blocked"}\n'
+                        "```"
+                    ),
+                },
+            },
+            {
+                "type": "tool.execution_complete",
+                "data": {"agentId": "code-1", "success": True},
+            },
+        ]
+        log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+        self.assertEqual(
+            hook.evaluate_hook(
+                {
+                    "cwd": str(self.root),
+                    "agent_id": "code-1",
+                    "transcript_path": str(log),
+                },
+                agent="code-feature",
+            )["decision"],
+            "block",
         )
 
     def test_other_agents_are_not_checked(self):

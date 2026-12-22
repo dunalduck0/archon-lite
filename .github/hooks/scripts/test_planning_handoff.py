@@ -146,6 +146,65 @@ class PlanningHandoffTest(unittest.TestCase):
         )
         self.assertEqual(result, {})
 
+    def test_stop_followup_cannot_erase_the_original_edit(self):
+        events = [
+            {"type": "user.message", "data": {"content": "Write the plan."}},
+            {
+                "type": "tool.execution_complete",
+                "data": {
+                    "success": True,
+                    "fileEdits": [
+                        {
+                            "kind": "edit",
+                            "path": "docs/exec-plans/active/plan.md",
+                        }
+                    ],
+                },
+            },
+            {
+                "type": "hook.execution_complete",
+                "data": {"decision": "block", "reason": "missing marker"},
+            },
+            {
+                "type": "user.message",
+                "data": {"content": "Stop hook requested another reply."},
+            },
+            {
+                "type": "assistant.message",
+                "data": {"content": "No edit.\n<!-- plan-feature:no-write -->"},
+            },
+        ]
+        self.log.write_text(
+            "\n".join(map(json.dumps, events)),
+            encoding="utf-8",
+        )
+        result = evaluate_hook(
+            {
+                "cwd": str(self.root),
+                "stop_hook_active": True,
+                "transcript_path": str(self.log),
+            },
+            "plan-feature",
+        )
+        self.assertEqual(result["decision"], "block")
+
+        events[-1]["data"]["content"] = "Corrected plan handoff."
+        self.log.write_text(
+            "\n".join(map(json.dumps, events)),
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            evaluate_hook(
+                {
+                    "cwd": str(self.root),
+                    "stop_hook_active": True,
+                    "transcript_path": str(self.log),
+                },
+                "plan-feature",
+            ),
+            {},
+        )
+
     def test_invocation_id_rejects_another_instance_with_the_same_role(self):
         events = [
             {"type": "user.message", "data": {"agentId": "planner-a"}},
@@ -264,6 +323,64 @@ class PlanningHandoffTest(unittest.TestCase):
             "plan-feature",
         )
         self.assertEqual(result["decision"], "block")
+
+    def test_sdk_shell_events_are_correlated_and_hashes_can_be_read_only(self):
+        base = [
+            {"type": "user.message", "data": {"content": "Check approval."}},
+            {
+                "type": "tool.execution_start",
+                "data": {
+                    "toolCallId": "hash-1",
+                    "toolName": "execute",
+                    "command": (
+                        "python -c \"import hashlib; "
+                        "print(hashlib.sha256("
+                        "open('docs/design-docs/design.md','rb').read()).hexdigest())\""
+                    ),
+                },
+            },
+            {
+                "type": "tool.execution_complete",
+                "data": {"toolCallId": "hash-1", "success": True},
+            },
+            {
+                "type": "assistant.message",
+                "data": {"content": "No edit.\n<!-- plan-feature:no-write -->"},
+            },
+        ]
+        self.log.write_text(
+            "\n".join(map(json.dumps, base)),
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            evaluate_hook(
+                {"cwd": str(self.root), "transcript_path": str(self.log)},
+                "plan-feature",
+            ),
+            {},
+        )
+        base[1]["data"]["command"] = "python scripts/write-plan.py"
+        self.log.write_text(
+            "\n".join(map(json.dumps, base)),
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            evaluate_hook(
+                {"cwd": str(self.root), "transcript_path": str(self.log)},
+                "plan-feature",
+            )["decision"],
+            "block",
+        )
+
+    def test_partial_file_edits_are_not_hidden_by_no_write(self):
+        self.assertEqual(
+            self.check(
+                "plan-feature",
+                "No edit.\n<!-- plan-feature:no-write -->",
+                [{"kind": "edit", "path": "docs/exec-plans/active/plan.md"}],
+            )["decision"],
+            "block",
+        )
 
 
 if __name__ == "__main__":

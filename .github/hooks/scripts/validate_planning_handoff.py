@@ -96,9 +96,31 @@ def _final_message(
 
 def _attempt(
     events: list[dict[str, Any]],
+    stop_hook_active: bool = False,
 ) -> list[dict[str, Any]]:
     for i in range(len(events) - 1, -1, -1):
         if events[i].get("type") == "user.message":
+            if stop_hook_active:
+                for earlier in range(i - 1, -1, -1):
+                    event = events[earlier]
+                    if event.get("type") == "user.message":
+                        break
+                    data = event.get("data")
+                    if (
+                        str(event.get("type", "")).startswith("hook.")
+                        and isinstance(data, dict)
+                        and (
+                            data.get("decision") == "block"
+                            or (
+                                isinstance(data.get("result"), dict)
+                                and data["result"].get("decision") == "block"
+                            )
+                        )
+                    ):
+                        i = -1
+                        break
+                if i == -1:
+                    continue
             return events[i:]
     return events
 
@@ -155,7 +177,12 @@ def _scoped_events(
     scoped = []
     for event in events:
         identities = _event_identities(event)
-        if invocation_id is not None:
+        if (
+            invocation_id is not None
+            and str(event.get("type", "")).startswith("hook.")
+        ):
+            scoped.append(event)
+        elif invocation_id is not None:
             if invocation_id in identities or (
                 event.get("type") == "user.message" and not identities
             ):
@@ -185,8 +212,9 @@ def _wrote_expected(
     root: Path,
     events: list[dict[str, Any]],
     artifacts: tuple[str, ...],
+    stop_hook_active: bool,
 ) -> bool:
-    attempt = _attempt(events)
+    attempt = _attempt(events, stop_hook_active)
     for event in attempt:
         data = event.get("data")
         if not isinstance(data, dict):
@@ -207,24 +235,45 @@ def _wrote_expected(
 
 def _edited_any(
     events: list[dict[str, Any]],
+    stop_hook_active: bool,
 ) -> bool:
-    for event in _attempt(events):
+    for event in _attempt(events, stop_hook_active):
         data = event.get("data")
         if not isinstance(data, dict):
             continue
         if (
             event.get("type") == "tool.execution_complete"
-            and data.get("success") is True
             and data.get("fileEdits")
         ):
             return True
     return False
 
 
-def _ran_ambiguous_execute(events: list[dict[str, Any]]) -> bool:
-    for event in _attempt(events):
+def _ran_ambiguous_execute(
+    events: list[dict[str, Any]],
+    stop_hook_active: bool,
+) -> bool:
+    started: dict[str, tuple[str, str]] = {}
+    for event in _attempt(events, stop_hook_active):
         data = event.get("data")
-        if not isinstance(data, dict) or data.get("success") is not True:
+        if not isinstance(data, dict):
+            continue
+        call_id = data.get("toolCallId") or data.get("tool_call_id")
+        if event.get("type") == "tool.execution_start" and isinstance(call_id, str):
+            tool_name = next(
+                (
+                    value
+                    for key in ("tool_name", "toolName", "name")
+                    if isinstance(value := data.get(key), str)
+                ),
+                "",
+            ).lower()
+            command = " ".join(
+                str(value)
+                for key in ("command", "input", "arguments")
+                if (value := data.get(key)) is not None
+            ).lower()
+            started[call_id] = (tool_name, command)
             continue
         tool_name = next(
             (
@@ -234,10 +283,23 @@ def _ran_ambiguous_execute(events: list[dict[str, Any]]) -> bool:
             ),
             "",
         ).lower()
-        if (
-            any(token in tool_name for token in ("execute", "shell", "powershell", "bash"))
-            and not data.get("fileEdits")
-        ):
+        command = ""
+        if isinstance(call_id, str) and call_id in started:
+            tool_name, command = started[call_id]
+        if data.get("success") is not True or data.get("fileEdits"):
+            continue
+        if any(token in tool_name for token in ("execute", "shell", "powershell", "bash")):
+            permitted_hash = (
+                "docs/design-docs" in command
+                and (
+                    "get-filehash" in command
+                    or "sha256sum" in command
+                    or "hashlib" in command
+                )
+                and not any(token in command for token in (">", "set-content", "write-"))
+            )
+            if permitted_hash:
+                continue
             return True
     return False
 
@@ -255,15 +317,19 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
         return {}
     events = _events(payload.get("transcriptPath") or payload.get("transcript_path"))
     scoped_events = _scoped_events(payload, target, events)
-    message = _final_message(payload, scoped_events)
+    stop_hook_active = payload.get("stop_hook_active") is True
+    message = _final_message(
+        payload,
+        _attempt(scoped_events, stop_hook_active),
+    )
     raw_lines = [line.rstrip("\r") for line in message.splitlines()]
     while raw_lines and not raw_lines[-1]:
         raw_lines.pop()
     root = Path(_clean(str(payload.get("cwd") or "."))).resolve()
     if raw_lines and raw_lines[-1] == TARGETS[target]["no_write"]:
         if (
-            not _edited_any(scoped_events)
-            and not _ran_ambiguous_execute(scoped_events)
+            not _edited_any(scoped_events, stop_hook_active)
+            and not _ran_ambiguous_execute(scoped_events, stop_hook_active)
         ):
             return {}
         return {
@@ -274,6 +340,7 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
         root,
         scoped_events,
         TARGETS[target]["artifacts"],
+        stop_hook_active,
     ):
         return {}
     return {

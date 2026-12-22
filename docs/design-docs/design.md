@@ -193,6 +193,7 @@ Verify per-user identity and credential isolation before enabling unattended wri
 | S-12 · Dev-container loss and failure | Bob | Edits survive; container/image fails | Run the check again. | Replace with a credential-free isolated container or block; never use the host or another worktree. |
 | S-13 · Idempotent Session note and Memory query | Alice | Eligible records exist | Retry an attributed note, then query Memory by author. | Return cited eligible results without duplicate notes, new runs or filter-then-limit errors. |
 | S-14 · Confined testing driver | Operator | Disposable fixture and channel | Choose typed observations and an action, then interrupt. | Retain state, reject unsafe requests, stay isolated and reap owned processes. |
+| S-15 · Architecture boundary probe | Verifier | A wrong owner, importer or config path | Run the focused structural fixture. | Reject the invalid boundary with rule and location; preserve valid owner behavior. |
 
 ## 7. Design decisions
 
@@ -200,7 +201,7 @@ Verify per-user identity and credential isolation before enabling unattended wri
 
 **Proposed, not required:** TypeScript on Node.js, server-rendered HTML, server-sent events, PostgreSQL full-text search and PR polling.
 
-The linked component interactions retain the useful evidence from [Archon at `e2ca482`](https://github.com/health-futures/archon/tree/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c) without making Archon a source, runtime or build dependency.
+Component interactions link [Archon at `e2ca482`](https://github.com/health-futures/archon/tree/e2ca48292d12b9bfaac4add80e2c6d9f901cbd3c) evidence without making it a source, runtime or build dependency.
 
 ## 8. Deferred decisions
 

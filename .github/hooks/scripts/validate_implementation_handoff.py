@@ -122,17 +122,25 @@ def _message(
         if events[index].get("type") == "user.message":
             attempt = events[index:]
             break
-    for event in reversed(attempt):
+    for index in range(len(attempt) - 1, -1, -1):
+        event = attempt[index]
         if event.get("type") == "assistant.message" and isinstance(
             data := event.get("data"), dict
         ) and (content := _text(data.get("content"))):
+            if any(
+                str(later.get("type", "")).startswith("tool.")
+                for later in attempt[index + 1:]
+            ):
+                return ""
             return content
     return ""
 
 
 def _handoff_status(message: str) -> str | None:
     matches = list(re.finditer(
-        r"```implementation-handoff-json\s+(\{.*?\})\s+```",
+        r"(?m)^```implementation-handoff-json[ \t]*$\n"
+        r"(\{.*?\})\n"
+        r"^```[ \t]*$",
         message,
         flags=re.DOTALL,
     ))
@@ -170,7 +178,30 @@ def _local_head(cwd: Path) -> str | None:
     return head or None
 
 
-def _posted_comment_review(cwd: Path, local_head: str) -> str | None:
+def _authenticated_login(cwd: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["gh", "api", "user", "--jq", ".login"],
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=GH_TIMEOUT_SECONDS,
+            check=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    login = result.stdout.strip()
+    return login or None
+
+
+def _posted_comment_review(
+    cwd: Path,
+    local_head: str,
+    expected_account: str,
+) -> str | None:
     try:
         result = subprocess.run(
             ["gh", "pr", "view", "--json", "number,state,headRefOid,author,reviews"],
@@ -197,14 +228,6 @@ def _posted_comment_review(cwd: Path, local_head: str) -> str | None:
             f"{local_head}. {POLICY_HINT}"
         )
     reviews = pr.get("reviews")
-    author = pr.get("author")
-    expected_account = (
-        author.get("login")
-        if isinstance(author, dict) and isinstance(author.get("login"), str)
-        else None
-    )
-    if expected_account is None:
-        return f"PR #{pr.get('number')} has no verifiable expected publisher. {POLICY_HINT}"
     if not isinstance(reviews, list) or not any(
         isinstance(review, dict)
         and review.get("state") == "COMMENTED"
@@ -214,9 +237,9 @@ def _posted_comment_review(cwd: Path, local_head: str) -> str | None:
         and review_author.get("login") == expected_account
         and isinstance(body := review.get("body"), str)
         and head in body
-        and re.search(
-            r"(?m)^# Local review [—-] Round [12](?:\b.*)?$",
-            body,
+        and re.match(
+            r"\A# Local review [—-] Round [12](?: \([^)\r\n]+\))?[ \t]*\r?\n",
+            body.lstrip("\ufeff"),
             flags=re.IGNORECASE,
         )
         for review in reviews
@@ -260,7 +283,13 @@ def evaluate_hook(payload: dict[str, Any], agent: str | None = None) -> dict[str
             "decision": "block",
             "reason": f"Cannot resolve local HEAD. {POLICY_HINT}",
         }
-    issue = _posted_comment_review(cwd, local_head)
+    expected_account = _authenticated_login(cwd)
+    if expected_account is None:
+        return {
+            "decision": "block",
+            "reason": f"Cannot verify the authenticated review publisher. {POLICY_HINT}",
+        }
+    issue = _posted_comment_review(cwd, local_head, expected_account)
     return {"decision": "block", "reason": issue} if issue else {}
 
 
