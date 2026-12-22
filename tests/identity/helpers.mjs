@@ -4,11 +4,20 @@ import { createServer } from 'node:http';
 import pg from 'pg';
 import { databaseConfig } from '../../dist/server/database.js';
 
+/** Serves `handler` on an ephemeral loopback port until the test ends and returns its base URL. */
+export async function listen(t, handler) {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
 /** A local stand-in for GitHub's device flow and user API. The only fake the R1 test approach allows. */
-export async function startFakeGitHub() {
+export async function startFakeGitHub(t) {
   const state = { interval: 0, expiresIn: 900, requests: [], tokenReplies: [], userReplies: [], grants: new Map(), devices: new Map(), tokens: new Map(), issued: [] };
   let next = 0;
-  const server = createServer(async (request, response) => {
+  const base = await listen(t, async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
     state.requests.push({ method: request.method, url: request.url, body, headers: request.headers });
@@ -44,16 +53,12 @@ export async function startFakeGitHub() {
       json(404, { message: 'Not Found' });
     }
   });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const base = `http://127.0.0.1:${server.address().port}`;
   return {
     state,
     endpoints: { deviceCodeUrl: `${base}/login/device/code`, tokenUrl: `${base}/login/oauth/access_token`, userUrl: `${base}/user` },
     approve: (userCode, account) => state.grants.set(userCode, account),
     deny: userCode => state.grants.set(userCode, 'denied'),
-    requestsTo: path => state.requests.filter(request => request.url === path),
-    close: () => new Promise(resolve => server.close(resolve))
+    requestsTo: path => state.requests.filter(request => request.url === path)
   };
 }
 
@@ -61,13 +66,8 @@ export async function startFakeGitHub() {
 export async function temporaryDatabase(t) {
   const base = databaseConfig(process.env);
   const name = `archon_identity_${randomBytes(6).toString('hex')}`;
-  const run = async sql => {
-    const client = new pg.Client(base);
-    await client.connect();
-    try { await client.query(sql); } finally { await client.end(); }
-  };
-  await run(`CREATE DATABASE ${name}`);
-  t.after(() => run(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`));
+  await query(base, `CREATE DATABASE ${name}`);
+  t.after(() => query(base, `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`));
   return { ...base, database: name };
 }
 

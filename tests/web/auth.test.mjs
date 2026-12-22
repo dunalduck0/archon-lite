@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
-import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { GitHubClient } from '../../dist/identity/github.js';
 import { Identity } from '../../dist/identity/identity.js';
 import { IdentityStore } from '../../dist/identity/store.js';
 import { createWebHandler } from '../../dist/web/server.js';
-import { query, startFakeGitHub, temporaryDatabase } from '../identity/helpers.mjs';
+import { listen, query, startFakeGitHub, temporaryDatabase } from '../identity/helpers.mjs';
 
 const session = '__Host-archon_session';
 const signIn = '__Host-archon_signin';
@@ -50,15 +48,10 @@ async function setup(t) {
   const config = await temporaryDatabase(t);
   const store = IdentityStore.fromConfig(config);
   t.after(() => store.close());
-  const fake = await startFakeGitHub();
-  t.after(() => fake.close());
+  const fake = await startFakeGitHub(t);
   const logs = [];
   const identity = new Identity({ store, github: new GitHubClient('test-client', fake.endpoints), log: line => logs.push(line) });
-  const server = createServer(createWebHandler(() => identity));
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const base = `http://127.0.0.1:${server.address().port}`;
+  const base = await listen(t, createWebHandler(() => identity));
   /** Runs the device flow in a browser, approving the code at the fake GitHub as the given account. */
   async function signInAs(browser, account) {
     const start = await browser.get('/auth/github');
@@ -219,11 +212,7 @@ test('refused, failed or unavailable sign-in grants nothing and leaks no credent
   assert.doesNotMatch(logs.join('\n'), /gho_tokenUnknown|device-\d/);
   assertSignedOut(await edge.get('/'));
 
-  const unavailable = createServer(createWebHandler(() => null));
-  unavailable.listen(0, '127.0.0.1');
-  await once(unavailable, 'listening');
-  t.after(() => new Promise(resolve => unavailable.close(resolve)));
-  const offline = new Browser(`http://127.0.0.1:${unavailable.address().port}`);
+  const offline = new Browser(await listen(t, createWebHandler(() => null)));
   assert.equal((await offline.get('/auth/github')).status, 503);
   offline.cookies.set(session, 'A'.repeat(43));
   assertSignedOut(await offline.get('/'));

@@ -133,10 +133,8 @@ export class Identity {
       const result = await this.options.github.pollToken(entry.deviceCode);
       switch (result.status) {
         case 'pending':
-          entry.nextPollAt = this.now() + entry.interval * 1000;
-          return this.view(entry);
         case 'slow-down':
-          entry.interval = Math.max(entry.interval + 5, result.interval);
+          if (result.status === 'slow-down') entry.interval = Math.max(entry.interval + 5, result.interval);
           entry.nextPollAt = this.now() + entry.interval * 1000;
           return this.view(entry);
         case 'denied':

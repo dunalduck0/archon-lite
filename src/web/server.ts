@@ -38,7 +38,9 @@ ${options.head ?? ''}<title>Archon-Lite</title>
 </aside>
 <main id="main">
 <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Sessions</div>
+<section class="welcome" aria-labelledby="title">
 ${main}
+</section>
 <footer>Archon-Lite <span aria-hidden="true">·</span> Private workspace</footer>
 </main>
 </div>
@@ -48,33 +50,25 @@ ${main}
 
 const signInLink = `<a class="sign-in" href="/auth/github">${githubMark}Sign in with GitHub</a>`;
 
-const signedOutPage = layout(`<section class="welcome" aria-labelledby="title">
-<div class="mark" aria-hidden="true">A<span>.</span></div>
+const signedOutPage = layout(`<div class="mark" aria-hidden="true">A<span>.</span></div>
 <p class="eyebrow">YOUR SHARED CODING WORKSPACE</p>
 <h1 id="title">Sessions</h1>
 <p class="description">A shared place to work with coding agents and return to what happened.</p>
 ${signInLink}
-<p class="hint">Sign in to access this workspace.</p>
-</section>`);
+<p class="hint">Sign in to access this workspace.</p>`);
 
-const notAdmittedPage = layout(`<section class="welcome" aria-labelledby="title">
-<h1 id="title">Not admitted</h1>
-</section>`);
+const notAdmittedPage = layout(`<h1 id="title">Not admitted</h1>`);
 
-const signInFailedPage = layout(`<section class="welcome" aria-labelledby="title">
-<h1 id="title">Sign-in did not complete</h1>
+const signInFailedPage = layout(`<h1 id="title">Sign-in did not complete</h1>
 <p class="description">GitHub did not confirm a sign-in. You can try again.</p>
-${signInLink}
-</section>`);
+${signInLink}`);
 
 function devicePage(userCode: string, verificationUri: string, refreshSeconds: number): string {
-  return layout(`<section class="welcome" aria-labelledby="title">
-<h1 id="title">Confirm on GitHub</h1>
+  return layout(`<h1 id="title">Confirm on GitHub</h1>
 <p class="description">Open GitHub and enter this code to sign in.</p>
 <p><code class="user-code">${escape(userCode)}</code></p>
 <a class="sign-in" href="${escape(verificationUri)}" target="_blank" rel="noopener noreferrer">${githubMark}Open GitHub</a>
-<p class="hint">This page checks GitHub every few seconds and continues after you approve.</p>
-</section>`, { head: `<meta http-equiv="refresh" content="${refreshSeconds}">\n` });
+<p class="hint">This page checks GitHub every few seconds and continues after you approve.</p>`, { head: `<meta http-equiv="refresh" content="${refreshSeconds}">\n` });
 }
 
 function signedInPage(member: Member, signOutToken: string): string {
@@ -85,11 +79,9 @@ function signedInPage(member: Member, signOutToken: string): string {
 <div class="menu"><p>Signed in as <strong>${login}</strong></p>
 <form method="post" action="/auth/sign-out"><input type="hidden" name="csrf" value="${escape(signOutToken)}"><button type="submit">Sign out</button></form></div>
 </details>`;
-  return layout(`<section class="welcome" aria-labelledby="title">
-<p class="eyebrow">YOUR SHARED CODING WORKSPACE</p>
+  return layout(`<p class="eyebrow">YOUR SHARED CODING WORKSPACE</p>
 <h1 id="title">Sessions</h1>
-<p class="description">Signed in as <strong>${login}</strong>. No sessions yet.</p>
-</section>`, { railBottom: account });
+<p class="description">Signed in as <strong>${login}</strong>. No sessions yet.</p>`, { railBottom: account });
 }
 
 const css = `:root{color-scheme:light dark;--bg:#f8f9fb;--panel:#fff;--rail:#f0f2f5;--text:#1d2430;--muted:#515e71;--border:#dce1e8;--accent:#2563eb;--button:#202a3a;--button-text:#fff}

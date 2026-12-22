@@ -79,7 +79,7 @@ export class GitHubClient {
   }
 
   async account(token: string): Promise<GitHubAccount> {
-    const response = await this.request(this.endpoints.userUrl, {
+    const body = await this.request(this.endpoints.userUrl, {
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${token}`,
@@ -87,23 +87,22 @@ export class GitHubClient {
         'X-GitHub-Api-Version': '2022-11-28'
       }
     });
-    const body = await this.json(response);
     const id = boundedInteger(body.id, 1, Number.MAX_SAFE_INTEGER);
     const login = typeof body.login === 'string' && loginPattern.test(body.login) ? body.login : undefined;
     if (id === undefined || !login) throw new GitHubError('GitHub account response was invalid');
     return { id, login };
   }
 
-  private async post(url: string, form: Record<string, string>): Promise<Record<string, unknown>> {
-    const response = await this.request(url, {
+  private post(url: string, form: Record<string, string>): Promise<Record<string, unknown>> {
+    return this.request(url, {
       method: 'POST',
       headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': 'archon-lite' },
       body: new URLSearchParams(form).toString()
     });
-    return this.json(response);
   }
 
-  private async request(url: string, init: RequestInit): Promise<Response> {
+  /** Fetches `url` and returns its JSON object body; every failure is a GitHubError without the body. */
+  private async request(url: string, init: RequestInit): Promise<Record<string, unknown>> {
     let response: Response;
     try {
       response = await fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
@@ -114,10 +113,6 @@ export class GitHubClient {
       await response.body?.cancel().catch(() => undefined);
       throw new GitHubError(`GitHub responded with HTTP ${response.status}`);
     }
-    return response;
-  }
-
-  private async json(response: Response): Promise<Record<string, unknown>> {
     let body: unknown;
     try {
       body = await response.json();

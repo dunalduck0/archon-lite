@@ -14,11 +14,6 @@ async function storeFor(t, config) {
   return store;
 }
 
-async function fakeGitHub(t) {
-  const fake = await startFakeGitHub();
-  t.after(() => fake.close());
-  return fake;
-}
 
 test('redaction removes credentials and fails closed when content cannot be checked', () => {
   const text = [
@@ -112,7 +107,7 @@ test('two admissions racing for the tenth place admit exactly one', async t => {
 });
 
 test('GitHub client uses the device flow without a client secret or scopes', async t => {
-  const fake = await fakeGitHub(t);
+  const fake = await startFakeGitHub(t);
   const github = new GitHubClient('Iv1.test-client', fake.endpoints);
   const device = await github.startDeviceFlow();
   assert.equal(device.userCode, 'ABCD-0001');
@@ -144,7 +139,7 @@ test('GitHub client uses the device flow without a client secret or scopes', asy
 test('sign-in polls GitHub no faster than its interval and stores no credentials', async t => {
   const config = await temporaryDatabase(t);
   const store = await storeFor(t, config);
-  const fake = await fakeGitHub(t);
+  const fake = await startFakeGitHub(t);
   fake.state.interval = 5;
   let now = 1_000_000;
   const identity = new Identity({ store, github: new GitHubClient('client', fake.endpoints), log: () => undefined, now: () => now });
