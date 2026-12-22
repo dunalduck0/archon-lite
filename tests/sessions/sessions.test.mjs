@@ -309,6 +309,13 @@ test('a secret Sessions is configured with is masked even in plain prose', async
   for (const text of [...bodies, title, JSON.stringify(await sessions.session(sessionId))]) assert.ok(!text.includes(secret));
   assert.match(bodies[0], /^The passphrase is .+ today$/);
   assert.match(title, /^Rotate .+ soon$/);
+
+  // A configured password too short to match exactly is refused rather than left unmasked.
+  for (const short of ['a', '404']) {
+    assert.throws(() => Sessions.fromConfig({ ...runtimeConfig(config), password: short }), /at least 4 characters/);
+  }
+  const unconfigured = Sessions.fromConfig({ ...runtimeConfig(config), password: undefined });
+  await unconfigured.close();
 });
 
 test('invalid input is rejected before anything is stored', async t => {

@@ -100,8 +100,12 @@ export class Sessions {
 
   static fromConfig(config: pg.ClientConfig): Sessions {
     if (config.user !== runtimeRole) throw new Error('Sessions requires the runtime database role');
-    const password = typeof config.password === 'string' && config.password.length >= minSecretLength ? [config.password] : [];
-    return new Sessions(SessionsStore.fromConfig(config), password);
+    const password = typeof config.password === 'string' && config.password !== '' ? config.password : null;
+    // A known secret too short for exact matching could be stored unmasked, so it is refused outright.
+    if (password !== null && password.length < minSecretLength) {
+      throw new Error(`Sessions requires a database password of at least ${minSecretLength} characters`);
+    }
+    return new Sessions(SessionsStore.fromConfig(config), password === null ? [] : [password]);
   }
 
   async createSession(member: Person, input: { requestId: unknown; title: unknown; repository: unknown; task: unknown }): Promise<Submission> {
