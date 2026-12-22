@@ -1,6 +1,6 @@
 # Archon-Lite
 
-Self-hosted coding agent for a small team. Release 1 starts with a signed-out page and private PostgreSQL; GitHub sign-in and Sessions arrive in M-02. The only browser interface is Sessions; the application is deployed on Ubuntu, not Windows.
+Self-hosted coding agent for a small team. Release 1 provides a private workspace that admitted members sign in to with GitHub; Sessions arrive in Release 2. The only browser interface is Sessions; the application is deployed on Ubuntu, not Windows.
 
 ## Development and gate
 
@@ -34,12 +34,14 @@ chmod 700 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets
 # deploy/secrets/tls-cert.pem
 # deploy/secrets/tls-key.pem
 # deploy/secrets/postgres-password
+# deploy/secrets/github-client-id   (public OAuth client ID; see GitHub sign-in)
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-cert.pem
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/tls-key.pem
 chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/postgres-password
+chmod 644 /home/copilot-dev/archon-lite-r1-m01/deploy/secrets/github-client-id
 ```
 
-The host parent is `0700`: only the candidate owner can reach these files; `0644` lets the non-root container users read the individual mounted files. Docker rootless maps the host owner to container root, not the non-root service users. Do not make the parent publicly traversable or put keys in the Compose project checkout. Back up the protected deployment key and certificate separately in the workspace owner's protected store; never include them in database backups or Git. Retain their restricted access and test restoration separately. The candidate TLS key is not a GitHub credential; M-01 does not use GitHub sign-in.
+The host parent is `0700`: only the candidate owner can reach these files; `0644` lets the non-root container users read the individual mounted files. Docker rootless maps the host owner to container root, not the non-root service users. Do not make the parent publicly traversable or put keys in the Compose project checkout. Back up the protected deployment key and certificate separately in the workspace owner's protected store; never include them in database backups or Git. Retain their restricted access and test restoration separately. The candidate TLS key is not a GitHub credential. GitHub sign-in uses only the OAuth app's public client ID and no client secret.
 
 ### Transfer, start and verify
 
@@ -69,7 +71,7 @@ New-Item -ItemType Directory $profile | Out-Null
 Start-Process 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe' -ArgumentList @("--user-data-dir=$profile", '--no-first-run', '--no-default-browser-check', 'https://192.168.1.55:4543/')
 ```
 
-Verify the padlock/trusted certificate and `Sign in with GitHub` as the only provider. The link is a placeholder until M-02; do not click it for M-01. Check the collapsible sidebar and that `/health` is generic. Close the disposable Edge process and remove its profile when finished, unless a user-sign-in pause is active (not applicable to M-01).
+Verify the padlock/trusted certificate and `Sign in with GitHub` as the only provider. Sign-in and admission are described under [GitHub sign-in](#github-sign-in). Check the collapsible sidebar and that `/health` is generic. Close the disposable Edge process and remove its profile when finished, unless a user-sign-in pause is active (not applicable to M-01).
 
 ### Restart and restore
 
@@ -101,4 +103,26 @@ ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && ACTIVATE=1 RESTOR
 
 For a known record use a Boolean SQL check instead of `SELECT true`. The script prints the retained volume name, e.g. `archon-lite-r1-m01-recovery-<id>`, and, when activating, the exact previous mounted volume as `Rollback volume: <name>`. It stops the isolated PostgreSQL instance before activating the retained volume. After the private database readiness check passes, the script owns candidate-only, Git-ignored `deploy/.env`: it rewrites that file with only `PG_VOLUME=<retained-volume>`. Do not put other settings there. Compose reads the file automatically for later commands from the candidate root; no manual update is needed. To roll back, run `PG_VOLUME=<printed-rollback-volume> docker compose -f deploy/compose.yaml up -d --force-recreate postgres app`, then run `bash deploy/persist-volume.sh <printed-rollback-volume>` from the candidate root to persist that selection for later commands. This works after successive recoveries, not just the initial `archon-lite-r1-m01_pgdata` volume. The candidate's keys/certificate must be restored separately from the protected operator store. PostgreSQL password changes after initialization require coordinated database/secret rotation by the owner; editing only the mounted file is not sufficient. Do not delete any volume without a verified backup.
 
-**DECISION:** Node terminates TLS directly; no proxy is needed for one application. `GET /health` is deliberately independent of PostgreSQL, and `db-check` is a private operator command so Web cannot access the database. The R1 signed-out page follows system light/dark preference without introducing a theme control; M-02 owns authentication.
+**DECISION:** Node terminates TLS directly; no proxy is needed for one application. `GET /health` is deliberately independent of PostgreSQL, and `db-check` is a private operator command; Web itself never queries the database (Identity reaches it through the socket described under GitHub sign-in). The R1 signed-out page follows system light/dark preference without introducing a theme control; M-02 owns authentication.
+
+## GitHub sign-in
+
+Identity signs members in with GitHub's [device flow](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow). It requests **no scopes**, so sign-in grants no Copilot or repository access, and it needs no client secret or callback URL. Identity keeps the GitHub token only long enough to read the account's numeric ID and login, then discards it. PostgreSQL stores the admitted account IDs, each member's last login and SHA-256 hashes of browser session tokens, never GitHub tokens. Logs pass through redaction first; if redaction fails, the content is withheld.
+
+1. **OAuth app (workspace owner).** Register a GitHub OAuth app with **Enable Device Flow** checked; no callback is used. Put its client ID on one line in `deploy/secrets/github-client-id` (mode `0644`). The client ID is public, not a secret; the app needs no client secret. Restart the app after changing it.
+2. **Sign in.** In Edge, open `https://192.168.1.55:4543/` and select **Sign in with GitHub**. Lite shows a one-time code and an **Open GitHub** link that opens `https://github.com/login/device` in a new tab. Enter the code there and authorize. The Lite tab checks GitHub every few seconds and continues by itself. An account that is not on the roster sees only **Not admitted**; the app log records `GitHub account <id> is not admitted`, which gives the operator the verified account ID (`ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml logs app | grep "not admitted"'`).
+3. **Admit (workspace owner).** Admission uses the verified numeric GitHub account ID, never a login:
+
+   ```powershell
+   ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml --profile operator run --rm identity-admin admit <github-account-id>'
+   ssh homeserver-dev 'cd /home/copilot-dev/archon-lite-r1-m01 && docker compose -f deploy/compose.yaml --profile operator run --rm identity-admin list'
+   ```
+
+   The roster starts limited to two accounts. Only the workspace owner may approve more, by running `admit` with `ROSTER_LIMIT=<n>` set in the same shell command; values above 10 are rejected (INV-7). Concurrent admissions are serialized in PostgreSQL, so two requests cannot both take the last place. Member removal is deferred by the design.
+4. **Stay signed in and sign out.** Sign-in lasts 30 days in that browser, across refreshes, tabs and restarts, and is rechecked against the roster on every protected request. The avatar at the bottom of the sidebar opens a menu with the login and **Sign out**. Sign out ends the sign-in in this browser only. It requires a per-session form value and a same-origin request, so another site cannot trigger it. Signing out also cancels a GitHub sign-in this browser started but has not finished. While a browser is signed in, **Sign in with GitHub** starts nothing and returns to the workspace.
+
+Browsers scope cookies to the host, not the port. Deployments that share `192.168.1.55` on different ports therefore share sign-in cookies within one browser profile: one deployment receives the other's cookie, and signing in or out of one can sign the browser out of the other. Use a separate Edge profile for each deployment on the same address, such as a fresh disposable profile per candidate.
+
+PostgreSQL, the `db-check` readiness command and the operator-only `identity-admin` service receive the database password file and join the private database network. The app receives neither: it reaches PostgreSQL only through a Unix socket in the `pgsocket` volume shared with the PostgreSQL container, and no database port is published. The app's outbound HTTPS reaches `github.com` and `api.github.com`.
+
+**DECISION:** Sign-in uses GitHub's device flow, not the web redirect flow. The workspace's OAuth app is shared with other candidates and has no client secret, and its callback URL belongs to another deployment. The device flow needs neither, and the pending sign-in stays bound to the browser that started it. **DECISION:** The app server connects to PostgreSQL through the private socket volume, so the web-facing container stays off the database network.

@@ -14,11 +14,18 @@ services:
     environment:
       TLS_CERT_FILE: /run/archon/tls/cert.pem
       TLS_KEY_FILE: /run/archon/tls/key.pem
+      # Identity reaches PostgreSQL only through the private socket volume, not a network.
+      PGHOST: /run/postgresql
+      PGDATABASE: archon
+      PGUSER: archon
+      GITHUB_CLIENT_ID_FILE: /run/archon/github/client-id
     ports:
       - "192.168.1.55:${APP_PORT:-4543}:8443"
     volumes:
       - ./secrets/tls-cert.pem:/run/archon/tls/cert.pem:ro
       - ./secrets/tls-key.pem:/run/archon/tls/key.pem:ro
+      - ./secrets/github-client-id:/run/archon/github/client-id:ro
+      - pgsocket:/run/postgresql:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -40,6 +47,7 @@ services:
       PGDATA: /var/lib/postgresql/data/pgdata
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - pgsocket:/var/run/postgresql
       - ./secrets/postgres-password:/run/secrets/postgres-password:ro
     networks: [database]
     healthcheck:
@@ -65,6 +73,24 @@ services:
     command: ["node", "dist/server/database.js"]
     restart: "no"
 
+  identity-admin:
+    <<: *build
+    profiles: [operator]
+    environment:
+      PGHOST: postgres
+      PGDATABASE: archon
+      PGUSER: archon
+      PGPASSWORD_FILE: /run/secrets/postgres-password
+      ROSTER_LIMIT: ${ROSTER_LIMIT:-2}
+    volumes:
+      - ./secrets/postgres-password:/run/secrets/postgres-password:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [database]
+    entrypoint: ["node", "dist/identity/admin.js"]
+    restart: "no"
+
 networks:
   web:
   database:
@@ -73,3 +99,4 @@ networks:
 volumes:
   pgdata:
     name: ${PG_VOLUME:-archon-lite-r1-m01_pgdata}
+  pgsocket:
