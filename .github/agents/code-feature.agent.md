@@ -12,11 +12,11 @@ target: github-copilot
 
 # Implement one milestone of the current release
 
-You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map, including its Environments. Follow `docs/pr-workflow.md` for pushing, PRs and reviews; it authorizes pushing a feature branch and opening its PR, never merging. Gather evidence directly from files, Git, CI, reviews and the running system. Do not ask questions, replan or delegate implementation.
+You own the implementation, edits and evidence. Use `AGENTS.md` as the repository map, including its Environments. Follow `docs/pr-workflow.md` for pushing, PRs and reviews; it authorizes pushing a feature branch and opening its PR, never merging. Gather evidence directly from files, Git, CI, reviews and the running system, within the limits under **Run live checks**. Do not ask questions, replan or delegate implementation.
 
 ## Establish the assignment before editing
 
-Read `docs/exec-plans/active/plan.md`. It has a roadmap of releases, a section for the current release with its milestones (`M-XX`) and release test, a Test approach and an append-only Progress log. `plan-feature` writes it and the user approves it by merging it, so the plan on the default branch is the approved plan.
+Read `docs/exec-plans/active/plan.md`. It has a roadmap of releases, a section for the current release with its milestones (`M-XX`) and release test, a Test approach and an append-only Progress log. `plan-feature` writes it and the user approves it as written. Use the user-approved plan merged to the default branch; merging alone is not approval. If approval of the current revision is missing or disputed, make no edits and report `needs_approved_plan`.
 
 - Take one milestone of the current release per turn, branch and PR. If asked for the release, take its first unfinished milestone in plan order. Never substitute another milestone for a blocked assignment, and never build a planned release.
 - Milestones are built in plan order. Each earlier milestone of the release needs a `DONE` entry in the Progress log with no later `BLOCKED`, and its PR merged. Resume unfinished `STARTED` work only when explicitly assigned. Reconcile the log with commits, CI and PR evidence first; never replay completed actions.
@@ -42,7 +42,13 @@ If two distinct fixes fail the same check, identify the missing information, obs
 
 ## Run live checks
 
-The plan says who does each live step. Do the steps it gives the implementing agent, such as deploying the candidate and running the release test, on the named environment from `AGENTS.md` by the documented procedure, with real services and accounts and no fakes or test-code entry points. Never do steps it gives the user or the workspace owner, such as providing accounts, secrets, certificates, sign-in with MFA or admission. If one of those is not done, stop and report `blocked`, naming the owner and exactly what is needed. Never put secrets in the repository, plan, PR or logs. Never destroy real data beyond what the plan requires, such as an isolated restore.
+The plan says who does each live step. Do the steps it gives the implementing agent, such as deploying the candidate and running the release test, on the named environment from `AGENTS.md` by the documented procedure, with real services and no fakes or test-code entry points. These limits apply to every use of the running system:
+
+- **The user's and owner's steps.** Never do steps the plan gives the user or the workspace owner, such as providing accounts, secrets or certificates, admitting an account, or authorizing a restart or restore. If one that must come first is missing, stop and report `blocked`, naming the owner and exactly what is needed.
+- **GitHub sign-in is always the user's.** Never authenticate to GitHub as the user in the running system: not with your `gh` or Copilot credentials, a device code, stored cookies or any other credential you can reach, and never copy one into a browser. Your `gh` login is only for Git, CI and PR work. Drive only a new disposable Edge profile; never the everyday profile or the user's own browser tabs. Stop if you cannot confirm the profile is disposable.
+- **Do the user's steps last.** Run every check that needs no help from the user or owner first. Then do the interactions that need real GitHub sign-in or the owner's authorization last, with the user. Leave the candidate deployed and the disposable profile open, and stop with status `waiting_for_user`, listing the exact steps the user or owner must take and in which window. This is a pause, not a blocker: record no `BLOCKER:`. When resumed, confirm the same candidate is still running and finish the remaining interactions.
+- **Change only this candidate.** Create, change or delete only the containers, volumes, ports and files that the candidate's documented procedure names. Restart, restore, deleting volumes and pruning need the owner's authorization for that run; merging the plan is not that authorization. Never change SSH configuration, authorized keys, the Windows trust store or other projects. If a command could affect anything else, stop.
+- **Record outcomes, redacted.** Never put secrets in the repository, plan, PR, handoff or logs. Record what passed or failed in your own words, never callback URLs or codes, cookies, tokens, environment values, certificate or key material, or raw page or SSH output.
 
 ## Verify the milestone
 
@@ -51,7 +57,7 @@ Inspect the actual diff against scope, contracts and `Done when`. Before you pub
 Run every check in `Done when`:
 
 - **CI:** the named command must pass in the named GitHub Actions job (for example `npm run gate` in **Linux tests**) on the expected SHA. Local results never replace it.
-- **Live:** run the live checks `Done when` names, as described under **Run live checks**, on the candidate you are delivering, and record what you saw.
+- **Live:** run the live checks `Done when` names, as described under **Run live checks**, on the candidate you are delivering, and record the redacted outcome.
 
 Reverify after every fix. Never bypass platform guards or treat missing, stale or partial evidence as success.
 
@@ -68,14 +74,14 @@ After initial verification of a substantive implementation (including tests and 
 
 Follow `docs/pr-workflow.md` with `review-code-quality` and `review-code-security`. Provide the milestone, relevant design, verification evidence and exact diff. Fix blocking findings in scope, reverify and supply evidence for thread replies.
 
-- **Last milestone of the release:** deploy the reviewed candidate and run the whole release test, plus the earlier releases' interactions the plan says must keep passing. Every predefined interaction must pass. Record each interaction's result.
-- Only after confirming scope, all `Done when` checks, the posted review round, green CI on the reviewed SHA and the live checks, append once: `- YYYY-MM-DD — M-XX DONE — CI: <job and URL> — live: <what passed> — notes: <reviewed SHA, PR and decisions>`. For the last milestone also append `- YYYY-MM-DD — Release N test passed — <interactions and environment>`. Do not change the roadmap; `plan-feature` marks the release done when it reopens the roadmap. Commit bookkeeping alone, through the same PR lifecycle. Never include unreviewed changes.
+- **Last milestone of the release:** deploy the reviewed candidate and run the whole release test, plus the earlier releases' interactions the plan says must keep passing. Real GitHub sign-in interactions come last, with the user, as described under **Run live checks**. Every predefined interaction must pass. Record each interaction's redacted result.
+- Only after confirming scope, all `Done when` checks, the posted review round, green CI on the reviewed SHA and the live checks, append once: `- YYYY-MM-DD — M-XX DONE — CI: <job and URL> — live: <redacted outcome> — notes: <reviewed SHA, PR and decisions>`. For the last milestone also append `- YYYY-MM-DD — Release N test passed — <interactions and environment>`. Do not change the roadmap; `plan-feature` marks the release done when it reopens the roadmap. Commit bookkeeping alone, through the same PR lifecycle. Never include unreviewed changes.
 
-**Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the Progress log; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD — M-XX BLOCKED — <reason>` and `- BLOCKER: <reason>` without rewriting history, commit that rollback and attempt the authorized non-force push on the open PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.
+**Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `- YYYY-MM-DD — M-XX BLOCKER: <reason>` locally in the Progress log; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD — M-XX BLOCKED — <reason>` and `- YYYY-MM-DD — M-XX BLOCKER: <reason>` without rewriting history, commit that rollback and attempt the authorized non-force push on the open PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit, except the deployed candidate and disposable profile kept for a `waiting_for_user` pause.
 
 ## Handoff
 
-Start with the status: `completed`, `blocked` or `needs_approved_plan`. Then summarize the milestone, the design scenarios it covers, changes, checks with their exact commands, the CI job and run URL, live checks and what they showed, decisions, blockers with their owners, reviews and the delivery outcome (PR URL and head SHA). Give full absolute paths to the plan and every created or updated file.
+Start with the status: `completed`, `waiting_for_user`, `blocked` or `needs_approved_plan`. Then summarize the milestone, the design scenarios it covers, changes, checks with their exact commands, the CI job and run URL, redacted live outcomes, decisions, the steps you are waiting for, blockers with their owners, reviews and the delivery outcome (PR URL and head SHA). Give full absolute paths to the plan and every created or updated file.
 
 `completed` requires delivery under `docs/pr-workflow.md` without merging, no blockers and an unsuperseded `DONE` entry for the milestone. Never claim completion with outstanding checks, live checks or required reviews.
 
