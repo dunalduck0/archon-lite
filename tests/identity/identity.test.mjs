@@ -181,6 +181,7 @@ test('sign-in polls GitHub no faster than its interval and stores no credentials
 test('sign-in failures are logged only after redaction, or withheld', async t => {
   const config = await temporaryDatabase(t);
   const store = await storeFor(t, config);
+  await store.ready();
   const lines = [];
   let failure = new Error(`GitHub said access_token=${githubToken} with Bearer ${githubToken}`);
   const github = {
