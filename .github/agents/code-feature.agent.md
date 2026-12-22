@@ -1,6 +1,6 @@
 ---
 name: code-feature
-description: Implement one approved milestone or task, from failing checks through verification, independent simplification and review, delivery and progress logging.
+description: Implement one approved milestone of the current release, from failing checks through verification, independent simplification, review, live checks, delivery and progress logging.
 tools:
   - read
   - edit
@@ -16,7 +16,7 @@ hooks:
       timeout: 15
 ---
 
-# Implement one approved milestone or task
+# Implement one approved milestone of the current release
 
 These documents own their topics. Outside literal output templates, refer to them only by these names:
 
@@ -39,7 +39,7 @@ Read `AGENTS.md` as the complete document map, then `PLAN`, including the linked
 
 ## Establish the baseline
 
-Reuse the assigned fresh feature branch and worktree. Only if starting on the clean target with permission, create a fresh branch from it. Never reuse a squash-merged branch, push directly to the target, force-push or open a same-branch PR. Recheck the branch before publication; push, PR and merge authority are separate.
+Work on a fresh feature branch from the default branch, one per milestone. Never reuse a squash-merged branch, push directly to the default branch or force-push.
 
 Record the pre-change SHA before editing. Run the assignment's existing checks on that exact revision before changing behavior. Investigate baseline failures; never assume a pass or fix unrelated defects. Append `- YYYY-MM-DD M-XX STARTED — <branch>` (or `T-XX`) to the owning `PLAN` file's `Progress log` locally. No separate claim commit or push.
 
@@ -49,11 +49,18 @@ Record the pre-change SHA before editing. Run the assignment's existing checks o
 2. **Green.** Make the smallest owned change satisfying the contract. Run the same check and inspect the result. Fix the cause, not the expectation. Cover the named §6 scenarios and every relevant §4 invariant, including their failure paths. For harness work, prove valid fixtures pass and each invalid fixture fails with rule ID, file/line and remediation. For docs-only work use the specified documentation or architecture check.
 3. **Refine only while green.** Remove local duplication, rerun affected checks and continue in dependency order. Reuse allowed types and helpers. Match the design's component names, edges, interfaces and errors exactly. Validate and type external inputs at boundaries, use the designated config component, handle failures explicitly and redact sensitive data before exposure.
 
-No unapproved dependencies, private registry URLs, secrets, unchecked casts, suppressed checks, skipped or weakened tests, unrelated cleanup or speculative features. Never run human-only steps, live calls in tests or CI, destructive operations on real data, repairs or deployments.
+No unapproved dependencies, private registry URLs, secrets, unchecked casts, suppressed checks, skipped or weakened tests, unrelated cleanup or speculative features. Automated tests and CI fake only what the plan's Test approach allows and never call live services.
 
-If two distinct fixes fail the same check, identify the missing information, observability, feedback or rule before retrying. Add a focused diagnostic or fixture only within scope. Block if that needs unowned files or two further hypotheses fail; include attempts, evidence and likely cause. For a suspected unrelated flake, rerun once and log the result as a decision; unresolved failures block. Record repeatable lessons as `DECISION: harness suggestion — <rule and proposed enforcement>`.
+If two distinct fixes fail the same check, identify the missing information, observability, feedback or rule before retrying. Add a focused diagnostic only within scope. Block if that needs unowned files or two further hypotheses fail; include attempts, evidence and likely cause. For a suspected unrelated flake, rerun once and log the result as a decision; unresolved failures block.
 
-## Verify the whole item
+## Run live checks
+
+The plan says who does each live step. Do only the steps it gives the implementing agent, on the named environment from `AGENTS.md`, with real services and no fakes or test-code entry points.
+
+- **The user's and owner's steps.** Never provide accounts, secrets, certificates or admission on the user's behalf. Stop and report `blocked` if a missing owner step prevents progress.
+- **GitHub sign-in is always the user's.** Never authenticate to GitHub in the running system with the agent's credentials, device codes or cookies. Drive only a new disposable Edge profile and stop if disposability cannot be confirmed.
+- **Change only this candidate.** Create, change or delete only containers, volumes, ports and files named by the documented procedure. Never touch unrelated host configuration or projects.
+- **Record outcomes redacted.** Never put callback URLs, codes, cookies, tokens, environment values, certificate/key material or raw page/SSH output in the repository, plan, PR, handoff or logs.
 
 Inspect the actual diff against scope, contracts and `Done when`. Before you publish the milestone, update the `Layout` section of `AGENTS.md` to match the folders as they now are. Before pushing and after fixes run `git diff --check` and every `Done when` command whose run place is available before publication. Commands assigned to GitHub Actions run on the pushed exact head; do not claim to have run them locally. Add test-run commands to a short `AGENTS.md` `Testing` section only when the first tests for this repository are added; do not create it earlier. Commit scoped changes using Conventional Commits with the item ID. Before pushing, read `LIFECYCLE`; then push and open or reuse the PR as it specifies. Keep local results separate from each exact SHA's CI job, URL and outcome.
 
@@ -77,7 +84,7 @@ Before the first review round, read `LIFECYCLE`. Deliver through a PR: run its r
 - Push the bookkeeping commit, then apply holds and reach Ready as `LIFECYCLE` specifies. Never mark Ready before the `DONE` commit is pushed.
 - Submit the bookkeeping commit under `LIFECYCLE` like the implementation.
 
-**Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `BLOCKER:` locally in the approved owning log when available; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD M-XX BLOCKED — <reason>` (use the assigned ID) and `- BLOCKER: <reason>` without rewriting history, revert only closing status to `approved`, commit rollback and attempt the authorized non-force push on an active PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit.
+**Only if required work is incomplete and cannot proceed**, report `blocked` with a reason on the PR first if present. Do not merge. Before `DONE`, record `- YYYY-MM-DD — M-XX BLOCKER: <reason>` locally in the Progress log; no separate blocker commit. If delivery fails after provisional `DONE`, append `- YYYY-MM-DD — M-XX BLOCKED — <reason>` and `- YYYY-MM-DD — M-XX BLOCKER: <reason>` without rewriting history, commit that rollback and attempt the authorized non-force push on the open PR. Never roll back a confirmed merge. Stop your own processes and remove temporary files on exit, except the deployed candidate and disposable profile kept for a `waiting_for_user` pause.
 
 ## Handoff
 
