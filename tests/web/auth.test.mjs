@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import pg from 'pg';
 import { GitHubClient } from '../../dist/identity/github.js';
 import { Identity } from '../../dist/identity/identity.js';
 import { IdentityStore } from '../../dist/identity/store.js';
 import { createWebHandler } from '../../dist/web/server.js';
-import { listen, query, startFakeGitHub, temporaryDatabase } from '../identity/helpers.mjs';
+import { listen, query, startFakeGitHub, temporaryDatabase, waitFor } from '../identity/helpers.mjs';
 
 const session = '__Host-archon_session';
 const signIn = '__Host-archon_signin';
@@ -202,6 +203,59 @@ test('sign-out ends only this browser and another site cannot trigger it', async
   assert.ok(!first.cookies.has(session));
   assertSignedOut(await first.get('/'));
   assert.match((await second.get('/')).body, /Sign out/);
+});
+
+test('sign-out also stops sign-ins this browser is still starting or saving', async t => {
+  const { config, store, fake, signInAs, browser } = await setup(t);
+  await store.admit(583231, 2);
+  const octocat = { id: 583231, login: 'octocat' };
+  const edge = browser();
+  const signOut = token => edge.post('/auth/sign-out', { csrf: token });
+
+  // A start still waiting for GitHub when the browser signs out installs no sign-in.
+  await signInAs(edge, octocat);
+  const startsBefore = fake.requestsTo('/login/device/code').length;
+  const release = fake.hold('/login/device/code');
+  const starting = edge.get('/auth/github');
+  await waitFor(() => fake.requestsTo('/login/device/code').length > startsBefore);
+  assert.equal((await signOut(csrf(await edge.get('/')))).status, 303);
+  release();
+  const started = await starting;
+  for (const userCode of fake.state.devices.values()) fake.approve(userCode, octocat);
+  await edge.get('/auth/github/device');
+  assertSignedOut(await edge.get('/'));
+  assert.equal(started.location, '/');
+  assert.ok(!edge.cookies.has(signIn));
+
+  // A session still being saved when the browser signs out is revoked, never handed to the browser.
+  await signInAs(edge, octocat);
+  const token = csrf(await edge.get('/'));
+  await edge.get('/auth/github');
+  const userCode = (await edge.get('/auth/github/device')).body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
+  assert.ok(userCode);
+  fake.approve(userCode, octocat);
+  const lock = new pg.Client(config);
+  await lock.connect();
+  t.after(() => lock.end());
+  await lock.query('BEGIN');
+  await lock.query('LOCK TABLE identity_sessions IN ACCESS EXCLUSIVE MODE');
+  const waiting = async count => {
+    for (const deadline = Date.now() + 5_000; ; await new Promise(resolve => setTimeout(resolve, 5))) {
+      const { rows } = await lock.query('SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted AND relation = \'identity_sessions\'::regclass');
+      if (rows[0].n >= count) return;
+      if (Date.now() > deadline) throw new Error('timed out waiting for blocked session writes');
+    }
+  };
+  const finishing = edge.get('/auth/github/device');
+  await waiting(1);
+  const signingOut = signOut(token);
+  await waiting(2);
+  await lock.query('COMMIT');
+  const [finished, signedOut] = await Promise.all([finishing, signingOut]);
+  assert.equal(signedOut.status, 303);
+  assert.ok(!finished.headers.getSetCookie().some(header => header.startsWith(`${session}=`) && !/Max-Age=0\b/.test(header)));
+  assert.equal((await query(config, 'SELECT count(*)::int AS n FROM identity_sessions')).rows[0].n, 0);
+  assertSignedOut(await edge.get('/'));
 });
 
 test('refused, failed or unavailable sign-in grants nothing and leaks no credentials', async t => {
