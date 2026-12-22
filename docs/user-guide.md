@@ -204,6 +204,14 @@ are used for continuation. If the server cannot establish a safe continuation
 or an external write's outcome, it blocks instead of blindly rerunning the
 original prompt. Read the blocker and its next action.
 
+For pipelines or compound shell commands, ask the agent to use
+`workspace_runCommand` with the full `command` and omitted/empty `args`, for
+example `printf %s hello | sha256sum`. This uses `sh -c` **inside the container**.
+For literal executable arguments, use `command: "node"` with
+`args: ["--test", "example.test.mjs"]`. Shell syntax inside nonempty argv is
+literal, not evaluated. Commands requiring more time must set `timeoutMs`,
+up to 120000. Neither form enables host execution or container network access.
+
 ## Share a session and claim the turn
 
 Every admitted workspace member can open a session and see the same history.
@@ -233,11 +241,12 @@ to ignore an outstanding review or unresolved thread. Merge rechecks the
 expected head SHA, checks and review state, so a newer push cannot silently
 merge an unverified revision.
 
-![Real repaired PR, retained capture](versions/evidence/e2e/s8-pr-repair/91-github-pr-16.png)
+![Fresh same-PR CI and review repair completed](versions/evidence/e2e-round4/s8-pr-repair/09-merged-green.png)
 
-This image is a **retrospective** view of an actual repaired/merged PR, not a
-fresh recording of its intermediate lifecycle. Consult the walkthrough's
-per-step labels rather than treating an end-state image as proof of every step.
+The [round-4 capture](versions/evidence/e2e-round4/README.md) records the
+initial real CI failure, subsequent repair commits and final merge on one PR.
+The [current acceptance index](versions/walkthrough.md) separates those newer
+proofs from retained historical captures and explicitly deferred S4.
 If a GitHub response is lost, inspect the recorded intent/outcome and remote
 state before retrying. Do not manually repeat an uncertain merge.
 
@@ -263,6 +272,9 @@ GitHub rate limiting is not an authorization failure. Wait until the displayed
 retry time; the server backs off automatically without changing the author or
 consuming a repair attempt. Do not repeatedly sign in or switch accounts.
 Large retained PR backlogs can make individual status updates take minutes.
+Keep the relevant session open to give all its PRs visible-session polling
+slots; a closed tab's PRs still refresh in the background. Do not repeatedly
+reload or sign in to force checks.
 
 An authorization failure affects the original author only. Check that author's
 GitHub/Copilot access, restore it using sign-in if rejected, and then follow the

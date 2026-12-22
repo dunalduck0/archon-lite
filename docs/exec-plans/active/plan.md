@@ -1,5 +1,19 @@
 # Archon-Lite v2.1 requirement-closure implementation plan
 
+## Resumed remaining delivery — 2026-12-22
+
+The user resumed M-24/M-25 and all other actionable paused work. S4 remains
+**UNTESTED by explicit user deferral**, not a completion gate. Human-only
+client-app/sign-in actions are collected at the end, never worked around.
+Keep :4343 unchanged while source work proceeds; deploy once after all code
+and checks, prove in Edge, then freeze for independent acceptance.
+
+The older pause below is historical. The isolated repository is populated
+and protected (evidence 33 and subsequent live PRs); do not reseed or replace
+accepted data. Finish reproducible additive fixture upgrade, trusted reviewer,
+configuration consistency and delivery documentation. M-19–23/26 and the
+round-4/5 fixes already shipped. Preserve their evidence and target documents.
+
 ## Round-5 S7 regression correction
 
 The independent round-5 test confirmed S8/S8B/U4 and reported S7 shell command
@@ -13,9 +27,11 @@ Edge journeys, Ubuntu typecheck/all 177 offline tests, and real rootless pinned
 image pipeline, isolation and direct `node --test` probes pass. The live Bob
 proof and deployed SHA are recorded in the delivery evidence/report.
 
-Priority exception to the pause below: parent approved and released [M-26](#m-26--s8-inline-review-repair-code-feature) source work only. All other holds remain.
+Historical priority exception: the parent released
+[M-26](#m-26--s8-inline-review-repair-code-feature) while the earlier pause
+remained. The resumed-delivery authorization above now supersedes that hold.
 
-## Arena pause
+## Historical arena pause (superseded by resumed delivery above)
 
 The user directed contestants to finish only the current change, test,
 commit/push and stop. No more test-repository/OAuth changes, sign-ins, PRs or
@@ -194,16 +210,22 @@ leak no secrets. Record pushed SHA and green Ubuntu Node 24 CI checkout
 
 #### M-24 — Reproducible seed and trusted reviewer (source worker)
 
-**Status:** Paused before implementation by the user's stop decision.
+**Status:** Source implemented and integrated; original v1 files preserved.
+Six reviewer/seed tests plus two capture-config tests pass. Ubuntu Node 24
+passes all 185 offline tests; Windows passes 184 with one Linux-only skip.
+The protected additive setup was approved as an authorized Bob test operation
+and merged in C3 fixture PR44; live scenario proof is tracked in M-25.
 
 **Depends on:** None.
 
-**Owns:** Planned `test/e2e/arena-c3-template/`, `test/e2e/setup-arena-c3.mjs`,
-`test/e2e/arena-c3.md`, `test/core/arena-c3.test.ts`; `AGENTS.md` Layout only if needed.
+**Owns:** `test/e2e/arena-c3-template.ts`,
+`test/e2e/arena-c3-template/reviewer.ts`, `test/core/arena-c3.test.ts`;
+parent integrates `test/e2e/setup-c3-test-repository.ts` and
+`docs/test-repository.md`. `AGENTS.md` Layout only if needed.
 
 **Work:** Supply dependency-free Node 24 seed, per-scenario namespaces mapped
-to §6, branch-independent `ci`, setup and readback commands for M-25. Protect
-main with required `ci` bound to GitHub Actions app where supported, one
+to §6, branch-independent `c3-node-tests`, setup and readback commands for M-25.
+Protect main with required `c3-node-tests` bound to GitHub Actions app, one
 approval, stale dismissal, conversation resolution, no force pushes, deletion
 or admin bypass. Serialize `workflow_run` review per branch; load reviewer
 (prefer `reviewer.mjs`) only from trusted default branch, never check out or
@@ -211,7 +233,7 @@ execute PR code. After latest current-head CI succeeds, request changes for
 missing/blank `reviews/<number>.md`, otherwise approve that exact SHA.
 Bound pagination and deduplicate by head and reviewer marker.
 
-**Done when:** Windows isolated root planned `node test/e2e/setup-arena-c3.mjs --dry-run`
+**Done when:** Windows isolated root `node test/e2e/setup-c3-test-repository.ts --dry-run`
 and `node --test test/core/arena-c3.test.ts`, plus `npm run typecheck` and
 `npm test` there and in Node 24 Ubuntu CI, pass offline. For §6 7–9 fixture
 support (C-06/C-08, A-08–09), reproduce identical seed in disposable roots,
@@ -223,7 +245,13 @@ one pinned approval. No live access required.
 
 #### M-25 — Validate protections and route future proofs (parent)
 
-**Status:** Paused; seed, protections, configuration and OAuth migration were not applied.
+**Status:** Machine work complete. Seven installed files, protection/app
+binding and Bob access verified; repeat apply performs no writes. Operator
+PR46 proved missing-note request, corrected-head approval, native stale
+dismissal and a new exact-head approval, then closed only its own PR/branch.
+Future capture defaults and overrides are consistently isolated.
+Dedicated OAuth migration awaits the public client ID and a single end-of-work
+human sign-in batch; existing verified grants remain usable meanwhile.
 
 **Depends on:** M-24.
 
@@ -232,15 +260,15 @@ one pinned approval. No live access required.
 planned `test/core/arena-c3-config.test.ts` and `test/e2e/arena-c3-config.ts`.
 
 **Work:** First prove unverified Actions approval permission and app-binding
-support, exact owner/repo, seed state and Bob write access via planned Windows
-root `node test/e2e/setup-arena-c3.mjs --preflight`. Stop on mismatch; record
+support, exact owner/repo, seed state and Bob write access via Windows
+root `node test/e2e/setup-c3-test-repository.ts --preflight`. Stop on mismatch; record
 unsupported binding explicitly. Use only this repo for setup. Configure future
 producer defaults and explicit overrides consistently across session inputs,
 GraphQL and lost-response targeting; retain configurable `ARCHON_GITHUB_CLIENT_ID`.
 Preserve historical URLs, snapshots, evidence and offline examples.
 
-**Done when:** From Windows root planned `node test/e2e/setup-arena-c3.mjs --apply`
-then `node test/e2e/setup-arena-c3.mjs --verify` record protection readback
+**Done when:** From Windows root `node test/e2e/setup-c3-test-repository.ts --apply`
+then `node test/e2e/setup-c3-test-repository.ts --verify` record protection readback
 and a unique operator PR's successful CI → request → corrected-head CI →
 approval, with old approval invalid on head change. Bound waits; close only
 owned temporary PRs and remove scratch branches even on failure. Missing
@@ -251,12 +279,11 @@ leave product attribution to DELIVERY-EVIDENCE.
 
 #### M-26 — S8 inline review repair (code-feature)
 
-**Status:** Round-4 corrections delivered for independent acceptance —
-parent verified and deployed `802ee4bbf45a9369c449bd1cc76f418d80bd110f`.
-Fresh exact two-file/missing-banner S8, three-repair S8B and no-reload live-CI
-U4 proofs pass. Local/Ubuntu gates and real rootless pinned-image command
-forwarding pass. Full independent acceptance and human-gated S4 remain
-outstanding; historical review limitations below remain explicit.
+**Status:** S8/S8B/U4 independently passed round 5. The subsequent S7 shell
+regression was corrected and freshly proved on
+`cbe8266b37ffca198169564f88a8adc30dce005d`. Local/Ubuntu gates and real
+rootless pinned-image command forwarding pass. S4 remains explicitly
+UNTESTED by user deferral; historical review limitations below remain explicit.
 No live access, deployment or publication was done by worker.
 
 **Depends on:** None. The only required input is the integrated, tested
@@ -829,3 +856,8 @@ Extend shared journeys with live prompts and observable outcomes, not fixture ma
 - 2026-12-21 M-26 STARTED — dev-container command-forwarding follow-up explicitly released by parent; baseline 07691f297105c3738e9b7f5f42a808c8eb9bf7b1 on dunalduck0-arena-c3-neon. Only src/agent-tools/devcontainer.ts and test/core/devcontainer.test.ts implementation/test edits; parent GitHub/poller changes and unrelated draft preserved. Baseline npm run typecheck pass and focused suite four pass / one Linux-only skip.
 - 2026-12-21 M-26 LOCAL VERIFICATION — new command-forwarding regression first failed because Docker inherited the image entrypoint. Docker now selects the requested executable explicitly with --entrypoint; arguments follow the fixed image unchanged, without shell/env rewriting. UID-map probe likewise explicitly selects sh. Seven command cases cover node --test, leading flags, empty/spaced/quoted/metacharacter arguments, npm, Git, explicit sh/env and no-argument commands; isolation/resource/mount/credential/cleanup assertions retained. npm run typecheck pass; node --test test/core/devcontainer.test.ts five pass / one existing Linux-only skip; git diff --check pass. No Docker/live/Ubuntu calls, service changes, commits or publication by worker; actual pinned-image execution remains parent verification.
 - BLOCKER: simplification review blocked — M-26 dev-container follow-up has no verified runtime author/reviewer model identities for a different-family simplification dispatch. Locally verified work preserved uncommitted; no independent review, DONE or delivery closure claimed.
+- 2026-12-22 M-24 STARTED — dunalduck0-arena-c3-neon; coordinator explicitly resumed unfinished source/offline work only. Baseline 3d819e7d1d3a312da9ce1cd74dccb880e187a773: local typecheck and all 17 architecture checks pass on Node 26.13.0. Preserve the existing live c3-node-tests / Actions 15368 contract and operator review.yml; parent owns setup, live verification, M-25 and delivery. No commits, GitHub or SSH calls authorized.
+- DECISION: M-24 retains the existing external c3-node-tests / GitHub Actions 15368 contract rather than renaming it to ci. The original README.md, ci.yml and operator review.yml match baseline bytes; fixtureFiles adds automatic-review.yml, its trusted Node reviewer and a dependency-free smoke fixture. The parent consumes this export in the existing setup script; no competing provisioning implementation or scenario namespace framework was added.
+- 2026-12-22 M-24 LOCAL VERIFICATION — failing-first current-head test observed ignored instead of posted before implementation. Final node --test test/core/arena-c3.test.ts passes 6/6; npm run typecheck passes; npm test passes 184 with one existing platform skip (185 total, architecture fixtures included); scoped git diff --check and offline template --dry-run pass on Windows Node 26.13.0. Two disposable seeds match and run their own Node tests; deliberate fixture corruption fails, and differing content/junctions are refused. Injected-fetch cases cover missing/blank then corrected-head notes, exact-SHA review pins, trusted check app/suite/latest run, pagination completion/bounds, duplicate identity/marker/head, failed/stale/moved/foreign observations and transport failures. No live calls, commits or publication by worker.
+- 2026-12-22 M-24 HANDOFF — exports fixtureFiles and writeSeed(root, { dryRun }); offline entrypoints node test/e2e/arena-c3-template.ts --dry-run and --write <disposable-root>. Workflow .github/workflows/automatic-review.yml is named c3 automatic review, observes c3 CI, serializes per branch without canceling ongoing reviews and checks out github.workflow_sha. Reviewer entrypoint node .github/c3/reviewer.ts; marker <!-- c3-auto-review:v1 -->. Bounds: five pages per collection, 40 requests, 10 seconds per request, 90 seconds overall, 64 KiB note. Exactly one same-repository open nondraft PR targeting main is supported. Final PR/check refresh precedes the pinned mutation; GitHub offers no atomic conditional-review API, so a last-read/write head race cannot be eliminated. Setup, Node 24 Ubuntu/exact-SHA CI, operator proof and delivery remain parent-owned. No DONE claimed.
+- BLOCKER: simplification review blocked — M-24 material-author runtime model identity and an independently selectable different-family reviewer cannot be verified; no simplification/review agent dispatched. Source is locally verified and preserved uncommitted for parent integration; Node 24 Ubuntu CI and live M-25 proof are not worker evidence.

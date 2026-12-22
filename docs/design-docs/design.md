@@ -166,14 +166,18 @@ status and quota headers. Shared-bucket Used deltas are not exclusive attributio
 
 Future proofs use `dunalduck0/archon-lite-arena-c3`, owned by Alice with Bob's
 write invitation accepted using his stored grant. Dependency-free Node 24
-scenario folders avoid branch-name assumptions. Required `ci`, stale-review
+scenario folders avoid branch-name assumptions. Required `c3-node-tests`
+(the existing deployed CI context), stale-review
 dismissal, conversation resolution and one approval protect main. A trusted
 default-branch reviewer observes successful current-head CI without executing
 PR code, requests `reviews/<number>.md`, then approves that head when present.
 Setup commands and fixture-to-§6 mapping remain reproducible. Operator setup
 is not product authorship proof. Preserve historical URLs; configure future
-producers explicitly. The dedicated client ID stays configurable; batch fresh
-Alice/Bob sign-ins only when ready. Do not redeploy during the independent retest.
+producers explicitly; Bob defaults to the same isolated repository rather than
+the retired shared Bob fixture. The dedicated client ID stays configurable;
+batch fresh Alice/Bob sign-ins only when ready. Apply fixture upgrades through
+protected operator PRs without replacing existing managed or scenario files.
+Do not redeploy during an independent retest.
 
 ## Architecture invariants
 
@@ -190,7 +194,7 @@ Alice/Bob sign-ins only when ready. Do not redeploy during the independent retes
 ## Open questions and risks
 
 - **Outstanding live proofs:** Unit/CI tests use `standin` auth/GitHub and `ARCHON_COPILOT_MODE=offline`; live `homeserver-dev` verification of all 9 §6 scenarios and `ui-v1.0.md` with real Alice (`@dunalduck0`) and Bob (`@dunalduck2`), plus a CA cert + domain, remain unproven until run.
-- **GitHub token ~8h expiry (risk):** Device Flow tokens expire after ~8h with no refresh; long-waiting PRs or runs may hit `401`/`403` (`GitHubAuthError`/`CopilotAuthError`), retiring only that author's client and requiring new sign-in.
+- **Provider token expiry (risk):** Expiry follows provider metadata, not an invented eight-hour deadline. Where supplied, encrypted refresh credentials renew the same author's token; rejected or unavailable renewal requires that author to sign in again. Classic OAuth grants may have no expiry. A `401`/`403` never permits another author's or host credentials.
 - **Containers, split-chunk secrets, and SSE revocation (risks):** `SIGKILL` before `docker rm -f` is mitigated by startup/teardown `c3-dev-*` cleanup; streaming redactors prevent split-delta leakage; SSE rechecks admission per event and tick.
 
 

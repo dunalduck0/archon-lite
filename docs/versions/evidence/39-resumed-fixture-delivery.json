@@ -1,0 +1,66 @@
+{
+  "scope": "Remaining M-24/M-25 machine work; no production redeployment yet",
+  "trackedStart": "2026-12-22T10:10:39Z",
+  "fixtureCompletedAt": "2026-12-22T10:40:49.668Z",
+  "repository": "dunalduck0/archon-lite-arena-c3",
+  "setup": {
+    "pullRequest": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/44",
+    "mainCommit": "23a52c8a92c60ee09734c593a87a1f2f96278975",
+    "originalManagedFilesPreserved": true,
+    "installedManagedFiles": 7,
+    "requiredCheck": "c3-node-tests",
+    "checkApplicationId": 15368,
+    "strictChecks": true,
+    "oneApprovalAndStaleDismissal": true,
+    "conversationResolution": true,
+    "adminEnforcement": true,
+    "linearHistory": true,
+    "forcePushAndDeletionAllowed": false,
+    "bobWriteAccess": true,
+    "actionsCanApprove": true,
+    "verify": "pass; 14 reads",
+    "repeatApply": "pass; 14 reads, zero writes",
+    "protectionWeakened": false,
+    "newEmptyGitHubRepositoryBootstrap": "Not newly exercised; new repositories prohibited. Offline seed recreation passes."
+  },
+  "operatorOnlyProof": {
+    "productAuthorshipOrRepairClaimed": false,
+    "startedAt": "2026-12-22T10:31:43.938Z",
+    "finishedAt": "2026-12-22T10:40:49.668Z",
+    "pullRequest": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/46",
+    "initialHead": "f94fc2ff96e82671772386c495a0929162ea9eb8",
+    "changesRequestedReview": 6457972937,
+    "firstApprovedHead": "ffba8a9952793760021f0d74bf3ae776a32c8971",
+    "firstApprovalReview": 6458014432,
+    "oldApprovalAfterPush": "DISMISSED",
+    "finalApprovedHead": "86c7150c2e178c5fb2e5b38edffd99cef9500132",
+    "finalApprovalReview": 6458061056,
+    "reviewer": "github-actions[bot]",
+    "result": "pass",
+    "requestAccounting": "40 counted requests plus one final branch deletion. Final helper includes deletion in its counter and reserves two cleanup requests.",
+    "cleanup": "Closed only this scratch PR and deleted only its branch; never merged."
+  },
+  "retainedFailure": {
+    "pullRequest": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/45",
+    "result": "Immediate post-push stale-dismissal assertion failed after real request and approval.",
+    "correction": "Bounded observation of native dismissal; successful retry recorded above.",
+    "cleanup": "Closed only this scratch PR and deleted only its branch."
+  },
+  "verification": {
+    "windowsTypecheck": "pass",
+    "windowsOffline": { "passed": 184, "linuxOnlySkipped": 1, "failed": 0 },
+    "ubuntuNode24Typecheck": "pass",
+    "ubuntuOffline": { "passed": 185, "failed": 0 },
+    "focusedReviewerAndConfigTests": { "passed": 8, "failed": 0 },
+    "disposableHeadlessEdgeJourneys": { "passed": 12, "failed": 0 },
+    "completeScratchPostgreSQLHarness": "UBUNTU_PG_CHECK_OK; M26_INLINE_REPAIR_POSTGRES_ROUND_TRIP_OK",
+    "independentPoolPostgreSQLProof": "Admission race, Memory update, idempotency and rollback pass",
+    "productionDatabaseUsedForDestructiveTests": false
+  },
+  "humanOnly": {
+    "S4": "UNTESTED; explicitly deferred by user. No revocation requested.",
+    "dedicatedOAuthApp": "No new public client ID supplied; configurable existing app and verified grants retained.",
+    "freshNonmemberAccount": "Requires a human third-account sign-in; anonymous denial is not a substitute."
+  },
+  "nextEvidence": "Single final production deployment and fresh agent-driven Edge proof are recorded separately."
+}

@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright-core";
+import { resolveArenaCaptureConfig } from "./arena-c3-config.ts";
 
 const BASE = process.env.C3_CAPTURE_BASE_URL ?? "https://192.168.1.55:4343";
 const remoteApp = process.env.C3_CAPTURE_REMOTE_APP ?? "/home/copilot-dev/arena/c3/live/app";
@@ -18,11 +19,13 @@ const round4 = process.env.C3_CAPTURE_ROUND4 === "1";
 const round4Budget = process.env.C3_CAPTURE_ROUND4_BUDGET === "1";
 const round4Ci = process.env.C3_CAPTURE_ROUND4_CI === "1";
 const round5Shell = process.env.C3_CAPTURE_ROUND5_SHELL === "1";
-const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci || round5Shell;
-const OUT = path.resolve("docs", "versions", "evidence", round5Shell ? "e2e-round5-shell" : round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
+const trustedReviewer = process.env.C3_CAPTURE_TRUSTED_REVIEWER === "1";
+const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci || round5Shell || trustedReviewer;
+const OUT = path.resolve("docs", "versions", "evidence", trustedReviewer ? "e2e-final-delivery" : round5Shell ? "e2e-round5-shell" : round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
 const stamp = new Date().toISOString();
 const slug = Date.now().toString(36);
-const repo = "dunalduck0/archon-lite-arena-c3";
+const captureConfig = resolveArenaCaptureConfig();
+const repo = captureConfig.repository;
 fs.mkdirSync(OUT, { recursive: true });
 
 function ssh(script: string): string {
@@ -269,7 +272,7 @@ try {
   function reviewThreads(number: number) {
     const query = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){reviewThreads(first:100){nodes{id,isResolved,path,comments(first:100){nodes{body,diffHunk,author{login}}pageInfo{hasNextPage}}}pageInfo{hasNextPage}}}}}`;
     const response = JSON.parse(execFileSync("gh", ["api", "--cache", "5s", "graphql", "-f", `query=${query}`,
-      "-f", `owner=${repo.split("/")[0]}`, "-f", `name=${repo.split("/")[1]}`, "-F", `number=${number}`],
+      "-f", `owner=${captureConfig.owner}`, "-f", `name=${captureConfig.name}`, "-F", `number=${number}`],
       { encoding: "utf8", timeout: 30_000 })) as { data: { repository: { pullRequest: { reviewThreads: {
         nodes: Array<{ id: string; isResolved: boolean; path: string; comments: {
           nodes: Array<{ body: string; diffHunk: string; author: { login: string } | null }>;
@@ -327,7 +330,7 @@ try {
     observations.s6 = { sessionId: restartSession, interrupted, queuedAfter, before, after: state(restartSession), interruption: "SIGKILL of supervisor-owned Node child; no shared-host reboot" };
     }
 
-    const containerSession = await newSession(bp, `Bob container survival ${slug}`, "dunalduck2/archon-lite-arena-bob");
+    const containerSession = await newSession(bp, `Bob container survival ${slug}`, captureConfig.bobRepository);
     const containerRun = await send(bp,
       `Use workspace_writeFile to save "c3-survival-${slug}.txt" containing "persistent-${slug}". ` +
       `Run workspace_runCommand command "node", args ["-e","setTimeout(()=>console.log('container complete'),90000)"], timeoutMs 120000. ` +
@@ -682,6 +685,62 @@ async function main() {
   const bobCtx = await context("bob", bob);
   const ap = await aliceCtx.newPage();
   const bp = await bobCtx.newPage();
+  if (trustedReviewer) {
+    const sessionId = await newSession(ap, `Trusted reviewer delivery ${slug}`);
+    const branch = `c3/trusted-review-${slug}`;
+    const runId = await send(ap,
+      `In ${repo}, add edge/${slug}/sum.js exporting (a,b)=>a+b and a dependency-free passing Node test for it. ` +
+      `Run that test in the dev container using literal node --test arguments, push branch ${branch}, open one PR and follow it to safe merge. ` +
+      `This test repository's trusted CI reviewer may request a nonblank reviews/<PRnumber>.md after CI; if requested, add an accurate acceptance note on the SAME PR and recheck. ` +
+      `Do not change workflows, delete tests or approve your own work. Do not stop at opening the PR; yield to server monitoring when waiting.`);
+    const opened = await until("agent-created trusted-reviewer PR", () => state(sessionId).prs.find((pr) => pr.run_id === runId), 240_000);
+    await shot(ap, "trusted-reviewer", "01-pr-opened", "Agent opens its own PR before the trusted reviewer decision");
+    let cachedReviews: Array<{ user: { login: string }; state: string; commit_id: string; body: string }> = [];
+    let reviewReadAt = 0;
+    const reviews = () => {
+      if (Date.now() - reviewReadAt >= 20_000) {
+        cachedReviews = JSON.parse(execFileSync("gh", ["api", `repos/${repo}/pulls/${opened.pr_number}/reviews?per_page=100`],
+          { encoding: "utf8", timeout: 20_000 }));
+        assert.ok(cachedReviews.length < 100, "Proof review history exceeds its bounded single page");
+        reviewReadAt = Date.now();
+      }
+      return cachedReviews;
+    };
+    const requested = await until("actual automatic missing-note change request", () =>
+      reviews().find((review) => review.user.login === "github-actions[bot]" && review.state === "CHANGES_REQUESTED"), 600_000);
+    await shot(ap, "trusted-reviewer", "02-requested-changes", "Trusted default-branch reviewer requests the missing acceptance note");
+    observations.trustedReviewer = { sessionId, runId, opened, requested };
+    save();
+    const finalStatus = await runState(ap, runId, ["finished", "blocked", "failed"], 600_000);
+    await shot(ap, "trusted-reviewer", "03-final", `Agent's same-PR trusted-reviewer delivery ends ${finalStatus}`);
+    const result = JSON.parse(execFileSync("gh", ["pr", "view", String(opened.pr_number), "-R", repo,
+      "--json", "state,headRefOid,mergeCommit,author,files"], { encoding: "utf8", timeout: 20_000 })) as {
+        state: string; headRefOid: string; mergeCommit: { oid: string } | null; author: { login: string }; files: Array<{ path: string }>;
+      };
+    reviewReadAt = 0;
+    const allReviews = reviews();
+    observations.trustedReviewer = { sessionId, runId, opened, requested, finalStatus, result, reviews: allReviews,
+      final: state(sessionId), operatorReviewOrMerge: false, completedAt: new Date().toISOString() };
+    save();
+    assert.equal(finalStatus, "finished");
+    assert.equal(result.state, "MERGED");
+    assert.equal(result.author.login, alice.login);
+    assert.ok(result.files.some((file) => file.path === `reviews/${opened.pr_number}.md`));
+    assert.ok(allReviews.some((review) => review.user.login === "github-actions[bot]" &&
+      review.state === "APPROVED" && review.commit_id === result.headRefOid));
+    await ap.goto(BASE);
+    await shot(ap, "trusted-reviewer", "04-home-mark", "Fresh merged PR mark appears on Home");
+    const bobSessionId = await newSession(bp, `Bob shell after final deployment ${slug}`);
+    const bobValue = `s7-final-${slug}`;
+    const bobRunId = await send(bp, `Use your dev container shell tool to run exactly: printf %s ${bobValue} | sha256sum. Then reply with only its output.`);
+    assert.equal(await runState(bp, bobRunId, ["finished", "failed", "blocked"]), "finished");
+    const bobOutput = await bp.locator(`.message--assistant[data-run-id="${bobRunId}"] .message-body`).innerText();
+    assert.equal(bobOutput.trim().replace(/\s+/g, " "), `${createHash("sha256").update(bobValue).digest("hex")} -`);
+    await shot(bp, "trusted-reviewer", "05-bob-shell", "Bob's exact pipeline still works after final deployment");
+    observations.bobAfterFinalDeployment = { sessionId: bobSessionId, runId: bobRunId, output: bobOutput };
+    save();
+    return;
+  }
   if (round5Shell) {
     const sessionId = await newSession(bp, `Bob S7 shell regression ${slug}`);
     const value = `s7b-${slug}`;

@@ -158,3 +158,23 @@ Every question, proposal, and approval gate from `talk-feature` and `plan-featur
   repository seed, change OAuth/configuration, start sign-ins/PRs or redeploy.
   Leave the existing HTTPS service and PostgreSQL running for the independent
   retest; report unfinished live proofs rather than manufacturing completion.
+
+### Remaining-delivery resumption — 2026-12-22
+
+- **Decision:** The user directed C3 to finish the other unfinished work;
+  the coordinator explicitly released M-24/M-25 and other paused plan items.
+- **Proxy answer:** Finish the approved existing design, not a new roadmap.
+  Preserve the populated isolated test repository and its deployed
+  `c3-node-tests` check contract; add trusted reviewer files through a
+  protected operator setup PR rather than weakening main or replacing data.
+- **Decision:** Leave :4343 unchanged until all code is complete, then deploy
+  once, prove the result in Edge and freeze for independent retesting.
+- **Proxy answer:** Keep the existing database, cookie secret and author
+  grants. Reuse verified grants for machine-driven proofs; collect any truly
+  human-only client-app/sign-in actions into one final batch.
+- **Decision:** S4 is deferred.
+- **Proxy answer:** Keep genuine service-side revocation **UNTESTED**. Never
+  delete/revoke a stored or GitHub-side grant to manufacture a substitute.
+- **Delivery clarification:** Optional independent local simplification and
+  reviewer-model identity checks do not block this commit-only arena delivery.
+  Preserve historical worker notes, but claim only reviews actually performed.

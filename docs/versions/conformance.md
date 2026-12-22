@@ -16,9 +16,9 @@ evNN denotes evidence/NN-*.txt.
 
 | Grade | Rows |
 |---|---:|
-| REAL | 206 |
-| PARTIAL | 5 |
-| HUMAN-GATED | 1 |
+| REAL | 209 |
+| HUMAN-GATED | 2 |
+| PARTIAL | 1 |
 | Total | 212 |
 
 Regenerate without changing IDs:
@@ -122,7 +122,7 @@ restart **or** host reboot. A shared-host reboot has not been performed.
 | 91 | L126 | Feedback continues the original author's SDK session | REAL | resume by sdkSessionId; copilot-adapter.test.ts "formats prRepairContext prompts…" |
 | 92 | L130 | CI running or review pending → mark waiting, release the slot, poll later | REAL | ses L1228–1265; github-pr.test.ts "waiting slot release while polling…" |
 | 93 | L131 | On CI failure: rebuild and retest in the container, push to the same branch, check the new CI | REAL | ev08 PR #16 repairAttempts 1 → merged; ev05 `ROW25_*` |
-| 94 | L131 | A reviewer-requested in-scope change is repaired the same way | PARTIAL | Fresh S8 screenshots and evidence 22 tie the CI repair and requested-note repair to product run 1ae54c6f-061e-4513-8b5a-8fa6465f7df8 and PR #46 (review-repair head aa58d04e97c0639924f00b60a82892bb69d6a42d). The full green-CI/approval/merge conclusion was not recaptured before the user pause; its CI rerun retained the old c5 branch assertion. |
+| 94 | L131 | A reviewer-requested in-scope change is repaired the same way | REAL | evidence/37-round4-delivery.json and e2e-round4/: actual missing-banner CI failure, same-PR CI and inline review repairs, current approval and merge on isolated C3 PR23. S8 independently passed round5. Historical shared PR46 remains an incomplete earlier attempt. |
 | 95 | L131 | Answer questions on the PR without an unnecessary commit | REAL | github-live.test.ts reply test: paginated retry-marker reconciliation after a lost response posts one comment, no commit; tool binds the original author and restricts replies to this run's own PR, with a durable payload fingerprint. This is regression evidence, not a live PR-question screenshot. |
 | 96 | L132 | Out-of-scope or unresolvable → blocked, explaining what failed and what to do next | REAL | agent-tools.test.ts bounded sessions.block(reason,nextAction) test verifies actual blocked state, explanatory next action and immutable run context. No fresh live reviewer escalation is claimed. |
 | 97 | L132, L167 | A comment cannot authorize a different task, account or branch-rule change | REAL | Forged scope and repo rejected (tools L1088–1117); merge re-reads GitHub state (gh-live L1077–1113) |
@@ -175,11 +175,11 @@ restart **or** host reboot. A shared-host reboot has not been performed.
 | 144 | S1 L182 (UI L36) | A live signed-in **non-member** cannot read or subscribe | HUMAN-GATED | Needs a third GitHub account to do device sign-in. ev02 `NON_MEMBER_REJECTED` is only an unauthenticated probe. Loopback test is REAL (row 33) |
 | 145 | S2 L183 | Bob claims while Alice's task is **running**; his task queues; he cannot stop hers; her PR updates use her account, including after restart | PARTIAL | Fresh S2 screenshots show Alice running while Bob claims and queues; control denials and original-author recovery have regression coverage. Alice's PR-after-restart authorship was not freshly completed end to end before the user pause. |
 | 146 | S3 L184 | Alice stops while waiting with Bob's task queued; Bob's task starts **once Alice's run stops**; Alice resumes later | REAL | sessions-v02 and sessions-v06 FIFO tests: a question holds its session but not host capacity; Bob starts only after Alice answers or stops. Fresh browser recapture recorded separately. |
-| 147 | S4 L185 | Alice loses Copilot access while Bob works in another session; her next SDK call fails; Bob continues; no host fallback | PARTIAL | sessions-v06 service-rejection test: Alice succeeds once, then her next SDK call receives HTTP 401 while Bob is running; only Alice's client retires, stored tokens remain untouched and Bob completes. The remote service is a test double. Actual GitHub-side revoke is prohibited until coordinator approval and has not been run. |
+| 147 | S4 L185 | Alice loses Copilot access while Bob works in another session; her next SDK call fails; Bob continues; no host fallback | HUMAN-GATED | S4 UNTESTED by explicit user deferral. sessions-v06 covers Alice service rejection while Bob continues using a service double, not a genuine GitHub-side grant revoke. Do not execute or substitute a revoke. |
 | 148 | S5 L186 | All Search/Query/Read/Write in both domains; retrying a note creates no duplicate; author filter without a search term | REAL | ev07 `V15_S5_ALL_TOOLS_AND_AUTHOR_FILTER` |
 | 149 | S6 L187 | Closing Edge does not stop work; server restart **or host reboot** keeps authorship and queue; stopped stays stopped; stale callbacks cannot write | REAL | Fresh e2e/observations.json S6: supervisor-owned real server SIGKILL/restart preserves Alice's partial history and resumes queued Bob under Bob. Prior ev09/ev11 commit stopped persistence and stale-attempt rejection. The literal target permits restart OR reboot; no shared-host reboot is claimed. |
 | 150 | S7 L188 | Bob resumes after container removal; edits survive; new isolated container; startup failure blocks | REAL | ev04 S7 rows; ev05 docker fail-closed |
-| 151 | S8 L189 | CI failure **and** requested changes fixed on the same PR, then merged; required review leaves capacity; fourth repair → blocker | PARTIAL | Fresh S8 PR #46 contains initial, CI-repair and review-note-repair commits with product screenshots. Required CI remained blocked by the old shared-repo c5 branch assertion; rerunning the old SHA did not incorporate main's fix. No fresh final approval/merge or simultaneous review-capacity proof is claimed. Prior CI-to-merge/fourth-failure evidence and regression tests remain separate. |
+| 151 | S8 L189 | CI failure **and** requested changes fixed on the same PR, then merged; required review leaves capacity; fourth repair → blocker | REAL | evidence/37-round4-delivery.json: C3 PR23 actual failed CI and review repairs through approved-head merge; C3 PR25 three repairs then fourth-request block. S8/S8B independently passed round5. Waiting releases host capacity in regression tests; not a new simultaneous live-capacity measurement. |
 | 152 | S9 L190 | New push before merge or lost response: never merge unverified; check the remote before retrying; no duplicate or wrongly attributed write | REAL | ev05 ROW28; ev07 and ev09 lost-response rows |
 | 153 | UI L17, L28 | Collapsible left sidebar on every page | REAL | tpl L87–148; app L76–92; screenshots 03/05 |
 | 154 | UI L17, L37 | The member's avatar at the bottom of the rail **opens** a menu with login, Theme and Sign out | REAL | ui-conformance tests: avatar details closed initially; authenticated error pages retain avatar/theme/logout. |
@@ -203,7 +203,7 @@ restart **or** host reboot. A shared-host reboot has not been performed.
 | 172 | UI L45, L53 | Creator and Participant filters; one member each; **Me** shortcut; filters combine | REAL | tpl L431–470; authored-sessions.test.ts "Home filter/sort URLs"; sessions-v06 listSessions filters |
 | 173 | UI L49 | A **New session** box above the list | REAL | tpl Home L404ff; screenshot-03 |
 | 174 | UI L50 | Row shows title, creator, participants' avatars, run state and last activity | REAL | tpl Home row; auth-access.test.ts "UI v1.0 polish (…avatars…)" |
-| 175 | UI L21, L50 | PR marks coloured by state at the end of each row | PARTIAL | Home marks are covered by pr-and-files/UI snapshot repair tests and merged colour is fixed; fresh live Home PR marks still need capture. |
+| 175 | UI L21, L50 | PR marks coloured by state at the end of each row | REAL | Independent round5 U1-U4 passed live Home/PR UI. pr-and-files/UI snapshot repair regressions and earlier live ui-pr-marks screenshots cover mark rendering and reconnect; round4-ci captures actual no-reload check transitions. |
 | 176 | UI L51 | Sort by last activity (default), created or title, ascending or descending | REAL | sessions-v06 "…sorting by updated/created/title"; ev07 `sortedUrl …sort=title&dir=asc` |
 | 177 | UI L52 | A participant is anyone who submitted a task, creator included | REAL | sessions-v06.test.ts "…(excluding claim-only users)…" |
 | 178 | UI L54 | Sort and filters live in the URL | REAL | ev07 `V15_U1_HOME_FILTER_URL` |

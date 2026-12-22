@@ -152,6 +152,7 @@ async function verifySessionPostgresPersistence(): Promise<void> {
   await sessions1.recover();
 
   let mainSessionId = "";
+  let waitingSessionId = "";
   let auxSessionId = "";
   let run1Id = "";
   let run2Id = "";
@@ -161,15 +162,16 @@ async function verifySessionPostgresPersistence(): Promise<void> {
   let seqBeforeCrash = 0;
 
   try {
-    // Main session: waiting (run1), stopped (run2), running (run3 by Alice), queued (run4 by Bob)
+    // A question holds its session FIFO; exercise other states in a separate session.
     const mainSession = await sessions1.createSession(ALICE, { title: "PG Recovery Main" });
     mainSessionId = mainSession.id;
+    waitingSessionId = (await sessions1.createSession(ALICE, { title: "PG Waiting Recovery" })).id;
 
-    const r1 = await sessions1.submitPrompt(mainSessionId, ALICE, "pg-waiting-1", {
+    const r1 = await sessions1.submitPrompt(waitingSessionId, ALICE, "pg-waiting-1", {
       requestId: "pg-req-1",
     });
     run1Id = r1.run.id;
-    await waitForStatus(sessions1, mainSessionId, run1Id, ["waiting"]);
+    await waitForStatus(sessions1, waitingSessionId, run1Id, ["waiting"]);
 
     const r2 = await sessions1.submitPrompt(mainSessionId, ALICE, "pg-stop-2");
     run2Id = r2.run.id;
@@ -305,7 +307,8 @@ async function verifySessionPostgresPersistence(): Promise<void> {
       "participants must survive PG reopen",
     );
 
-    const recRun1 = mainSnap.runs.find((r) => r.id === run1Id)!;
+    const waitingSnap = await sessions2.getSession(waitingSessionId);
+    const recRun1 = waitingSnap.runs.find((r) => r.id === run1Id)!;
     const recRun2 = mainSnap.runs.find((r) => r.id === run2Id)!;
     const recRun3 = mainSnap.runs.find((r) => r.id === run3Id)!;
     const recRun4 = mainSnap.runs.find((r) => r.id === run4Id)!;
@@ -327,25 +330,24 @@ async function verifySessionPostgresPersistence(): Promise<void> {
 
     // Bob cannot answer Alice's waiting run; Alice can answer it once -> finished
     await assert.rejects(
-      () => sessions2.answerRun(mainSessionId, run1Id, BOB, "bob-forged"),
+      () => sessions2.answerRun(waitingSessionId, run1Id, BOB, "bob-forged"),
       RunOwnershipError,
     );
-    await sessions2.answerRun(mainSessionId, run1Id, ALICE, "pg-prod");
-    await waitForStatus(sessions2, mainSessionId, run1Id, ["finished"]);
-    const afterAnswer = await sessions2.getSession(mainSessionId);
+    await sessions2.answerRun(waitingSessionId, run1Id, ALICE, "pg-prod");
+    await waitForStatus(sessions2, waitingSessionId, run1Id, ["finished"]);
+    const afterAnswer = await sessions2.getSession(waitingSessionId);
     const turn1 = afterAnswer.turns.find((t) => t.id === recRun1.assistantTurnId);
     assert.match(turn1?.content ?? "", /Recovered answer: pg-prod/);
 
     // Idempotent requestId retry + 409 conflict after PG reopen
-    await sessions2.claimTurn(mainSessionId, ALICE);
-    const dedup = await sessions2.submitPrompt(mainSessionId, ALICE, "pg-waiting-1", {
+    const dedup = await sessions2.submitPrompt(waitingSessionId, ALICE, "pg-waiting-1", {
       requestId: "pg-req-1",
     });
     assert.equal(dedup.deduplicated, true);
     assert.equal(dedup.run.id, run1Id);
     await assert.rejects(
       () =>
-        sessions2.submitPrompt(mainSessionId, ALICE, "changed-prompt", {
+        sessions2.submitPrompt(waitingSessionId, ALICE, "changed-prompt", {
           requestId: "pg-req-1",
         }),
       DuplicateRequestConflictError,
@@ -1000,19 +1002,19 @@ async function verifyGitHubPrAndReconciliationPostgres(): Promise<void> {
     });
     assert.equal(merged.status, "merged");
 
-    // Verify directly in PostgreSQL: 1 PR row, repair_attempts = 3, zero raw secrets
+    // GitHub is an external-service double; only Sessions owns persisted PR state.
     const pgClient = new pg.Client({ connectionString: databaseUrl });
     await pgClient.connect();
     try {
-      const counts = await pgClient.query<{ pr_cnt: string; gh_cnt: string; leaked: string }>(
+      const counts = await pgClient.query<{ pr_cnt: string; repairs: number; leaked: string }>(
         `SELECT
           (SELECT COUNT(*)::text FROM sessions_pull_requests WHERE session_id = $1) AS pr_cnt,
-          (SELECT COUNT(*)::text FROM github_pull_requests WHERE repo = 'acme/pg-reconcile') AS gh_cnt,
-          (SELECT COUNT(*)::text FROM github_pull_requests WHERE title LIKE '%ghp_pg_pr_secret%') AS leaked`,
+          (SELECT MAX(repair_attempts) FROM sessions_pull_requests WHERE session_id = $1) AS repairs,
+          (SELECT COUNT(*)::text FROM sessions_pull_requests WHERE session_id = $1 AND title LIKE '%ghp_pg_pr_secret%') AS leaked`,
         [sessionId],
       );
       assert.equal(counts.rows[0]?.pr_cnt, "1");
-      assert.equal(counts.rows[0]?.gh_cnt, "1");
+      assert.equal(counts.rows[0]?.repairs, 3);
       assert.equal(counts.rows[0]?.leaked, "0");
     } finally {
       await pgClient.end();
@@ -1238,9 +1240,10 @@ async function main(): Promise<void> {
     env: {
       HOST: "127.0.0.1",
       PORT: "0",
-      ARCHON_COPILOT_MODE: "offline",
+      ARCHON_COPILOT_MODE: "live",
       DATABASE_URL: "postgres://archon:archon_test_pw@127.0.0.1:4399/nonexistent",
-      ARCHON_AUTH_MODE: "standin",
+      ARCHON_AUTH_MODE: "device",
+      ARCHON_GITHUB_CLIENT_ID: "test-client-id",
       ARCHON_COOKIE_SECRET: "ubuntu-pg-check-secret",
       ARCHON_OWNER_GITHUB_ID: "1001",
       ARCHON_ADMITTED_GITHUB_IDS: "1001",

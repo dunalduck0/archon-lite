@@ -7,6 +7,9 @@ See the [operator and user guide](docs/user-guide.md) for Ubuntu installation,
 service setup, sign-in, admission and everyday workflows. The
 [live Edge walkthrough](docs/versions/evidence/e2e/README.md) distinguishes fresh
 captures from retained evidence and steps awaiting a human.
+The [current acceptance index](docs/versions/walkthrough.md) links the newer
+round-4/5 repair, quota-safe CI refresh and container-shell proofs without
+relabeling historical screenshots as fresh results.
 
 ## Running locally
 
@@ -62,10 +65,13 @@ After supplying the configuration below, open
   - `sessions.write`: appends one attributed `agent_note` turn (rendered distinctly with an `Agent note` badge on behalf of `@authorLogin`, never as a human turn and never spawning a new run) strictly to the active run's own `sessionId`, deduplicated by `(runId, requestId)` and fenced by `attemptId`.
   - `github.getPullRequestStatus`: reads the active run's own tracked PR, current head, checks and review feedback with the original author's grant. After opening or repairing a PR, the SDK yields to server-side monitoring rather than polling or attempting an early merge. SDK tool failures retain redacted actionable details.
   - `github.pushBranch`: stages and commits as the original author, also correcting author/committer identity on up to 100 unpublished container-created commits without changing their trees or existing remote ancestors. It never force-pushes.
-  - Live monitoring reserves at most one observation per author per 20 seconds, prioritizes waiting PR runs, and retains every fourth slot for background display refreshes. The shared 900-cost/hour budget and provider backoff still apply.
+  - Live monitoring reserves at most one observation per author per 20 seconds. Two of four slots rotate all PRs in visible SSE sessions, one advances waiting runs, and one refreshes the oldest backlog. The shared 900-cost/hour budget and provider backoff still apply.
   - HTTPS negotiates HTTP/2 with Edge, with HTTP/1.1 fallback for other clients. Concurrent session tabs can multiplex their SSE streams instead of exhausting the browser's six HTTP/1.1 connections and leaving PR counts stale.
   - `memory.search`, `memory.query`, `memory.read`, `memory.write`: shared PostgreSQL Memory, filtered search/list/read, idempotent attributed writes and active-attempt commit fencing.
   - `workspace.readFile`, `workspace.writeFile`, `workspace.runCommand`: confined strictly to the run's own `<ARCHON_WORKTREES_DIR>/<runId>/` worktree (rejecting absolute paths, traversal, escaping symlinks/junctions, and stale-attempt writes/reads/commands). `workspace.runCommand` executes exclusively via `DevContainerRunner` (`c3-dev-<runId>-<seq>`, fixed `ARCHON_DEVCONTAINER_IMAGE`, non-root user, `--network=none`, `--memory=512m`, `--cpus=1`, `--pids-limit=128`, bounded timeout, single `/workspace` bind mount, `docker rm -f` on exit/timeout/Stop, startup orphan `c3-dev-*` cleanup, and fail-closed `blocked` transition with redacted explanation and next action on `DevContainerStartupError` with zero host fallback).
+    With omitted/empty `args`, `command` is a shell line interpreted by the
+    container's `sh -c`. Nonempty `args` selects a direct executable and literal
+    arguments, e.g. `command: "node", args: ["--test", "example.test.mjs"]`.
   - Malformed inputs, forged author/session/worktree/image scope overrides, cross-session writes, and control-mutation attempts are rejected with typed errors (`AgentToolInputError`, `AgentToolScopeError`) and redacted error messages.
 - **Fail-closed secret redaction (`src/redaction/`, C-07):**
   - Storage, logs, tool outputs, and streaming deltas scrub PEM private keys, credentialed database URLs, GitHub tokens, Bearer tokens, JWTs, AWS/API keys, and secret key-value pairs to `[REDACTED]` (including secrets split across chunk boundaries or interrupted mid-stream).

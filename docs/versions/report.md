@@ -8,6 +8,42 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 ## Current v2.1 candidate — live acceptance still required
 
+**Remaining-delivery resumption (2026-12-22):** The user released the
+M-24/M-25/documentation holds; genuine S4 revocation remains explicitly
+UNTESTED. This is completion of the existing design, not another speculative
+roadmap. The original managed fixture files and accepted scenario data are
+preserved. Protected setup
+[dunalduck0/archon-lite-arena-c3#44](https://github.com/dunalduck0/archon-lite-arena-c3/pull/44)
+adds a trusted current-head reviewer and dependency-free reproducible seed.
+It merged as `23a52c8a92c60ee09734c593a87a1f2f96278975` after real green
+`c3-node-tests` and the authorized Bob test approval. Readback verifies all
+seven managed files, unchanged strict protection, Actions app binding and Bob
+write access. Repeating apply performs 14 reads and zero writes.
+
+Final-source Windows typecheck and all 184 eligible offline tests pass
+(one Linux-only skip); Ubuntu Node 24 typecheck and all 185 pass; all 12
+disposable Edge journeys pass. The repaired complete scratch PostgreSQL
+harness passes, including the inline-repair journal. Independent-pool
+admission and Memory update/idempotency/rollback also pass. The previous
+harness incorrectly queued behind an unanswered same-session question and
+queried a retired adapter table; those obsolete test assumptions are fixed,
+not worked around in production.
+
+The first operator-only reviewer proof requested changes and approved the
+corrected head, but its immediate stale-review assertion observed the old
+approval still marked approved and failed. It closed only its own scratch
+PR45 and branch. Bounded retry
+[dunalduck0/archon-lite-arena-c3#46](https://github.com/dunalduck0/archon-lite-arena-c3/pull/46)
+passed at `2026-12-22T10:40:49.668Z`: real missing-note request, corrected-head
+approval, native dismissal after another push, and approval pinned to the
+new head. It closed only that proof PR and branch without merging. This
+operator prerequisite is not product authorship/repair evidence. Final
+deployed Edge acceptance is recorded separately when complete. Empty-repository
+bootstrapping is implemented but not newly exercised against a new GitHub
+repository: repository creation is prohibited. Filesystem recreation is
+tested. Dedicated OAuth-app migration and fresh nonmember sign-in remain
+human-only; no new client ID has been invented and no grant is revoked.
+
 **Round 5 S7 correction delivered and frozen:**
 `cbe8266b37ffca198169564f88a8adc30dce005d` is running at
 <https://192.168.1.55:4343>, started `2026-12-21T23:06:36.602Z`.
