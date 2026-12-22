@@ -41,14 +41,14 @@ export class Browser {
 }
 
 /** Real PostgreSQL with Identity's and Sessions' tables, a fake GitHub and Web serving both modules. */
-export async function sessionsSite(t, { sessions: provide } = {}) {
+export async function sessionsSite(t, { sessions: provide, log = () => undefined } = {}) {
   const config = await sessionsDatabase(t);
   const store = IdentityStore.fromConfig(config);
   t.after(() => store.close());
   const sessions = Sessions.fromConfig(runtimeConfig(config));
   t.after(() => sessions.close());
   const fake = await startFakeGitHub(t);
-  const identity = new Identity({ store, github: new GitHubClient('test-client', fake.endpoints), log: () => undefined });
+  const identity = new Identity({ store, github: new GitHubClient('test-client', fake.endpoints), log });
   const base = await listen(t, createWebHandler(() => identity, provide ?? (() => sessions)));
   async function signIn(account) {
     await store.admit(account.githubId, 2);
@@ -61,7 +61,7 @@ export async function sessionsSite(t, { sessions: provide } = {}) {
     assert.equal((await browser.get('/auth/github/device')).location, '/');
     return browser;
   }
-  return { config, store, sessions, base, signIn, browser: () => new Browser(base) };
+  return { config, store, sessions, fake, base, signIn, browser: () => new Browser(base) };
 }
 
 /** The hidden fields of the form posting to `action`. */

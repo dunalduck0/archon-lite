@@ -131,15 +131,9 @@ type HomeView = { sort: ListQuery['sort']; order: ListQuery['order']; creator: s
 const sortLabels = { activity: 'Last activity', created: 'Created', title: 'Title' } as const;
 const orderLabels = { desc: 'Descending', asc: 'Ascending' } as const;
 
-function options(choices: Record<string, string>, selected: string): string {
-  return Object.entries(choices).map(([value, label]) =>
+function options(choices: readonly (readonly [string, string])[], selected: string): string {
+  return choices.map(([value, label]) =>
     `<option value="${escape(value)}"${value === selected ? ' selected' : ''}>${escape(label)}</option>`).join('');
-}
-
-function memberSelect(field: 'creator' | 'participant', label: string, people: Person[], selected: string): string {
-  const choices: Record<string, string> = { '': 'Anyone', me: 'Me' };
-  for (const person of people) choices[String(person.githubId)] = person.login ?? `#${person.githubId}`;
-  return `<label>${label} <select name="${field}">${options(choices, selected)}</select></label>`;
 }
 
 function sessionRow(session: SessionSummary): string {
@@ -154,6 +148,7 @@ function sessionRow(session: SessionSummary): string {
 
 function homePage(viewer: Viewer, view: HomeView, sessions: SessionSummary[], people: Person[]): string {
   const filtered = view.creator !== '' || view.participant !== '';
+  const members: [string, string][] = [['', 'Anyone'], ['me', 'Me'], ...people.map((person): [string, string] => [String(person.githubId), person.login ?? `#${person.githubId}`])];
   const list = sessions.length
     ? `<ul class="sessions">${sessions.map(sessionRow).join('\n')}</ul>${sessions.length >= listLimit ? `<p class="hint">Showing the first ${listLimit} sessions.</p>` : ''}`
     : `<p class="empty">${filtered ? 'No sessions match these filters.' : 'No sessions yet.'}</p>`;
@@ -167,10 +162,10 @@ ${hiddenFields(viewer)}
 <button type="submit">Create session</button>
 </form>
 <form method="get" action="/" class="filters">
-<label>Sort <select name="sort">${options(sortLabels, view.sort)}</select></label>
-<label>Order <select name="order">${options(orderLabels, view.order)}</select></label>
-${memberSelect('creator', 'Creator', people, view.creator)}
-${memberSelect('participant', 'Participant', people, view.participant)}
+<label>Sort <select name="sort">${options(Object.entries(sortLabels), view.sort)}</select></label>
+<label>Order <select name="order">${options(Object.entries(orderLabels), view.order)}</select></label>
+<label>Creator <select name="creator">${options(members, view.creator)}</select></label>
+<label>Participant <select name="participant">${options(members, view.participant)}</select></label>
 <button type="submit">Apply</button>
 </form>
 ${list}`);
@@ -411,24 +406,18 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
       const [list, people] = await Promise.all([service.list(parsed.query), service.people()]);
       html(response, 200, homePage(viewer, parsed.view, list, people));
     });
-  } else if (path === '/sessions') {
+  } else if (path === '/sessions' || taskPath.test(path)) {
+    const id = taskPath.exec(path)?.[1];
     const viewer = await signedIn(request, identity);
     const form = await postedForm(request, response, viewer);
     if (!viewer || !form) return;
-    await withSessions(response, viewer, sessions, '/', async service => {
-      const created = await service.createSession(viewer.member, {
-        requestId: form.get('request'), title: form.get('title'), repository: form.get('repository'), task: form.get('task')
-      });
-      redirect(response, `/sessions/${created.sessionId}`);
-    });
-  } else if (taskPath.test(path)) {
-    const id = taskPath.exec(path)?.[1] ?? '';
-    const viewer = await signedIn(request, identity);
-    const form = await postedForm(request, response, viewer);
-    if (!viewer || !form) return;
-    await withSessions(response, viewer, sessions, `/sessions/${encodeURIComponent(id)}`, async service => {
-      const submitted = await service.submitTask(viewer.member, id, { requestId: form.get('request'), task: form.get('task') });
-      redirect(response, `/sessions/${submitted.sessionId}`);
+    await withSessions(response, viewer, sessions, id === undefined ? '/' : `/sessions/${encodeURIComponent(id)}`, async service => {
+      const requestId = form.get('request');
+      const task = form.get('task');
+      const { sessionId } = id === undefined
+        ? await service.createSession(viewer.member, { requestId, title: form.get('title'), repository: form.get('repository'), task })
+        : await service.submitTask(viewer.member, id, { requestId, task });
+      redirect(response, `/sessions/${sessionId}`);
     });
   } else if (sessionPath.test(path)) {
     const viewer = await signedIn(request, identity);

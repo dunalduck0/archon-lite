@@ -104,8 +104,8 @@ test('sort and filters live in the URL and exclude nonmatching sessions', async 
   assert.match(view.body, /<form method="get" action="\/" class="filters">/);
   assert.match(view.body, /<select name="sort"[^>]*>[\s\S]*<option value="title" selected>Title<\/option>/);
   assert.match(view.body, /<select name="order"[^>]*>[\s\S]*<option value="desc" selected>Descending<\/option>/);
-  assert.match(view.body, /<select name="creator"[^>]*>[\s\S]*?<option value="me" selected>Me<\/option>[\s\S]*?<\/select>/);
-  assert.match(view.body, /<select name="participant"[^>]*>[\s\S]*?<option value="me" selected>Me<\/option>[\s\S]*?<\/select>/);
+  assert.match(view.body, /<select name="creator"><option value="">Anyone<\/option><option value="me" selected>Me<\/option><option value="\d+">/);
+  assert.match(view.body, /<select name="participant"><option value="">Anyone<\/option><option value="me" selected>Me<\/option><option value="\d+">/);
   assert.match(view.body, new RegExp(`<option value="${alice.githubId}">alice</option>`));
   const filtered = await aliceEdge.get(`/?creator=${bob.githubId}`);
   assert.match(filtered.body, new RegExp(`<select name="creator"[^>]*>[\\s\\S]*?<option value="${bob.githubId}" selected>bob</option>`));

@@ -1,62 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import pg from 'pg';
-import { GitHubClient } from '../../dist/identity/github.js';
-import { Identity } from '../../dist/identity/identity.js';
-import { IdentityStore } from '../../dist/identity/store.js';
-import { Sessions } from '../../dist/sessions/sessions.js';
 import { createWebHandler } from '../../dist/web/server.js';
-import { listen, query, startFakeGitHub } from '../identity/helpers.mjs';
-import { runtimeConfig, sessionsDatabase } from '../sessions/helpers.mjs';
+import { listen, query } from '../identity/helpers.mjs';
+import { Browser, sessionsSite } from './helpers.mjs';
 
 const session = '__Host-archon_session';
 const signIn = '__Host-archon_signin';
 
-/** A minimal browser: one cookie jar, no automatic redirects. */
-class Browser {
-  constructor(base) {
-    this.base = base;
-    this.cookies = new Map();
-    this.lastSetCookies = [];
-  }
-
-  async request(path, init = {}) {
-    const cookie = [...this.cookies].map(([name, value]) => `${name}=${value}`).join('; ');
-    const response = await fetch(`${this.base}${path}`, { redirect: 'manual', ...init, headers: { ...(cookie ? { cookie } : {}), ...init.headers } });
-    this.lastSetCookies = response.headers.getSetCookie();
-    for (const header of this.lastSetCookies) {
-      const [pair] = header.split(';');
-      const index = pair.indexOf('=');
-      const name = pair.slice(0, index);
-      if (/Max-Age=0\b/.test(header)) this.cookies.delete(name);
-      else this.cookies.set(name, pair.slice(index + 1));
-    }
-    return { status: response.status, location: response.headers.get('location'), headers: response.headers, body: await response.text() };
-  }
-
-  get(path, headers = {}) {
-    return this.request(path, { headers });
-  }
-
-  post(path, form, headers = {}) {
-    return this.request(path, {
-      method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', 'sec-fetch-site': 'same-origin', origin: 'null', ...headers },
-      body: new URLSearchParams(form).toString()
-    });
-  }
-}
-
 async function setup(t) {
-  const config = await sessionsDatabase(t);
-  const store = IdentityStore.fromConfig(config);
-  t.after(() => store.close());
-  const sessions = Sessions.fromConfig(runtimeConfig(config));
-  t.after(() => sessions.close());
-  const fake = await startFakeGitHub(t);
   const logs = [];
-  const identity = new Identity({ store, github: new GitHubClient('test-client', fake.endpoints), log: line => logs.push(line) });
-  const base = await listen(t, createWebHandler(() => identity, () => sessions));
+  const site = await sessionsSite(t, { log: line => logs.push(line) });
   /** Runs the device flow in a browser, approving the code at the fake GitHub as the given account. */
   async function signInAs(browser, account) {
     const start = await browser.get('/auth/github');
@@ -66,10 +20,10 @@ async function setup(t) {
     assert.equal(pending.status, 200);
     const userCode = pending.body.match(/<code class="user-code"[^>]*>([A-Z0-9-]+)<\/code>/)?.[1];
     assert.ok(userCode);
-    fake.approve(userCode, account);
+    site.fake.approve(userCode, account);
     return browser.get('/auth/github/device');
   }
-  return { config, store, fake, logs, base, signInAs, browser: () => new Browser(base) };
+  return { ...site, logs, signInAs };
 }
 
 function assertSignedOut(page) {
