@@ -15,18 +15,20 @@ export async function listen(t, handler) {
 
 /** A local stand-in for GitHub's device flow and user API. The only fake the R1 test approach allows. */
 export async function startFakeGitHub(t) {
-  const state = { interval: 0, expiresIn: 900, requests: [], tokenReplies: [], userReplies: [], grants: new Map(), devices: new Map(), tokens: new Map(), issued: [] };
+  const state = { interval: 0, expiresIn: 900, requests: [], deviceReplies: [], tokenReplies: [], userReplies: [], hold: new Map(), grants: new Map(), devices: new Map(), tokens: new Map(), issued: [] };
   let next = 0;
   const base = await listen(t, async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
     state.requests.push({ method: request.method, url: request.url, body, headers: request.headers });
+    await state.hold.get(request.url);
     const form = new URLSearchParams(body);
     const json = (status, value) => {
       response.writeHead(status, { 'Content-Type': 'application/json' });
       response.end(JSON.stringify(value));
     };
     if (request.method === 'POST' && request.url === '/login/device/code') {
+      if (state.deviceReplies.length) return json(...state.deviceReplies.shift());
       next += 1;
       const deviceCode = `device-${next}-${randomBytes(8).toString('hex')}`;
       const userCode = `ABCD-${String(next).padStart(4, '0')}`;
@@ -56,6 +58,12 @@ export async function startFakeGitHub(t) {
   return {
     state,
     endpoints: { deviceCodeUrl: `${base}/login/device/code`, tokenUrl: `${base}/login/oauth/access_token`, userUrl: `${base}/user` },
+    /** Delays every request to `path` until the returned function is called. */
+    hold: path => {
+      let release;
+      state.hold.set(path, new Promise(resolve => { release = resolve; }));
+      return release;
+    },
     approve: (userCode, account) => state.grants.set(userCode, account),
     deny: userCode => state.grants.set(userCode, 'denied'),
     requestsTo: path => state.requests.filter(request => request.url === path)
@@ -69,6 +77,13 @@ export async function temporaryDatabase(t) {
   await query(base, `CREATE DATABASE ${name}`);
   t.after(() => query(base, `DROP DATABASE IF EXISTS ${name} WITH (FORCE)`));
   return { ...base, database: name };
+}
+
+/** Waits until `check()` holds, for at most five seconds. */
+export async function waitFor(check) {
+  for (const deadline = Date.now() + 5_000; !check(); await new Promise(resolve => setTimeout(resolve, 5))) {
+    if (Date.now() > deadline) throw new Error('timed out waiting for condition');
+  }
 }
 
 export async function query(config, sql, values = []) {

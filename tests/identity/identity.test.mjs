@@ -4,7 +4,7 @@ import { GitHubClient, GitHubError } from '../../dist/identity/github.js';
 import { Identity, identityFromEnvironment } from '../../dist/identity/identity.js';
 import { redact, redactedLogger, RedactionError } from '../../dist/identity/redaction.js';
 import { IdentityStore, RosterFullError, githubAccountId, identityDatabaseConfig, rosterLimit } from '../../dist/identity/store.js';
-import { query, startFakeGitHub, temporaryDatabase } from './helpers.mjs';
+import { query, startFakeGitHub, temporaryDatabase, waitFor } from './helpers.mjs';
 
 const githubToken = `gho_${'a1B2'.repeat(9)}`;
 
@@ -21,12 +21,13 @@ test('redaction removes credentials and fails closed when content cannot be chec
     'Authorization: Bearer abc.def-ghi',
     'access_token=secret1&device_code=secret2&client_secret=secret3',
     '{"password":"secret4","code":"secret5"}',
+    `password="alpha secret8" token='beta secret9' "client_secret": "gamma \" secretA" code="delta secretB`,
     'Cookie: __Host-archon_session=secret6',
     '-----BEGIN PRIVATE KEY-----\nsecret7\n-----END PRIVATE KEY-----',
     'configured value known-secret-value'
   ].join('\n');
   const result = redact(text, ['known-secret-value']);
-  for (const secret of [githubToken, 'github_pat_', 'abc.def', 'secret1', 'secret2', 'secret3', 'secret4', 'secret5', 'secret6', 'secret7', 'known-secret-value']) {
+  for (const secret of [githubToken, 'github_pat_', 'abc.def', 'secret1', 'secret2', 'secret3', 'secret4', 'secret5', 'secret6', 'secret7', 'secret8', 'secret9', 'secretA', 'secretB', 'known-secret-value']) {
     assert.ok(!result.includes(secret), secret);
   }
   assert.match(result, /\[REDACTED\]/);
@@ -171,6 +172,54 @@ test('sign-in polls GitHub no faster than its interval and stores no credentials
   now += 901_000;
   assert.equal((await identity.continueSignIn(expired.browserToken)).status, 'failed');
   assert.equal((await identity.continueSignIn('not-a-token')).status, 'failed');
+});
+
+test('a refresh while GitHub confirms the account joins the same sign-in', async t => {
+  const config = await temporaryDatabase(t);
+  const store = await storeFor(t, config);
+  const fake = await startFakeGitHub(t);
+  const identity = new Identity({ store, github: new GitHubClient('client', fake.endpoints), log: () => undefined });
+  await store.admit(583231, 2);
+  const { browserToken } = await identity.beginSignIn();
+  fake.approve('ABCD-0001', { id: 583231, login: 'octocat' });
+  const release = fake.hold('/user');
+  const first = identity.continueSignIn(browserToken);
+  await waitFor(() => fake.requestsTo('/user').length === 1);
+  const refresh = identity.continueSignIn(browserToken);
+  release();
+  const [original, refreshed] = await Promise.all([first, refresh]);
+  assert.equal(original.status, 'signed-in');
+  assert.deepEqual(refreshed, original);
+  assert.equal(fake.requestsTo('/user').length, 1);
+  assert.equal((await query(config, 'SELECT count(*)::int AS count FROM identity_sessions')).rows[0].count, 1);
+  assert.equal((await identity.continueSignIn(browserToken)).status, 'failed');
+});
+
+test('pending sign-ins stay bounded when starts overlap, and a new start replaces the browser\'s previous one', async t => {
+  const config = await temporaryDatabase(t);
+  const store = await storeFor(t, config);
+  const fake = await startFakeGitHub(t);
+  const identity = new Identity({ store, github: new GitHubClient('client', fake.endpoints), log: () => undefined });
+  let browserToken = (await identity.beginSignIn()).browserToken;
+  for (let restart = 0; restart < 120; restart += 1) {
+    const previous = browserToken;
+    browserToken = (await identity.beginSignIn(previous)).browserToken;
+    assert.equal((await identity.continueSignIn(previous)).status, 'failed');
+  }
+  assert.equal((await identity.continueSignIn(browserToken)).status, 'pending');
+  for (let other = 0; other < 98; other += 1) await identity.beginSignIn();
+
+  const before = fake.requestsTo('/login/device/code').length;
+  const release = fake.hold('/login/device/code');
+  const racing = Promise.allSettled([identity.beginSignIn(), identity.beginSignIn()]);
+  await waitFor(() => fake.requestsTo('/login/device/code').length > before);
+  release();
+  const results = await racing;
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(result => result.status === 'rejected').length, 1);
+  assert.equal(fake.requestsTo('/login/device/code').length, before + 1);
+  await assert.rejects(identity.beginSignIn(), /too many pending sign-ins/);
+  assert.equal((await identity.continueSignIn(browserToken)).status, 'pending');
 });
 
 test('sign-in failures are logged only after redaction, or withheld', async t => {

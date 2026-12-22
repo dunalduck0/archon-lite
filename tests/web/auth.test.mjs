@@ -156,7 +156,7 @@ test('protected requests recheck admission', async t => {
 });
 
 test('sign-out ends only this browser and another site cannot trigger it', async t => {
-  const { store, signInAs, browser } = await setup(t);
+  const { store, fake, signInAs, browser } = await setup(t);
   await store.admit(583231, 2);
   const first = browser();
   const second = browser();
@@ -181,13 +181,25 @@ test('sign-out ends only this browser and another site cannot trigger it', async
   assert.equal(get.status, 405);
   assert.equal(get.headers.get('allow'), 'POST');
 
+  // A sign-in this browser started and approved before signing out cannot complete afterwards.
+  await first.get('/auth/github');
+  const pendingCode = (await first.get('/auth/github/device')).body.match(/<code class="user-code">([A-Z0-9-]+)<\/code>/)?.[1];
+  assert.ok(pendingCode);
+  fake.approve(pendingCode, { id: 583231, login: 'octocat' });
+  const pendingCookie = first.cookies.get(signIn);
+
   const oldCookie = first.cookies.get(session);
   const signedOut = await first.post('/auth/sign-out', { csrf: firstToken }, { origin: new URL(first.base).origin });
   assert.equal(signedOut.status, 303);
   assert.equal(signedOut.location, '/');
   assert.ok(!first.cookies.has(session));
+  assert.ok(!first.cookies.has(signIn));
   assertSignedOut(await first.get('/'));
   first.cookies.set(session, oldCookie);
+  assertSignedOut(await first.get('/'));
+  first.cookies.set(signIn, pendingCookie);
+  assert.match((await first.get('/auth/github/device')).body, /Sign-in did not complete/);
+  assert.ok(!first.cookies.has(session));
   assertSignedOut(await first.get('/'));
   assert.match((await second.get('/')).body, /Sign out/);
 });
@@ -211,6 +223,15 @@ test('refused, failed or unavailable sign-in grants nothing and leaks no credent
   assert.match(logs.join('\n'), /sign-in failed: .*HTTP 401/);
   assert.doesNotMatch(logs.join('\n'), /gho_tokenUnknown|device-\d/);
   assertSignedOut(await edge.get('/'));
+
+  fake.state.deviceReplies.push([503, { message: 'unavailable' }]);
+  const unreachable = browser();
+  const down = await unreachable.get('/auth/github');
+  assert.equal(down.status, 503);
+  assert.match(down.body, /Sign-in did not complete/);
+  assert.match(down.body, /href="\/auth\/github"/);
+  assert.ok(!unreachable.cookies.has(signIn));
+  assert.doesNotMatch(logs.join('\n'), /unavailable/);
 
   const offline = new Browser(await listen(t, createWebHandler(() => null)));
   assert.equal((await offline.get('/auth/github')).status, 503);
