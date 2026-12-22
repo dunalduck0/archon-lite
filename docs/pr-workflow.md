@@ -48,6 +48,8 @@ All heads of the same PR share one initial batch of accepted local review fixes 
 
 Record routine outcomes and later CI on the PR, not in tracking commits. Write required `DONE` bookkeeping once. If delivery fails after provisional `DONE`, follow `code-feature`'s mandatory `BLOCKED`/`BLOCKER:` rollback, including the rollback commit and authorized non-force push. Never roll back a confirmed merge. A pushed rollback resets local review like any other new head; it does not clear the blocker or trigger another `DONE`.
 
+When a release uses one shared live check, a milestone's code PR may merge without its `DONE` line once it is clean, the required CI is green on its head and no threads are open. The shared check must still pass before the milestone is complete; never write a provisional `live: pending` `DONE`. After it passes, one bookkeeping-only PR appends the `DONE` lines for those milestones, in `code-feature` format with the redacted live outcome. The earlier-milestone prerequisite accepts a merged code PR for a milestone waiting on that shared check.
+
 ### Dispatch and collect without blocking
 
 The owning PR session or authorized automation coordinates the cycle and resumes the author for fixes and verification. Keep the author's assignment open in the background across completion events. Yielding control is not a terminal agent handoff: pending jobs alone mean neither completion nor blockage. Use a runtime that supports this continuation without ending the author task; if unavailable, report the limitation rather than blocking the PR session.
