@@ -26,12 +26,14 @@ function assertPrivatePostgres(compose) {
   assert.doesNotMatch(service(compose, 'app'), /networks: \[[^\]]*database/);
 }
 
-function assertLockedTarball(entry) {
+function assertLockedTarball(entry, redact = false) {
   if (!entry.resolved) return;
   assert.match(entry.integrity, /^sha512-/);
-  assert.ok(/^https:\/\/registry\.npmjs\.org\//.test(entry.resolved) ||
-    /^https:\/\/(?:github\.com\/dunalduck0\/redact\/releases\/download\/[^/]+\/[^?#]+|api\.github\.com\/repos\/dunalduck0\/redact\/releases\/assets\/[0-9]+)$/.test(entry.resolved),
-  'tarball must come from public npm or the pinned redact GitHub release');
+  if (redact) {
+    assert.equal(entry.resolved, 'https://github.com/dunalduck0/redact/releases/download/v0.2.0/redact-0.2.0.tgz');
+  } else {
+    assert.match(entry.resolved, /^https:\/\/registry\.npmjs\.org\//, 'other tarballs must come from public npm');
+  }
 }
 
 test('database readiness uses real PostgreSQL 17 and returns no credentials', async () => {
@@ -80,7 +82,8 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(ci, /if: github\.ref == 'refs\/heads\/main' && github\.event_name == 'push'/);
   assert.match(ci, /npm_config_registry: https:\/\/registry\.npmjs\.org/);
   assert.match(ci, /npm_config_replace_registry_host: npmjs/);
-  assert.match(await read('deploy/Dockerfile'), /npm_config_replace_registry_host=npmjs/);
+  const dockerfile = await read('deploy/Dockerfile');
+  assert.equal((dockerfile.match(/npm_config_replace_registry_host=npmjs/g) ?? []).length, 2);
   const restore = await read('deploy/restore-check.sh');
   assert.match(restore, /-P null=NULL/);
   assert.match(restore, /docker stop --time 30 "\$container"/);
@@ -97,13 +100,20 @@ test('deployment publishes only HTTPS and keeps database and Docker controls pri
   assert.match(restore, /docker compose --profile operator run --rm db-check\r?\n\s+bash \.\/persist-volume\.sh "\$volume"/);
   assert.match(await read('deploy/.gitignore'), /^\.env$/m);
   const lock = JSON.parse(await read('package-lock.json'));
+  const redact = lock.packages['node_modules/redact'];
+  assert.equal(redact.version, '0.2.0');
+  assert.equal(redact.resolved, 'https://github.com/dunalduck0/redact/releases/download/v0.2.0/redact-0.2.0.tgz');
+  assert.equal(redact.integrity, 'sha512-W4299Dfdxl04tYLBa8qtXreVngMZBQa/da04MBqj5MnxKm9X7optPKTqW74izLPzplWOgKczQkQYG7+kbQlTIg==');
+  assert.equal(redact.license, 'MIT');
   for (const entry of Object.values(lock.packages)) {
-    assertLockedTarball(entry);
+    assertLockedTarball(entry, entry === redact);
   }
-  assertLockedTarball({ resolved: 'https://github.com/dunalduck0/redact/releases/download/v1/redact.tgz', integrity: 'sha512-pinned' });
-  assertLockedTarball({ resolved: 'https://api.github.com/repos/dunalduck0/redact/releases/assets/123', integrity: 'sha512-pinned' });
-  assert.throws(() => assertLockedTarball({ resolved: 'https://github.com/another/project/releases/download/v1/file.tgz', integrity: 'sha512-pinned' }), /tarball/);
-  assert.throws(() => assertLockedTarball({ resolved: 'https://github.com/dunalduck0/redact/releases/download/v1/redact.tgz', integrity: 'sha1-unpinned' }), /sha512/);
+  assertLockedTarball({ resolved: redact.resolved, integrity: 'sha512-pinned' }, true);
+  assert.throws(() => assertLockedTarball({ resolved: redact.resolved, integrity: 'sha512-pinned' }), /public npm/);
+  assert.throws(() => assertLockedTarball({ resolved: 'https://github.com/dunalduck0/redact/releases/download/v1/redact.tgz', integrity: 'sha512-pinned' }, true), /v0\.2\.0/);
+  assert.throws(() => assertLockedTarball({ resolved: 'https://api.github.com/repos/dunalduck0/redact/releases/assets/123', integrity: 'sha512-pinned' }, true), /v0\.2\.0/);
+  assert.throws(() => assertLockedTarball({ resolved: 'https://github.com/another/project/releases/download/v1/file.tgz', integrity: 'sha512-pinned' }), /public npm/);
+  assert.throws(() => assertLockedTarball({ resolved: redact.resolved, integrity: 'sha1-unpinned' }, true), /sha512/);
 });
 
 test('Docker build context includes the SQL copied by the runtime image but not deployment secrets', async () => {
