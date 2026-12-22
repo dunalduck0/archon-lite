@@ -6,7 +6,45 @@ Ubuntu workspace: `~/arena/c3/` (ports `4300–4399`, `c3-` prefix)
 
 *(Version entries are appended as each version is completed and verified.)*
 
-## Current v2.1 candidate — live acceptance still required
+## Current v2.1 delivery — M-27 remaining live path closed
+
+The whole-plan inventory found one remaining machine-actionable path: Alice's
+PR updates after restart while Bob holds the turn. It now passes in fresh real
+Edge. Source `f1c1c2faf939184265ed9b18d7a38de373aa03db` is frozen at
+<https://192.168.1.55:4343>, started `2026-12-22T19:38:49.462Z` (PID 56173).
+The single deployment retained all 148 prior browser sessions, pre-restart
+cookies, grants, database and protected configuration.
+
+[C3 PR54](https://github.com/dunalduck0/archon-lite-arena-c3/pull/54)
+opened before restart at `557bd5f01db2cb16088964ef501b3f2f0f6529dc`.
+While Alice's actual checkpoint container ran, Bob claimed and queued and his
+direct authenticated Stop received 403. Recovery retained the same PR and
+worktree, fenced a fresh Alice attempt, and published
+`ec6933e50a7f98e96065d3b74bbc67ebd8db1e26`; both commits have Alice as
+primary author and committer. The product merged after genuine CI/approval.
+Bob's task finished under Bob. A separate stopped question stayed stopped
+through restart and finished only after Alice's Resume/Answer.
+
+Tracked live interval: `2026-12-22T19:38:16.274Z` to
+`2026-12-22T19:44:24.074Z`. Current design: **3,206 words**; plan:
+**15,881 words**. Windows typecheck, 184 offline passes/one
+Linux-only skip, 12 disposable Edge journeys, Ubuntu Node24 typecheck and
+185 offline passes succeeded.
+[Exact deployed-source CI](https://github.com/dunalduck0/archon-lite/actions/runs/51151293369)
+also passed both jobs. Production `src/` is unchanged from the verified S7
+fix. The producer's pending-intent snapshot error is retained; corrected
+observation resumed the same sessions without another deployment or PR write.
+See [delivery 41](evidence/41-restart-authorship.json) and the
+[fresh walkthrough](evidence/e2e-restart-authorship/README.md).
+
+All machine-actionable planned work is delivered. S4, third-account sign-in
+and dedicated-client migration retain the user's explicit deferrals; final
+independent acceptance is still separate. This run does not pretend to
+repeat the earlier failing-CI repair, three-repair cap or lost-response proofs.
+No new human action was required, and no deferred consent was reopened.
+App/PostgreSQL remain running; no `c3-dev-*` container remains.
+
+## Previous remaining-work delivery — 43e27fa
 
 **Final remaining-work delivery, frozen:** source
 `43e27faea9efb24ef9a7f0e53f4c1b30e8a6c1f2` is running at

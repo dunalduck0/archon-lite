@@ -21,6 +21,8 @@ const round4Ci = process.env.C3_CAPTURE_ROUND4_CI === "1";
 const round5Shell = process.env.C3_CAPTURE_ROUND5_SHELL === "1";
 const trustedReviewer = process.env.C3_CAPTURE_TRUSTED_REVIEWER === "1";
 const restartAuthorship = process.env.C3_CAPTURE_RESTART_AUTHORSHIP === "1";
+const resumeRestartAuthorship = process.env.C3_CAPTURE_RESTART_AUTHORSHIP_RESUME === "1";
+assert.ok(!resumeRestartAuthorship || restartAuthorship, "Resume requires the restart-authorship mode");
 const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci || round5Shell || trustedReviewer || restartAuthorship;
 const OUT = path.resolve("docs", "versions", "evidence", restartAuthorship ? "e2e-restart-authorship" : trustedReviewer ? "e2e-final-delivery" : round5Shell ? "e2e-round5-shell" : round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
 const stamp = new Date().toISOString();
@@ -90,6 +92,20 @@ const steps: Step[] = [];
 const revision = process.env.C3_CAPTURE_REVISION ?? "v2.1 uncommitted candidate";
 if (freshS8) assert.match(revision, /^[a-f0-9]{40}$/);
 const observations: Record<string, unknown> = { capturedAt: stamp, baseUrl: BASE, revision };
+if (resumeRestartAuthorship) {
+  const prior = JSON.parse(fs.readFileSync(path.join(OUT, "observations.json"), "utf8")) as
+    Record<string, unknown> & { steps: Step[] };
+  assert.equal(prior.revision, revision);
+  assert.equal(prior.baseUrl, BASE);
+  Object.assign(observations, prior, { resumedAt: stamp });
+  steps.push(...prior.steps);
+  observations.captureFailures = [
+    ...(Array.isArray(prior.captureFailures) ? prior.captureFailures : []),
+    ...(typeof prior.captureError === "string" ? [prior.captureError] : []),
+  ];
+  delete observations.captureError;
+  delete observations.steps;
+}
 if (!freshS8 && ["C3_CAPTURE_FROM_S7", "C3_CAPTURE_FROM_S8", "C3_CAPTURE_PR_MENU", "C3_CAPTURE_LONG_TASK", "C3_CAPTURE_UI"].some((key) => process.env[key] === "1")) {
   const prior = JSON.parse(fs.readFileSync(path.join(OUT, "observations.json"), "utf8")) as Record<string, unknown> & { steps: Step[] };
   steps.push(...prior.steps);
@@ -135,7 +151,7 @@ function save() {
   const sections = [
     "# Live Ubuntu browser walkthrough",
     "",
-    `Capture started: ${stamp}. Product revision: \`${revision}\`. Server: ${BASE}.`,
+    `Capture started: ${String(observations.capturedAt)}. Product revision: \`${revision}\`. Server: ${BASE}.`,
     "",
     "Producer: [`test/e2e/live-scenario-screenshots.ts`](../../../../test/e2e/live-scenario-screenshots.ts). Run from the repository root with `node test/e2e/live-scenario-screenshots.ts` while the c3 live server is running. Individual page URLs identify the port actually captured; an isolated port may be used while an independent tester owns :4343.",
     "",
@@ -143,6 +159,8 @@ function save() {
     "",
     "Screenshots show the state at capture time. A screenshot of a completed transcript cannot prove an earlier transient state, cancellation fence, isolation property, or HTTP response by itself. See `observations.json` and the linked prior raw evidence for those distinctions.",
   ];
+  if (restartAuthorship) sections.push("",
+    "**Restart-authorship mode:** Set `C3_CAPTURE_RESTART_AUTHORSHIP=1` and `C3_CAPTURE_REVISION` to the tested full source SHA, then run the producer. It prepares a real checkpoint and waits for the operator's single deployment; it never restarts the server itself. Resume an interrupted producer against the same saved sessions/build with `C3_CAPTURE_RESTART_AUTHORSHIP_RESUME=1`; this does not create another checkpoint or deploy. Retained `captureFailures` describe producer errors, not substituted product results.");
   for (const scenario of [...new Set(steps.map((s) => s.scenario))]) {
     sections.push("", `## ${scenario}`, "");
     for (const step of steps.filter((s) => s.scenario === scenario)) {
@@ -669,7 +687,16 @@ async function proveRound4Ci(ap: Page) {
   await shot(ap, "u4-live-ci", "02-live-failure", "Without reloading, two checks pass, the third fails and the dropdown dot turns red");
 }
 
+interface RestartCheckpoint {
+  sessionId: string; runId: string; bobRunId: string;
+  before: LiveState; stoppedSession: string; stoppedRun: string;
+}
+
 async function proveRestartAuthorship(ap: Page, bp: Page, alice: Login, bob: Login) {
+  if (resumeRestartAuthorship) {
+    await finishRestartAuthorship(ap, bp, alice, bob, observations.restartAuthorship as RestartCheckpoint);
+    return;
+  }
   const build = () => JSON.parse(ssh("cat ~/arena/c3/live/c3-build.json")) as {
     revision: string; pid: number; startedAt: string; deployedAt: string;
   };
@@ -707,7 +734,7 @@ async function proveRestartAuthorship(ap: Page, bp: Page, alice: Login, bob: Log
     const snapshot = state(sessionId);
     const run = snapshot.runs.find((run) => run.id === runId)!;
     assert.ok(!["blocked", "failed"].includes(run.status), run.error_message ?? run.status);
-    return snapshot.prs.find((pr) => pr.run_id === runId);
+    return snapshot.prs.find((pr) => pr.run_id === runId && pr.pr_number);
   });
   const prefix = `c3-dev-${runId.slice(0, 48)}-`;
   const container = await until("Alice's actual running checkpoint container", () => {
@@ -739,14 +766,30 @@ async function proveRestartAuthorship(ap: Page, bp: Page, alice: Login, bob: Log
   };
   save();
   console.log(JSON.stringify({ phase: "ready-for-single-deployment", sessionId, runId, expectedRevision: revision }));
-  const afterBuild = await until("the one tested-source deployment", () => {
+  await until("the one tested-source deployment", () => {
     const current = build();
     return current.revision === revision && current.pid !== beforeBuild.pid ? current : undefined;
   }, 300_000);
+  await finishRestartAuthorship(ap, bp, alice, bob, { sessionId, runId, bobRunId, before, stoppedSession, stoppedRun });
+}
+
+async function finishRestartAuthorship(ap: Page, bp: Page, alice: Login, bob: Login, checkpoint: RestartCheckpoint) {
+  const { sessionId, runId, bobRunId, before, stoppedSession, stoppedRun } = checkpoint;
+  for (const id of [sessionId, runId, bobRunId, stoppedSession, stoppedRun]) assert.match(id, /^[a-f0-9-]{36}$/);
+  const opened = before.prs.find((pr) => pr.run_id === runId);
+  assert.ok(opened?.pr_number, "Use the confirmed pre-restart PR, never its pre-creation intent");
+  const proofSlug = opened.branch.replace(/^c3\/restart-authorship-/, "");
+  assert.match(proofSlug, /^[a-z0-9]+$/);
+  const filename = `edge/${proofSlug}/restart.js`;
+  const afterMarker = `C3-AFTER-RESTART-${proofSlug}`;
+  const prefix = `c3-dev-${runId.slice(0, 48)}-`;
+  const afterBuild = JSON.parse(ssh("cat ~/arena/c3/live/c3-build.json")) as { revision: string; pid: number };
+  assert.equal(afterBuild.revision, revision, "Resume must not deploy or switch builds");
+  assert.notEqual(afterBuild.pid, (observations.beforeBuild as { pid: number }).pid);
   ap = await (await context("alice-after-restart", alice)).newPage();
   activeRuns.push({ page: ap, id: runId });
   await ap.goto(`${BASE}/sessions/${sessionId}`);
-  await bp.reload();
+  await bp.goto(`${BASE}/sessions/${sessionId}`);
   const recovered = state(sessionId);
   const aliceRecovered = recovered.runs.find((run) => run.id === runId)!;
   assert.equal(aliceRecovered.author_login, alice.login);
@@ -754,7 +797,13 @@ async function proveRestartAuthorship(ap: Page, bp: Page, alice: Login, bob: Log
   assert.equal(recovered.runs.find((run) => run.id === bobRunId)!.author_login, bob.login);
   const stillStopped = state(stoppedSession).runs.find((run) => run.id === stoppedRun)!;
   assert.equal(stillStopped.status, "stopped", "A different stopped run must stay stopped across restart");
-  await shot(ap, "s2-restart-authorship", "02-recovered", "The same pre-restart cookie opens the recovered Alice task with a fresh attempt");
+  observations.restartAuthorship = {
+    ...(observations.restartAuthorship as object), phase: "recovered", confirmedOpened: opened,
+    afterBuild, recovered, stillStopped, resumedProducerWithoutRestart: resumeRestartAuthorship,
+  };
+  await shot(ap, "s2-restart-authorship", "02-recovered", resumeRestartAuthorship
+    ? "Producer resumes observation of the same recovered task without another deployment"
+    : "The same pre-restart cookie opens the recovered Alice task with a fresh attempt");
   const aliceStatus = await runState(ap, runId, ["finished", "failed", "blocked"], 900_000);
   const bobStatus = await runState(bp, bobRunId, ["finished", "failed", "blocked"], 240_000);
   const result = JSON.parse(execFileSync("gh", ["pr", "view", String(opened.pr_number), "-R", repo,
@@ -788,7 +837,7 @@ async function proveRestartAuthorship(ap: Page, bp: Page, alice: Login, bob: Log
   assert.match(Buffer.from(content, "base64").toString("utf8"), new RegExp(afterMarker));
   assert.equal(final.prs.filter((pr) => pr.run_id === runId).length, 1, "Recovery must not open another PR");
   assert.match(await bp.locator(`.message--assistant[data-run-id="${bobRunId}"] .message-body`).innerText(),
-    new RegExp(`BOB-AFTER-RESTART-${slug}`));
+    new RegExp(`BOB-AFTER-RESTART-${proofSlug}`));
   assert.equal(ssh(`docker ps -a --filter 'name=${prefix}' --format '{{.Names}}'`), "");
   await ap.locator("[data-pr-dropdown-trigger]").click();
   await shot(ap, "s2-restart-authorship", "03-merged", "Alice's original PR merges with Alice-authored pre/post-restart commits; Bob's queued task completes");

@@ -1,0 +1,90 @@
+{
+  "scope": "M-27: close the remaining live S2 PR-after-restart authorship path and preserve/Resume a stopped question through the same restart",
+  "sourceRevision": "f1c1c2faf939184265ed9b18d7a38de373aa03db",
+  "url": "https://192.168.1.55:4343",
+  "liveStartedAt": "2026-12-22T19:38:16.274Z",
+  "liveFinishedAt": "2026-12-22T19:44:24.074Z",
+  "deployment": {
+    "count": 1,
+    "deployedAt": "2026-12-22T19:39:01.042Z",
+    "startedAt": "2026-12-22T19:38:49.462Z",
+    "pid": 56173,
+    "existingBrowserSessionsRetained": 148,
+    "samePreRestartCookiesAccepted": ["dunalduck0", "dunalduck2"],
+    "protectedConfigurationUnchanged": true,
+    "databaseRestarted": false,
+    "newSignIn": false
+  },
+  "gates": {
+    "windowsTypecheck": "PASS",
+    "windowsOffline": { "passed": 184, "skippedLinuxOnly": 1, "failed": 0 },
+    "windowsDisposableEdge": { "passed": 12, "failed": 0 },
+    "ubuntuNode24Typecheck": "PASS",
+    "ubuntuOffline": { "passed": 185, "failed": 0 },
+    "deployedSourceCI": {
+      "url": "https://github.com/dunalduck0/archon-lite/actions/runs/51151293369",
+      "conclusion": "success",
+      "jobs": ["Linux tests", "Offline Edge journeys"]
+    }
+  },
+  "s2": {
+    "sessionId": "2d4326b5-1652-4506-8e53-0f004b065890",
+    "aliceRunId": "f7893453-4262-4c35-b516-0ad3a3404a01",
+    "bobRunId": "b9404396-6d08-4035-95f5-4611ebf54f42",
+    "preRestart": {
+      "aliceStatus": "running",
+      "aliceAttempt": 1,
+      "bobStatus": "queued",
+      "bobStopAliceHttp": 403,
+      "actualCheckpointContainer": "c3-dev-f7893453-4262-4c35-b516-0ad3a3404a01-13",
+      "aliceTabClosedWhileRunning": true
+    },
+    "pr": {
+      "url": "https://github.com/dunalduck0/archon-lite-arena-c3/pull/54",
+      "beforeHead": "557bd5f01db2cb16088964ef501b3f2f0f6529dc",
+      "afterHead": "ec6933e50a7f98e96065d3b74bbc67ebd8db1e26",
+      "bothPrimaryAuthorsAndCommitters": "dunalduck0",
+      "sameRunPRCount": 1,
+      "state": "MERGED",
+      "mergeCommit": "28683b51013ed960a6d9cd546ad837998c727d56",
+      "actualCurrentHeadCI": "SUCCESS",
+      "actualCurrentHeadApproval": "github-actions[bot]"
+    },
+    "final": {
+      "aliceStatus": "finished",
+      "aliceAttempt": 5,
+      "aliceAuthor": "dunalduck0",
+      "bobStatus": "finished",
+      "bobAuthor": "dunalduck2",
+      "bobActualContainerOutput": "BOB-AFTER-RESTART-mxz3wg9e",
+      "operatorRepairReviewOrMerge": false
+    }
+  },
+  "s3": {
+    "sessionId": "99abc3b9-a273-42d8-b921-bebd4626347f",
+    "runId": "56566808-a920-45ad-bd72-775a2fa80e86",
+    "questionStoppedBy": "dunalduck0",
+    "queuedBobFinishedAfterStop": true,
+    "beforeRestart": { "status": "stopped", "attempt": 3 },
+    "afterRestartBeforeResume": { "status": "stopped", "attempt": 3 },
+    "afterAliceResumeAndAnswer": { "status": "finished", "attempt": 6 }
+  },
+  "producerCorrection": {
+    "failure": "Initial producer retained the durable PR intent with pr_number=null, then attempted gh pr view null after the product had genuinely merged PR54.",
+    "confirmedPreRestartPRAlreadyRecorded": true,
+    "correction": "Wait for a numbered PR and use the confirmed pre-restart snapshot; support resuming observation of that exact saved checkpoint/build.",
+    "failureRetainedInObservations": true,
+    "resumedWithoutNewTaskOrDeployment": true,
+    "finalProducerExitCode": 0
+  },
+  "evidence": "e2e-restart-authorship/observations.json",
+  "screenshots": "e2e-restart-authorship/README.md",
+  "limits": [
+    "S4 genuine service-side revoke remains explicitly deferred and UNTESTED.",
+    "Third-account sign-in and dedicated OAuth-client migration retain the user's existing explicit deferrals.",
+    "This fresh run does not repeat the prior failed-CI repair, three-repair cap or lost-response experiments.",
+    "Independent final acceptance remains separate; no tester verdict is invented."
+  ],
+  "leftRunning": ["c3-v21-live", "c3-postgres"],
+  "remainingDevContainers": 0
+}

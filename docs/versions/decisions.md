@@ -2,6 +2,27 @@
 
 Every question, proposal, and approval gate from `talk-feature` and `plan-feature` answered by contestant c3 as the user's proxy.
 
+## M-27 remaining-work closure — 2026-12-22
+
+- **Scope decision:** Reopen the current plan rather than stop at another
+  status report. The genuine remaining machine-actionable item is fresh
+  original-author PR completion after restart while Bob holds the turn;
+  historical pauses/worker blockers already have superseding delivery.
+- **Proxy decision:** Use the one requested deployment as the real restart,
+  with an actual Alice checkpoint container, Bob queued and Stop denied,
+  then require Alice-authored updates/merge on the same PR and Bob's result.
+  Preserve a separate stopped question through that restart and complete
+  author-only Resume/Answer. Do not manufacture another product feature or
+  perform a second restart to repair a producer-only observation error.
+- **Human boundaries:** Keep the user's existing S4, third-account and
+  dedicated-client deferrals. No new human-only blocker arose, so no sign-in,
+  grant deletion, device code or repeated consent request was introduced.
+- **Outcome:** The same-PR recovery, authored commits/merge, Bob result and
+  stopped/Resume path passed in real Edge. Evidence 41 retains the initial
+  producer intent-snapshot failure and its same-checkpoint continuation.
+  Final independent acceptance remains a tester decision, not an invented
+  result or a reason to leave machine-actionable work unfinished.
+
 ## v0.1 — Local Copilot SDK Web UI
 
 ### `talk-feature` Approval & Proposals

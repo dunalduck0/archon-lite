@@ -9,14 +9,29 @@ Historical worker blockers and paused milestones below are superseded by their
 recorded delivery; they are not new work. The user's existing client-app and
 third-account deferrals remain decisions, and S4 remains explicitly UNTESTED.
 
-- [ ] Add a fresh Edge proof with an actual running container checkpoint,
+- [x] Add a fresh Edge proof with an actual running container checkpoint,
   authenticated Bob Stop denial, one preserved PR, a new recovered attempt,
   Alice-authored post-restart commits and safe merge, and Bob's queued result.
-- [ ] Preserve another stopped run across that same restart and finish its
+- [x] Preserve another stopped run across that same restart and finish its
   author-only Resume/Answer path. Do not restart a second time for this proof.
-- [ ] Finish all source/checks before deploying once; preserve configuration,
+- [x] Finish all source/checks before deploying once; preserve configuration,
   credentials, browser sessions and database. Record real results before
   promoting the remaining partial claim, then freeze and hand off.
+
+Delivered `2026-12-22T19:44:24.074Z`: source
+`f1c1c2faf939184265ed9b18d7a38de373aa03db` deployed once at
+`19:39:01.042Z`. Fresh real Edge PR54 retained Alice before and after restart,
+merged the genuine approved head, and Bob's queued task finished under Bob.
+Another stopped question stayed stopped and then completed on Alice's
+Resume/Answer. All 148 prior browser sessions and protected configuration
+survived. No operator repair/review/merge or second deployment was used.
+The producer initially selected a pre-creation intent rather than the
+confirmed PR; its error is retained, its selection/resume path is corrected,
+and observation finished against the same saved checkpoint/build.
+Evidence: [delivery 41](../../versions/evidence/41-restart-authorship.json) and
+[fresh walkthrough](../../versions/evidence/e2e-restart-authorship/README.md).
+No machine-actionable plan item remains. Explicit human deferrals and final
+independent acceptance are not silently relabeled as completed.
 
 ## Resumed remaining delivery — 2026-12-22
 

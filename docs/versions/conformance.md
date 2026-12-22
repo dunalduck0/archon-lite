@@ -16,9 +16,8 @@ evNN denotes evidence/NN-*.txt.
 
 | Grade | Rows |
 |---|---:|
-| REAL | 209 |
+| REAL | 210 |
 | HUMAN-GATED | 2 |
-| PARTIAL | 1 |
 | Total | 212 |
 
 Regenerate without changing IDs:
@@ -173,7 +172,7 @@ restart **or** host reboot. A shared-host reboot has not been performed.
 | 142 | L206 | Copilot and GitHub access are verified independently | REAL | ev01 `github_user_http=200` per user; v13-nfr independent-credential test |
 | 143 | S1 L182 | Alice and Bob see the same task and history in Edge on a fresh Ubuntu without Azure or Archon | REAL | Fresh Edge profiles/session and shared Alice/Bob history are captured in e2e/s1-shared-session; evidence 13 identifies Ubuntu 26.04.1. The user guide documents the standalone Node/PostgreSQL/rootless-Docker installation, with no Azure/Archon service dependency. No fresh OS reinstall or repeated device-flow sign-in is claimed. |
 | 144 | S1 L182 (UI L36) | A live signed-in **non-member** cannot read or subscribe | HUMAN-GATED | Needs a third GitHub account to do device sign-in. ev02 `NON_MEMBER_REJECTED` is only an unauthenticated probe. Loopback test is REAL (row 33) |
-| 145 | S2 L183 | Bob claims while Alice's task is **running**; his task queues; he cannot stop hers; her PR updates use her account, including after restart | PARTIAL | Fresh S2 screenshots show Alice running while Bob claims and queues; control denials and original-author recovery have regression coverage. Alice's PR-after-restart authorship was not freshly completed end to end before the user pause. |
+| 145 | S2 L183 | Bob claims while Alice's task is **running**; his task queues; he cannot stop hers; her PR updates use her account, including after restart | REAL | evidence/41-restart-authorship.json and e2e-restart-authorship/: Alice's actual running container and Bob's queued task survive the single deployment; Bob Stop returns 403; the same PR54 receives Alice-authored/committed post-restart ec6933e after pre-restart 557bd5f, then genuinely approved-head merges. Bob completes under Bob; a separate stopped run stays stopped until Alice resumes/answers. Producer intent-snapshot error retained; observation resumed without another restart or operator PR writes. |
 | 146 | S3 L184 | Alice stops while waiting with Bob's task queued; Bob's task starts **once Alice's run stops**; Alice resumes later | REAL | sessions-v02 and sessions-v06 FIFO tests: a question holds its session but not host capacity; Bob starts only after Alice answers or stops. Fresh browser recapture recorded separately. |
 | 147 | S4 L185 | Alice loses Copilot access while Bob works in another session; her next SDK call fails; Bob continues; no host fallback | HUMAN-GATED | S4 UNTESTED by explicit user deferral. sessions-v06 covers Alice service rejection while Bob continues using a service double, not a genuine GitHub-side grant revoke. Do not execute or substitute a revoke. |
 | 148 | S5 L186 | All Search/Query/Read/Write in both domains; retrying a note creates no duplicate; author filter without a search term | REAL | ev07 `V15_S5_ALL_TOOLS_AND_AUTHOR_FILTER` |
