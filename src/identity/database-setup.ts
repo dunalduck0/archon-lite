@@ -13,7 +13,10 @@ export async function setupDatabase(config: pg.ClientConfig, migrationPassword?:
       return;
     } catch (error) {
       // Separate test databases can initialize these cluster-global roles concurrently.
-      if (attempt >= 2 || !(error instanceof Error) || !('code' in error) || !['23505', '42710'].includes(String(error.code))) throw error;
+      const concurrent = error instanceof Error && 'code' in error &&
+        (['23505', '42710'].includes(String(error.code)) || (error.code === 'XX000' && error.message === 'tuple concurrently updated'));
+      if (attempt >= 6 || !concurrent) throw error;
+      await new Promise(resolve => setTimeout(resolve, 25 * (attempt + 1)));
     }
   }
 }

@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import pg from 'pg';
 import { GitHubClient, GitHubError } from '../../dist/identity/github.js';
 import { Identity, identityFromEnvironment } from '../../dist/identity/identity.js';
+import { setupDatabase } from '../../dist/identity/database-setup.js';
 import { migrate } from '../../dist/identity/migrations.js';
 import { redact, redactedLogger, RedactionError } from '../../dist/identity/redaction.js';
 import { IdentityStore, RosterFullError, githubAccountId, identityDatabaseConfig, rosterLimit } from '../../dist/identity/store.js';
@@ -145,6 +146,17 @@ test('upgrade transfers legacy Identity tables and preserves admission data', as
     { tablename: 'identity_migrations', tableowner: 'archon_migrate' },
     { tablename: 'identity_sessions', tableowner: 'archon_migrate' }
   ]);
+});
+
+test('concurrent setup on different databases can safely update the same cluster roles', async t => {
+  const a = adminConfig(await temporaryDatabase(t));
+  const b = adminConfig(await temporaryDatabase(t));
+  const migration = process.env.PGMIGRATE_PASSWORD ?? 'ci-migrate-only';
+  const runtime = process.env.PGAPP_PASSWORD ?? 'ci-runtime-only';
+  for (let round = 0; round < 3; round += 1) {
+    await Promise.all([setupDatabase(a, migration, runtime), setupDatabase(b, migration, runtime)]);
+  }
+  assert.equal((await query(a, "SELECT rolsuper FROM pg_roles WHERE rolname = 'archon_app'")).rows[0].rolsuper, false);
 });
 
 test('concurrent admissions never exceed the roster limit', async t => {
