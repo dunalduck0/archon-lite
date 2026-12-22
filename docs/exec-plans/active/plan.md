@@ -1,5 +1,23 @@
 # Archon-Lite v2.1 requirement-closure implementation plan
 
+## Whole-design remaining work — M-27
+
+The current inventory has one machine-actionable incomplete path: fresh S2
+proof that Alice's existing PR is updated under Alice's identity after a real
+application restart while Bob has claimed the turn and queued his task.
+Historical worker blockers and paused milestones below are superseded by their
+recorded delivery; they are not new work. The user's existing client-app and
+third-account deferrals remain decisions, and S4 remains explicitly UNTESTED.
+
+- [ ] Add a fresh Edge proof with an actual running container checkpoint,
+  authenticated Bob Stop denial, one preserved PR, a new recovered attempt,
+  Alice-authored post-restart commits and safe merge, and Bob's queued result.
+- [ ] Preserve another stopped run across that same restart and finish its
+  author-only Resume/Answer path. Do not restart a second time for this proof.
+- [ ] Finish all source/checks before deploying once; preserve configuration,
+  credentials, browser sessions and database. Record real results before
+  promoting the remaining partial claim, then freeze and hand off.
+
 ## Resumed remaining delivery — 2026-12-22
 
 The user resumed M-24/M-25 and all other actionable paused work. S4 remains

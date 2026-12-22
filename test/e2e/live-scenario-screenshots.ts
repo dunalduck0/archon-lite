@@ -20,8 +20,9 @@ const round4Budget = process.env.C3_CAPTURE_ROUND4_BUDGET === "1";
 const round4Ci = process.env.C3_CAPTURE_ROUND4_CI === "1";
 const round5Shell = process.env.C3_CAPTURE_ROUND5_SHELL === "1";
 const trustedReviewer = process.env.C3_CAPTURE_TRUSTED_REVIEWER === "1";
-const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci || round5Shell || trustedReviewer;
-const OUT = path.resolve("docs", "versions", "evidence", trustedReviewer ? "e2e-final-delivery" : round5Shell ? "e2e-round5-shell" : round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
+const restartAuthorship = process.env.C3_CAPTURE_RESTART_AUTHORSHIP === "1";
+const freshS8 = process.env.C3_CAPTURE_FRESH_S8 === "1" || round4 || round4Budget || round4Ci || round5Shell || trustedReviewer || restartAuthorship;
+const OUT = path.resolve("docs", "versions", "evidence", restartAuthorship ? "e2e-restart-authorship" : trustedReviewer ? "e2e-final-delivery" : round5Shell ? "e2e-round5-shell" : round4Ci ? "e2e-round4-ci" : round4Budget ? "e2e-round4-budget" : round4 ? "e2e-round4" : freshS8 ? "e2e-m26" : "e2e");
 const stamp = new Date().toISOString();
 const slug = Date.now().toString(36);
 const captureConfig = resolveArenaCaptureConfig();
@@ -668,6 +669,142 @@ async function proveRound4Ci(ap: Page) {
   await shot(ap, "u4-live-ci", "02-live-failure", "Without reloading, two checks pass, the third fails and the dropdown dot turns red");
 }
 
+async function proveRestartAuthorship(ap: Page, bp: Page, alice: Login, bob: Login) {
+  const build = () => JSON.parse(ssh("cat ~/arena/c3/live/c3-build.json")) as {
+    revision: string; pid: number; startedAt: string; deployedAt: string;
+  };
+  const beforeBuild = build();
+  assert.notEqual(beforeBuild.revision, revision, "Prepare against the old build, then deploy the tested source exactly once");
+  observations.beforeBuild = beforeBuild;
+  const stoppedSession = await newSession(ap, `Stopped across final restart ${slug}`);
+  const stoppedRun = await send(ap, `Call ask_user with "Restart decision ${slug}?" and wait. After my answer, reply "Decision ${slug} confirmed". Do not use GitHub tools.`);
+  assert.equal(await runState(ap, stoppedRun, ["waiting", "failed", "blocked"]), "waiting");
+  await bp.goto(ap.url());
+  await claim(bp);
+  const stopQueued = await send(bp, `Reply with exactly: Stop released Bob ${slug}.`);
+  assert.equal(await runState(bp, stopQueued, ["queued"]), "queued");
+  await ap.locator(`[data-stop-run="${stoppedRun}"]`).click();
+  assert.equal(await runState(ap, stoppedRun, ["stopped"]), "stopped");
+  assert.equal(await runState(bp, stopQueued, ["finished", "blocked", "failed"]), "finished");
+  const stoppedBefore = state(stoppedSession);
+  await shot(ap, "s3-stop-resume", "01-stopped", "Alice stops her question and Bob's queued task completes");
+
+  const sessionId = await newSession(ap, `Alice PR after restart ${slug}`);
+  const filename = `edge/${slug}/restart.js`;
+  const branch = `c3/restart-authorship-${slug}`;
+  const checkpoint = `C3-RESTART-CHECKPOINT-${slug}`;
+  const afterMarker = `C3-AFTER-RESTART-${slug}`;
+  const runId = await send(ap,
+    `In ${repo}, FIRST create ${filename} containing module.exports = "BEFORE-RESTART"; and open ONE PR on branch ${branch}. ` +
+    `SECOND, AFTER the PR is open and BEFORE making further edits, use workspace_runCommand with command "node", ` +
+    `args ["-e", ${JSON.stringify(`console.log("${checkpoint}");setTimeout(()=>console.log("checkpoint elapsed"),90000)`)}], timeoutMs 120000. ` +
+    `A planned application restart will interrupt this checkpoint. Recover the existing task, worktree and SAME PR; never open a replacement. ` +
+    `THIRD, after the checkpoint or recovery, change ${filename} to module.exports = "${afterMarker}";, ` +
+    `add an accurate nonblank reviews/<actual-PR-number>.md acceptance note, and push BOTH changes to the SAME PR. ` +
+    `Follow CI/reviews through safe merge, using only genuine current-head approval. Do not edit workflows or approve yourself. ` +
+    `Yield to server monitoring when waiting. Do not stop at opening the PR.`);
+  const opened = await until("Alice opens the pre-restart PR", () => {
+    const snapshot = state(sessionId);
+    const run = snapshot.runs.find((run) => run.id === runId)!;
+    assert.ok(!["blocked", "failed"].includes(run.status), run.error_message ?? run.status);
+    return snapshot.prs.find((pr) => pr.run_id === runId);
+  });
+  const prefix = `c3-dev-${runId.slice(0, 48)}-`;
+  const container = await until("Alice's actual running checkpoint container", () => {
+    const name = ssh(`docker ps --filter 'name=${prefix}' --format '{{.Names}}'`)
+      .split("\n").find((value) => value.startsWith(prefix));
+    if (!name) return undefined;
+    assert.match(name, /^c3-dev-[a-f0-9-]+$/);
+    const command = ssh(`docker inspect '${name}' --format '{{json .Config.Cmd}}'`);
+    return command.includes(checkpoint) ? { name, command } : undefined;
+  }, 120_000);
+  await bp.goto(ap.url());
+  await claim(bp);
+  const bobRunId = await send(bp, `Use workspace_runCommand with command "node" and args ["-e","console.log('BOB-AFTER-RESTART-${slug}')"]. Report the actual output and exit code. Do not change files or use GitHub tools.`);
+  assert.equal(await runState(bp, bobRunId, ["queued"]), "queued");
+  const denied = await bp.request.post(`${BASE}/sessions/${sessionId}/runs/${runId}/stop`, {
+    headers: { Accept: "application/json", "X-CSRF-Token": bob.csrf },
+  });
+  assert.equal(denied.status(), 403, "Bob's authenticated direct Stop request must be denied");
+  const before = state(sessionId);
+  assert.equal(before.runs.find((run) => run.id === runId)!.status, "running");
+  assert.equal(before.runs.find((run) => run.id === bobRunId)!.status, "queued");
+  await shot(bp, "s2-restart-authorship", "01-queued", "Alice is running in a real container; Bob claims, queues and receives HTTP 403 for Stop");
+  await ap.close();
+  assert.equal(state(sessionId).runs.find((run) => run.id === runId)!.status, "running");
+  observations.restartAuthorship = {
+    phase: "ready-for-single-deployment", sessionId, runId, bobRunId, opened, container, before,
+    deniedStopHttp: denied.status(), aliceTabClosedWhileRunning: true,
+    stoppedSession, stoppedRun, stoppedBefore, checkpointAt: new Date().toISOString(),
+  };
+  save();
+  console.log(JSON.stringify({ phase: "ready-for-single-deployment", sessionId, runId, expectedRevision: revision }));
+  const afterBuild = await until("the one tested-source deployment", () => {
+    const current = build();
+    return current.revision === revision && current.pid !== beforeBuild.pid ? current : undefined;
+  }, 300_000);
+  ap = await (await context("alice-after-restart", alice)).newPage();
+  activeRuns.push({ page: ap, id: runId });
+  await ap.goto(`${BASE}/sessions/${sessionId}`);
+  await bp.reload();
+  const recovered = state(sessionId);
+  const aliceRecovered = recovered.runs.find((run) => run.id === runId)!;
+  assert.equal(aliceRecovered.author_login, alice.login);
+  assert.ok(aliceRecovered.attempt_id > before.runs.find((run) => run.id === runId)!.attempt_id);
+  assert.equal(recovered.runs.find((run) => run.id === bobRunId)!.author_login, bob.login);
+  const stillStopped = state(stoppedSession).runs.find((run) => run.id === stoppedRun)!;
+  assert.equal(stillStopped.status, "stopped", "A different stopped run must stay stopped across restart");
+  await shot(ap, "s2-restart-authorship", "02-recovered", "The same pre-restart cookie opens the recovered Alice task with a fresh attempt");
+  const aliceStatus = await runState(ap, runId, ["finished", "failed", "blocked"], 900_000);
+  const bobStatus = await runState(bp, bobRunId, ["finished", "failed", "blocked"], 240_000);
+  const result = JSON.parse(execFileSync("gh", ["pr", "view", String(opened.pr_number), "-R", repo,
+    "--json", "state,headRefOid,mergeCommit,author,commits,files"],
+    { encoding: "utf8", timeout: 20_000 })) as {
+      state: string; headRefOid: string; mergeCommit: { oid: string } | null; author: { login: string };
+      commits: Array<{ oid: string }>; files: Array<{ path: string }>;
+    };
+  const commits = result.commits.map(({ oid }) => JSON.parse(execFileSync("gh", ["api", `repos/${repo}/commits/${oid}`,
+    "--jq", "{sha,author:.author.login,committer:.committer.login,gitAuthor:.commit.author.name,gitCommitter:.commit.committer.name}"],
+    { encoding: "utf8", timeout: 20_000 })) as {
+      sha: string; author: string; committer: string; gitAuthor: string; gitCommitter: string;
+    });
+  const content = execFileSync("gh", ["api", `repos/${repo}/contents/${filename}?ref=${result.headRefOid}`, "--jq", ".content"],
+    { encoding: "utf8", timeout: 20_000 });
+  const final = state(sessionId);
+  observations.restartAuthorship = {
+    ...(observations.restartAuthorship as object), phase: "completed", afterBuild, recovered, stillStopped,
+    aliceStatus, bobStatus, result, commits, final, afterMarker,
+    operatorRepairReviewOrMerge: false, completedAt: new Date().toISOString(),
+  };
+  save();
+  assert.equal(aliceStatus, "finished");
+  assert.equal(bobStatus, "finished");
+  assert.equal(result.state, "MERGED");
+  assert.equal(result.author.login, alice.login);
+  assert.ok(result.commits.length >= 2 && result.commits.some((commit) => commit.oid === opened.head_sha));
+  assert.notEqual(result.headRefOid, opened.head_sha, "Alice must publish an actual update after restart");
+  assert.ok(commits.every((commit) => commit.author === alice.login && commit.committer === alice.login),
+    "Every pre/post-restart commit must use Alice, not the current turn holder Bob");
+  assert.match(Buffer.from(content, "base64").toString("utf8"), new RegExp(afterMarker));
+  assert.equal(final.prs.filter((pr) => pr.run_id === runId).length, 1, "Recovery must not open another PR");
+  assert.match(await bp.locator(`.message--assistant[data-run-id="${bobRunId}"] .message-body`).innerText(),
+    new RegExp(`BOB-AFTER-RESTART-${slug}`));
+  assert.equal(ssh(`docker ps -a --filter 'name=${prefix}' --format '{{.Names}}'`), "");
+  await ap.locator("[data-pr-dropdown-trigger]").click();
+  await shot(ap, "s2-restart-authorship", "03-merged", "Alice's original PR merges with Alice-authored pre/post-restart commits; Bob's queued task completes");
+  await ap.goto(`${BASE}/sessions/${stoppedSession}`);
+  activeRuns.push({ page: ap, id: stoppedRun });
+  await ap.locator(`[data-resume-run="${stoppedRun}"]`).click();
+  const answer = ap.locator(`[data-answer-input="${stoppedRun}"]`);
+  await answer.waitFor({ state: "visible", timeout: 120_000 });
+  await answer.fill(`Confirmed ${slug}; finish now.`);
+  await ap.locator(`[data-answer-submit="${stoppedRun}"]`).click();
+  assert.equal(await runState(ap, stoppedRun, ["finished", "failed", "blocked"]), "finished");
+  await shot(ap, "s3-stop-resume", "02-resumed-after-restart", "The stopped run resumes only on Alice's request and finishes after her answer");
+  observations.stoppedResumeFinal = state(stoppedSession);
+  save();
+}
+
 async function main() {
   const publicCtx = await context("public");
   const publicPage = await publicCtx.newPage();
@@ -685,6 +822,10 @@ async function main() {
   const bobCtx = await context("bob", bob);
   const ap = await aliceCtx.newPage();
   const bp = await bobCtx.newPage();
+  if (restartAuthorship) {
+    await proveRestartAuthorship(ap, bp, alice, bob);
+    return;
+  }
   if (trustedReviewer) {
     const sessionId = await newSession(ap, `Trusted reviewer delivery ${slug}`);
     const branch = `c3/trusted-review-${slug}`;
