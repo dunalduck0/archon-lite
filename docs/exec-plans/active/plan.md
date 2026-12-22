@@ -90,7 +90,7 @@ The agent uses the real deployed app in **Windows Edge** with fresh disposable p
 
 ## Test approach
 
-**Fakes:** R1 automated tests may replace GitHub responses only. Integration tests use real PostgreSQL. Release tests always use real services and accounts.
+**Fakes:** In R1, every automated test run by `npm run gate` in GitHub Actions **Linux tests** may fake GitHub responses and nothing else. Any test that needs a database uses real PostgreSQL 17. Release tests use only real services and accounts.
 
 ## Progress log
 

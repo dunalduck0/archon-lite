@@ -92,7 +92,7 @@ Sessions supplies the run's identity and scope, not the model. A note cannot imp
 
 Members can ask the agent to build on earlier work, their own or another member's. The agent searches shared sessions, opens the matching ones in full, including their files, and decides what to use. It reports the earlier method, what was delivered and how much carries over to the new task.
 
-The agent can open any artifact, including images and other non-text files that Edge does not display (UI §7). Proposed: non-text files return as binary content if SDK tool results allow it. Opening another member's files needs no credentials, because Sessions reads them on the server. Proposed: old sessions are read-only; the agent starts no run in them.
+The agent can open any artifact, including images and other non-text files that Edge does not display (UI §7). Proposed: non-text files return as binary content if SDK tool results allow it. Opening another member's files needs no credentials, because Sessions reads them on the server. Proposed: building on earlier work never writes to or starts a run in the referenced session.
 
 ### Run lifecycle and recovery
 
@@ -204,4 +204,4 @@ Verify per-user identity and credential isolation before enabling unattended wri
 
 - [Member removal](https://github.com/dunalduck0/archon-lite/issues/56): decide what happens to queued, active and waiting work before the first planned removal. Neither continuation nor automatic cancellation is assumed here.
 - [Repository-derived content](https://github.com/dunalduck0/archon-lite/issues/57): revisit the shared audience if the roster or repositories no longer support the disclosure assumption. No additional access model is part of this release.
-- Memory design: what memory holds and how entries are written and listed, including by author without a search term, awaits the user's research. Until then §3 fixes only search and write.
+- Memory design: what memory holds and how entries are written awaits the user's research. Until then §3 fixes only search and write.
