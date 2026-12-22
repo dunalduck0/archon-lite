@@ -151,13 +151,12 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
     const service = identity();
     const token = readCookie(request, sessionCookie);
     const form = await readForm(request);
-    if (!service || !token || !sameOrigin(request) || !form || !(await service.signOut(token, form.get('csrf') ?? ''))) {
+    // A sign-in this browser started earlier must not sign it back in; Identity cancels it.
+    const pending = readCookie(request, signInCookie);
+    if (!service || !token || !sameOrigin(request) || !form || !(await service.signOut(token, form.get('csrf') ?? '', pending))) {
       send(response, 403, 'Forbidden');
       return;
     }
-    // A sign-in this browser started earlier must not sign it back in.
-    const pending = readCookie(request, signInCookie);
-    if (pending) service.cancelSignIn(pending);
     redirect(response, '/', [clearCookie(sessionCookie), ...(pending ? [clearCookie(signInCookie)] : [])]);
   } else if (path === '/') {
     const token = readCookie(request, sessionCookie);
@@ -171,11 +170,15 @@ async function route(request: IncomingMessage, response: ServerResponse, identit
       html(response, 503, signInFailedPage);
       return;
     }
-    let started: { browserToken: string; maxAge: number };
+    let started: { browserToken: string; maxAge: number } | null;
     try {
-      started = await service.beginSignIn(readCookie(request, signInCookie));
+      started = await service.beginSignIn(readCookie(request, signInCookie), readCookie(request, sessionCookie));
     } catch {
       html(response, 503, signInFailedPage);
+      return;
+    }
+    if (!started) {
+      redirect(response, '/'); // this browser signed out while GitHub was answering
       return;
     }
     redirect(response, '/auth/github/device', [setCookie(signInCookie, started.browserToken, started.maxAge)]);

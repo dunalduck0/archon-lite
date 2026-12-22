@@ -50,8 +50,11 @@ function key(token: string): string {
 /** Web → Identity → GitHub. Admits by verified GitHub account ID and owns browser sign-in state. */
 export class Identity {
   private readonly pending = new Map<string, PendingSignIn>();
-  /** Starts waiting for GitHub; each holds a pending slot so overlapping starts cannot exceed the limit. */
-  private starting = 0;
+  /**
+   * Starts waiting for GitHub. Each holds a pending slot so overlapping starts cannot exceed the limit,
+   * and remembers the session that started it so signing out can cancel it.
+   */
+  private readonly starting = new Set<{ startedBy: string | null; cancelled: boolean }>();
   private readonly log: (message: string, secrets?: readonly string[]) => void;
   private readonly now: () => number;
 
@@ -63,22 +66,25 @@ export class Identity {
   /**
    * Starts GitHub's device flow; the returned token binds the pending sign-in to this browser.
    * A browser's earlier pending sign-in, if any, is cancelled so restarting never takes another slot.
+   * Returns null when the browser signed out of `sessionToken` while GitHub was answering.
    */
-  async beginSignIn(previousBrowserToken?: string): Promise<{ browserToken: string; maxAge: number }> {
+  async beginSignIn(previousBrowserToken?: string, sessionToken?: string): Promise<{ browserToken: string; maxAge: number } | null> {
     if (previousBrowserToken) this.cancelSignIn(previousBrowserToken);
     const now = this.now();
     for (const [id, entry] of this.pending) if (entry.expiresAt <= now) this.pending.delete(id);
-    if (this.pending.size + this.starting >= maxPendingSignIns) throw new Error('too many pending sign-ins');
+    if (this.pending.size + this.starting.size >= maxPendingSignIns) throw new Error('too many pending sign-ins');
     let device: DeviceAuthorization;
-    this.starting += 1;
+    const start = { startedBy: sessionToken ? key(sessionToken) : null, cancelled: false };
+    this.starting.add(start);
     try {
       device = await this.options.github.startDeviceFlow();
     } catch (error) {
       this.log(`identity: sign-in could not start: ${String(error)}`);
       throw new Error('sign-in could not start');
     } finally {
-      this.starting -= 1;
+      this.starting.delete(start);
     }
+    if (start.cancelled) return null;
     const browserToken = newToken();
     this.pending.set(key(browserToken), {
       deviceCode: device.deviceCode,
@@ -108,7 +114,7 @@ export class Identity {
   }
 
   /** Forgets this browser's pending sign-in, so it can no longer complete. */
-  cancelSignIn(browserToken: string): void {
+  private cancelSignIn(browserToken: string): void {
     this.pending.delete(key(browserToken));
   }
 
@@ -122,12 +128,18 @@ export class Identity {
     return createHmac('sha256', sessionToken).update('archon-lite sign-out').digest('base64url');
   }
 
-  /** Ends only this browser's session. */
-  async signOut(sessionToken: string, proof: string): Promise<boolean> {
+  /**
+   * Ends only this browser's session. Sign-ins the browser started first, including one still waiting
+   * for GitHub or saving its session, are cancelled before the session is deleted so none can sign it back in.
+   */
+  async signOut(sessionToken: string, proof: string, pendingBrowserToken?: string): Promise<boolean> {
     if (!tokenPattern.test(sessionToken)) return false;
     const expected = Buffer.from(this.signOutToken(sessionToken));
     const actual = Buffer.from(proof);
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false;
+    if (pendingBrowserToken) this.cancelSignIn(pendingBrowserToken);
+    const startedBy = key(sessionToken);
+    for (const start of this.starting) if (start.startedBy === startedBy) start.cancelled = true;
     await this.options.store.deleteSession(sessionToken);
     return true;
   }
